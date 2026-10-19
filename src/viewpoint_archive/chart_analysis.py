@@ -269,6 +269,7 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
                                     "reason": "每页最多四幅图，其余保留原件待核。"})
     return {"schema_version": CHART_READING_VERSION,
             "inventory_version": "native-layout-inventory-v1",
+            "point_identity_version": "chart-series-identity-v1",
             "status": "prepared" if charts else "partial" if omitted or inventory_gaps else "not_required",
             "inventory_gaps": inventory_gaps,
             "inventory_scope": "编号标题、未编号标题与邻近绘图元素、较大原生图像联合清点；候选区域未辨识不等于图表已读，未执行OCR。",

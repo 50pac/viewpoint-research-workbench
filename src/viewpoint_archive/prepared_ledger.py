@@ -71,12 +71,18 @@ def load_latest_preparation(config: Path, intake_id: str):
     return None
 
 
-def list_prepared_filings(config: Path, *, company: str | None = None, cutoff: date | None = None) -> tuple[dict, ...]:
+def list_prepared_filings(config: Path, *, company: str | None = None, cutoff: date | None = None,
+                          intake_ids: tuple[str, ...] | None = None) -> tuple[dict, ...]:
     """Read prepared originals only; never parse PDF pages or call a model here."""
-    from .filing_intake import list_intakes
+    from .filing_intake import list_intakes, load_intake
     from .financial_notes import rules_digest as note_rules
     rows = []
-    for record in list_intakes(config):
+    # A selected comparison must not depend on unrelated historical preparations.
+    # Resolve selected registrations directly, retaining their complete source,
+    # reading-packet, rule-version and identity checks in the normal path below.
+    records = list_intakes(config) if intake_ids is None else tuple(
+        load_intake(config, identifier) for identifier in dict.fromkeys(intake_ids))
+    for record in records:
         if company is not None and record.metadata.company != company:
             continue
         loaded = load_latest_preparation(config, record.id)
@@ -138,7 +144,7 @@ def _current_values(row):
 
 def compare_prepared_filings(config: Path, old_id: str, new_id: str, *, cutoff: date) -> dict:
     """Compare compatible amounts; do not relabel a different interval as YoY."""
-    by = {r["intake_id"]: r for r in list_prepared_filings(config, cutoff=cutoff)}
+    by = {r["intake_id"]: r for r in list_prepared_filings(config, cutoff=cutoff, intake_ids=(old_id, new_id))}
     if old_id not in by or new_id not in by or old_id == new_id:
         raise ValueError("请选择两份不同且已准备的财报")
     old, new = by[old_id], by[new_id]

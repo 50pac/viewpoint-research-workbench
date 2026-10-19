@@ -141,6 +141,74 @@ def test_padded_header_old_empty_cache_expires_and_new_preparation_is_append_onl
     assert revenue["status"] == "calculated" and revenue["difference_cny"] == "500"
 
 
+@pytest.mark.parametrize("unrelated_company", ["样本股份有限公司", "其他上市公司"])
+def test_selected_comparison_isolated_from_unrelated_stale_preparation(tmp_path, unrelated_company):
+    from viewpoint_archive import financial_dimensions
+
+    c = config(tmp_path)
+    old, _ = add(c, source(tmp_path, 2024), 2024)
+    new, _ = add(c, source(tmp_path, 2025, revenue="1500"), 2025)
+    with patch.object(financial_dimensions, "rules_digest", lambda: "0" * 64):
+        unrelated, _ = add(c, source(tmp_path, 2023), 2023, company=unrelated_company)
+    before = {path: path.read_bytes() for path in (tmp_path / "outputs/filing-intake-v1/preparations").glob("*.json")}
+    with pytest.raises(ValueError, match="规则已更新"):
+        load_latest_preparation(c, unrelated.id)
+    with pytest.raises(ValueError, match="规则已更新"):
+        list_prepared_filings(c)
+    compared = compare_prepared_filings(c, old.id, new.id, cutoff=date(2026, 10, 19))
+    revenue = next(row for row in compared["comparisons"] if row["metric"] == "revenue")
+    assert revenue["status"] == "calculated" and revenue["difference_cny"] == "500"
+    assert compared["old_intake_id"] == old.id and compared["new_intake_id"] == new.id
+    assert all(path.read_bytes() == content for path, content in before.items())
+
+
+def test_selected_stale_rule_version_still_blocks_comparison(tmp_path):
+    from viewpoint_archive import financial_dimensions
+
+    c = config(tmp_path)
+    with patch.object(financial_dimensions, "rules_digest", lambda: "0" * 64):
+        old, _ = add(c, source(tmp_path, 2024), 2024)
+    new, _ = add(c, source(tmp_path, 2025, revenue="1500"), 2025)
+    with pytest.raises(ValueError, match="规则已更新"):
+        compare_prepared_filings(c, old.id, new.id, cutoff=date(2026, 10, 19))
+
+
+@pytest.mark.parametrize("target", ["preparation", "registration", "source"])
+def test_unrelated_corruption_does_not_affect_selected_pair_but_remains_detectable(tmp_path, target):
+    c = config(tmp_path)
+    old, _ = add(c, source(tmp_path, 2024), 2024)
+    new, _ = add(c, source(tmp_path, 2025, revenue="1500"), 2025)
+    unrelated, _ = add(c, source(tmp_path, 2023), 2023)
+    if target == "preparation":
+        path = next((tmp_path / "outputs/filing-intake-v1/preparations").glob(f"{unrelated.id}-*.json"))
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["coverage"]["bound_values"] = 999
+        path.write_text(json.dumps(value), encoding="utf-8")
+    elif target == "registration":
+        path = tmp_path / f"outputs/filing-intake-v1/records/{unrelated.id}.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value["metadata"]["company"] = "篡改名称"
+        path.write_text(json.dumps(value), encoding="utf-8")
+    else:
+        path = tmp_path / unrelated.pdf_relative_path
+        path.write_bytes(path.read_bytes() + b"tampered")
+    compared = compare_prepared_filings(c, old.id, new.id, cutoff=date(2026, 10, 19))
+    assert compared["calculated"] > 0
+    with pytest.raises(ValueError, match="散列"):
+        list_prepared_filings(c)
+
+
+@pytest.mark.parametrize("target", ["preparation", "source"])
+def test_selected_corruption_still_blocks_selected_comparison(tmp_path, target):
+    c = config(tmp_path)
+    old, _ = add(c, source(tmp_path, 2024), 2024)
+    new, _ = add(c, source(tmp_path, 2025, revenue="1500"), 2025)
+    path = next((tmp_path / "outputs/filing-intake-v1/preparations").glob(f"{old.id}-*.json")) if target == "preparation" else tmp_path / old.pdf_relative_path
+    path.write_bytes(path.read_bytes() + b"tampered")
+    with pytest.raises(ValueError, match="散列"):
+        compare_prepared_filings(c, old.id, new.id, cutoff=date(2026, 10, 19))
+
+
 def test_note_rule_update_withdraws_old_note_judgments_without_losing_bound_amounts(tmp_path,monkeypatch):
     c = config(tmp_path)
     add(c,source(tmp_path,2025),2025)

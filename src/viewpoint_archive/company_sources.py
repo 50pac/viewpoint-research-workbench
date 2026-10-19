@@ -699,6 +699,32 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             "scope": "仅校验来源元数据，不代表全文内容和图表已核实"}
 
 
+def verify_local_material(candidate: Candidate | dict, path: Path, *, expected_sha256: str) -> DownloadedMaterial:
+    """Check a pinned local original with the same identity rules as online intake.
+
+    The printed report date is distinct from the platform listing date. A
+    conflicting date remains flagged; content quality and human review stay open.
+    This function never downloads, writes files, or marks a viewpoint verified.
+    """
+    candidate, path = _candidate(candidate), Path(path)
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
+        raise SourceLookupError("本地原件需要有效的 SHA-256 指纹")
+    if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+        raise SourceLookupError("本地原件不存在或超过文件大小限制")
+    if hash_file(path) != expected_sha256:
+        raise SourceLookupError("本地原件与记录的 SHA-256 指纹不一致")
+    verification = _verify_pdf(path, candidate)
+    note = candidate.date_basis + "；" + "；".join(verification["warnings"])
+    metadata = DocumentMeta(company=candidate.short_name or candidate.company_name,
+                            institution=candidate.institution, title=candidate.title, kind=candidate.kind,
+                            published_at=_date(verification["effective_published_at"]), source_url=candidate.source_url,
+                            date_conflict=verification["date_conflict"], date_note=note.rstrip("；"))
+    return DownloadedMaterial(path, metadata, {
+        "sha256": expected_sha256, "candidate": asdict(candidate), "verification": verification,
+        "original_source_url": candidate.source_url, "date_basis": candidate.date_basis,
+    })
+
+
 def download_candidate(candidate: Candidate | dict, output_dir: Path, *, client: httpx.Client | None = None,
                        deadline: float | None = None, cancelled: Callable[[], bool] | None = None,
                        cache_dir: Path | None = None) -> DownloadedMaterial:
@@ -723,23 +749,16 @@ def download_candidate(candidate: Candidate | dict, output_dir: Path, *, client:
             raise SourceLookupError(f"原文下载失败：{exc}") from exc
     _checkpoint(deadline, cancelled)
     try:
-        verification = _verify_pdf(path, candidate)
+        material = verify_local_material(candidate, path, expected_sha256=record["sha256"])
     except Exception as exc:
         # Persist the original and failed verification for inspection; never ingest it as verified.
         _write(record_path, dict(record, candidate=asdict(candidate), verification_error=str(exc)))
         raise SourceLookupError(f"原件已保存，来源核验未通过：{exc}") from exc
-    record.update(candidate=asdict(candidate), verification=verification,
-                  original_source_url=candidate.source_url, date_basis=candidate.date_basis,
-                  status="cached" if cached else "downloaded")
+    record.update(material.provenance, status="cached" if cached else "downloaded")
     _write(record_path, record)
     if cache_dir:
         index_path = Path(cache_dir) / "download-index.json"
         index = _read(index_path)
         index[candidate.id] = {"sha256": record["sha256"], "path": str(path), "source_url": candidate.source_url}
         _write(index_path, index)
-    note = candidate.date_basis + "；" + "；".join(verification["warnings"])
-    metadata = DocumentMeta(company=candidate.short_name or candidate.company_name,
-                            institution=candidate.institution, title=candidate.title, kind=candidate.kind,
-                            published_at=_date(verification["effective_published_at"]), source_url=candidate.source_url,
-                            date_conflict=verification["date_conflict"], date_note=note.rstrip("；"))
-    return DownloadedMaterial(path, metadata, record)
+    return DownloadedMaterial(path, material.metadata, record)

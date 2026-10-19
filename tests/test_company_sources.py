@@ -19,6 +19,7 @@ from viewpoint_archive.company_sources import (
     SourceLookupError,
     candidate_from_url,
     download_candidate,
+    verify_local_material,
 )
 
 COMPANY = Company("000333", "美的集团股份有限公司", "美的集团", "深交所", "9900005965")
@@ -48,6 +49,33 @@ def candidate(**changes):
                        "https://data.eastmoney.com/report/zw_stock.jshtml?infocode=AP202508010001",
                        short_name="Example Technology", date_basis="平台日期")
     return replace(result, **changes)
+
+
+def test_local_original_uses_cover_date_without_downloading_or_rewriting(tmp_path):
+    original = tmp_path / "original.pdf"
+    content = pdf()
+    original.write_bytes(content)
+    material = verify_local_material(candidate(published_at="2025-08-02"), original,
+                                     expected_sha256=hashlib.sha256(content).hexdigest())
+    assert material.metadata.published_at == date(2025, 8, 1)
+    assert not material.metadata.date_conflict
+    assert material.provenance["verification"]["platform_date_differs"]
+    assert original.read_bytes() == content and len(list(tmp_path.iterdir())) == 1
+
+
+def test_local_original_rejects_corruption_before_pdf_inspection(tmp_path):
+    original = tmp_path / "original.pdf"
+    original.write_bytes(pdf())
+    with pytest.raises(SourceLookupError, match="指纹不一致"):
+        verify_local_material(candidate(), original, expected_sha256="0" * 64)
+
+
+def test_local_original_rejects_another_security_even_if_company_name_matches(tmp_path):
+    original = tmp_path / "original.pdf"
+    content = pdf("Example Technology (00300.HK) Broker Securities 2025-08-01")
+    original.write_bytes(content)
+    with pytest.raises(SourceLookupError, match="其他证券代码"):
+        verify_local_material(candidate(), original, expected_sha256=hashlib.sha256(content).hexdigest())
 
 
 def test_directory_supports_all_exchanges_full_name_and_code(tmp_path):

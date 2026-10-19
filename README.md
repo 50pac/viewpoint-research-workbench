@@ -32,6 +32,8 @@
 
 方法说明：[财报分析](docs/analysis-methods-financial.md) · [研报综合](docs/analysis-methods-research.md) · [综合分析](docs/analysis-methods-comprehensive.md)。
 
+最近的[全流程与专业质量自检报告](docs/全流程自检报告_20261020.html)记录六类真实试跑、独立原格复算、导出检查、已修复问题与剩余能力边界；[结构化摘要](docs/全流程自检摘要_20261020.json)供协作开发跟踪。
+
 ## 取得完整项目
 
 项目采用 **Git 源码 + 同版本私有 Release 运行资料快照** 交付：

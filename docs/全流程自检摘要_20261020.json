@@ -1,0 +1,211 @@
+{
+  "date": "2026-10-20",
+  "source_revision": "db6bc5a9d5f6e8c3c0f268dfa375e0af6cbff91d",
+  "readiness": "usable_as_research_assistant; needs_revision_for_professional_final_report",
+  "completeness": "partial_major_flows_and_selected_samples",
+  "workflow_cases": [
+    {
+      "label": "financial-single",
+      "run_id": "afe211fd5cb6427fa953f365eab5185a",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 2.22,
+      "new_model_attempts": 0,
+      "cache_hits": 0
+    },
+    {
+      "label": "financial-pair",
+      "run_id": "6d8e184926274b369b356fa8d62cb52a",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 2.36,
+      "new_model_attempts": 0,
+      "cache_hits": 0
+    },
+    {
+      "label": "research-single",
+      "run_id": "0ea62785b40543cbb13d37eab941c3f5",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 202.77,
+      "new_model_attempts": 5,
+      "cache_hits": 0
+    },
+    {
+      "label": "research-comparison",
+      "run_id": "11c17d1eb85d4bcda1a05a4f56cc0696",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 187.75,
+      "new_model_attempts": 6,
+      "cache_hits": 2
+    },
+    {
+      "label": "research-synthesis",
+      "run_id": "e9df1f9a7abd4eb3bb5819b0d9ed7c83",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 5.3,
+      "new_model_attempts": 0,
+      "cache_hits": 7
+    },
+    {
+      "label": "comprehensive",
+      "run_id": "dc86662d05464135a43faab6083cc3b1",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 69.92,
+      "new_model_attempts": 0,
+      "cache_hits": 8
+    }
+  ],
+  "independent_financial_checks": {
+    "pdf_count": 2,
+    "financial_observations": 66,
+    "evidence_pieces": 396,
+    "all_observations_amount_same": true,
+    "all_evidence_pieces_same": true,
+    "cross_file_comparisons_calculated": 16,
+    "comparisons_same": true,
+    "independent_ratios": 8,
+    "ratios_same": true
+  },
+  "exports": {
+    "files": 27,
+    "samples": 3,
+    "ui_tests_passed": 69,
+    "docx_rendered": false
+  },
+  "fixed": [
+    {
+      "name": "同一财报原件的不同登记版本被当作两份比较",
+      "before": "实际生产样本可通过选材校验，随后才因同一登记对象报比较失败。",
+      "after": "开始前按原件指纹拒绝重复财报，尚未创建分析或消耗模型；财报与综合两种入口均有回归。",
+      "commit": "02d528afda75b8ca7992a24543c441e003f8e69e"
+    },
+    {
+      "name": "单个指标的依据外溢为整句事实认证",
+      "before": "实际单篇结果的f2、f5、f10被整句标为已核实事实，句内还含其他指标、预测或条件。",
+      "after": "保留原句、引文及原单项评价，整句依据不足时不再升为已核实；交叉验证和机构综合同步限制。历史负面事实及“若干”等表述有防误拦截正例。",
+      "commit": "6ab760b738805497b8c5f08f0e4b5b145f3fdb06"
+    },
+    {
+      "name": "合法预测修订已经算出，却被未确认条目占位而漏归类",
+      "before": "同券商样本2026、2027预测下调已算出，但确认变化组仍为0。",
+      "after": "仅由真正已确认或未变化的条目占位；恢复2026、2027年原文列示的预测下调13.08%、14.07%，同券商确认组0→2、综合7→9。确认的是原文预测修订，不是未来业绩实现；旧文件未改。公司别名造成的部分配对碎片仍应完善。",
+      "commit": "db6bc5a9d5f6e8c3c0f268dfa375e0af6cbff91d"
+    }
+  ],
+  "remaining": [
+    {
+      "id": "financial-coverage",
+      "priority": "P1",
+      "name": "财报主表、扣非利润与盈利质量仍有遗漏",
+      "detail": "中芯两份半年报各17项财务维度中仅4项可算、13项有缺口。跨页资产负债表已有流动负债、总资产、权益及现金等价物，却没有全部绑定；2025归母利润换行标签和扣非利润主要数据表也漏接。",
+      "impact": "偿债、回报和盈利质量问题回答不完整；算对已识别金额，并不等于读全财报。",
+      "next": "优先补连续主表的表头、单位、期间及合并范围继承，并把主要会计数据表作为独立核对来源；同时加入跨页切换母公司、单位与列槽的拒绝负例。"
+    },
+    {
+      "id": "time-evidence",
+      "priority": "P1",
+      "name": "综合取材需要围绕研报当时的论证安排",
+      "detail": "中芯样本自动取得2026H1与2025H1财报，但两篇研报发布于2026年5月和8月21日，最新半年报到8月28日才披露；原综合34条核验只有5条条件性风险文本一致、29条依据不足。",
+      "impact": "历史截止日守住了，但缺少研报当时可用的季度业绩公告、一季报或上一年年报，综合分析仍可能停留在不足。",
+      "next": "按每篇研报的论证季度、管理层指引和发布日期生成证据清单，补取当时已公开的材料；后来信息单独展示，不回填历史判断。"
+    },
+    {
+      "id": "chart-coverage",
+      "priority": "P1",
+      "name": "图表清单与跨模块原格复用不足",
+      "detail": "没有“图1：”等编号的首页行情折线图可能不进入清单；单做研报时即使提供财报参考资料，也没有构建供图表复用的完整财务事实包。海尔综合样本登记16图、64个读取点，但仅6点取得局部近似原格支撑，只有2图的最新端点获得支撑，58点仍未核。",
+      "impact": "零冲突可能来自尚未核验；不能把图读出、局部支撑与全图准确混为一谈。",
+      "next": "结合页面图像/布局补图表清单，增加未编号图和图片标题检测；研报模式复用明确选定的财报事实；分别显示总图、已读点、原格支持及最新端点。"
+    },
+    {
+      "id": "valuable-relations",
+      "priority": "P2",
+      "name": "已有原格还没有充分转成经营结论",
+      "detail": "可直接算出的毛利率改善、扣非与归母利润增速差、应收和存货周转同比尚未全部串成核心结论。246条附注记录仍包含大量检索线索和待补上下文。",
+      "impact": "用户仍需自行把已列出的事实关系连接起来，且缺少行业、原因和风险条件验证。",
+      "next": "按同期间、同范围组织盈利能力、现金与营运资金关系；把附注转换为金额、主体、条件与变化，保留原因假设及核查变量。"
+    },
+    {
+      "id": "reading-length",
+      "priority": "P2",
+      "name": "阅读版仍然更像核查底稿",
+      "detail": "三个真实导出样本中，综合阅读版83页、财报阅读版58页；附注与证据索引分别占57.8%和72.4%。",
+      "impact": "重要结论被原格、线索和证据索引稀释，复核入口也较深。",
+      "next": "另设3至6页研究摘要：关键结论、最重要变化、分歧及缺口；完整底稿继续独立提供，不删除原证据。"
+    },
+    {
+      "id": "language-counts",
+      "priority": "P2",
+      "name": "技术表述与统计口径还需收口",
+      "detail": "报告仍出现:end、:begin、current_interest_bearing_debt等字段，部分金额采用科学计数；已确认条数混合历史年度、当前对比、重复指标和派生关系。跨机构同目标年列示差异还可能包含5月与8月的信息差。",
+      "impact": "影响阅读，也容易把条目数量当独立洞见数量，或把不同时点预测差异直接当经营冲突。",
+      "next": "统一人类可读词表及金额单位；统计最新目标期的独立核心发现，历史与重复印证另列；将“真实分歧”细化为“同目标年列示预测差异”，保留时点假设。"
+    },
+    {
+      "id": "layout",
+      "priority": "P2/P3",
+      "name": "分页、交互与大文件导出有细节改进空间",
+      "detail": "综合摘要第四条孤立在第2页，留下大片空白；复核需展开全部底稿；旧样本JSON约81.6MB。",
+      "impact": "文档不够紧凑，大型历史报告下载与共享成本偏高。",
+      "next": "摘要采用弹性分页；提供显眼的复核入口；增加压缩证据包和简要结果JSON，完整结构化原件继续保留。"
+    }
+  ],
+  "scope_fix_example": {
+    "run_id": "0ea62785b40543cbb13d37eab941c3f5",
+    "changed_findings": [
+      {
+        "id": "f2",
+        "category_before": "verified_fact",
+        "category_after": "possible_judgment",
+        "statement_preserved": true,
+        "quote_preserved": true,
+        "cross_status": [
+          "insufficient"
+        ],
+        "synthesis_evidence_status": "insufficient"
+      },
+      {
+        "id": "f5",
+        "category_before": "verified_fact",
+        "category_after": "possible_judgment",
+        "statement_preserved": true,
+        "quote_preserved": true,
+        "cross_status": [
+          "insufficient"
+        ],
+        "synthesis_evidence_status": "insufficient"
+      },
+      {
+        "id": "f10",
+        "category_before": "verified_fact",
+        "category_after": "possible_judgment",
+        "statement_preserved": true,
+        "quote_preserved": true,
+        "cross_status": [
+          "insufficient"
+        ],
+        "synthesis_evidence_status": "insufficient"
+      }
+    ],
+    "production_modified": false,
+    "original_snapshot_rewritten": false,
+    "model_calls": 0
+  },
+  "initial_full_suite": {
+    "passed": 2086,
+    "skipped": 4,
+    "failed": 1,
+    "failed_case": "test_root_attempt_budget_shared_by_all_finding_corrections[6-24]",
+    "isolated_retry_passed": true
+  },
+  "limitations": [
+    "Not a market-wide accuracy estimate",
+    "Actual browser download/print dialog and narrow layout not inspected",
+    "Device/process pause affected one model call and elapsed timings",
+    "Output count is not independent current insight count"
+  ]
+}

@@ -67,17 +67,8 @@ def _normalize(supplied):
 
 
 def _filing_period(candidate):
-    text = candidate.title + " " + candidate.period
-    if re.search(r"摘要|英文|English|港股|H股|境外|海外监管|取消|撤销|作废|提示性|更正公告|修订说明|董事会决议|审计报告", text, re.I):
-        return None
-    match = re.search(r"(20\d{2})\s*年?\s*(半年度|半年报|中报|第一季度|一季报|第三季度|三季报|年度|年报|Q[13]|H1)", text, re.I)
-    if not match:
-        return None
-    label = match[2].upper()
-    group = "H1" if label in {"半年度", "半年报", "中报", "H1"} else (
-        "Q1" if label in {"第一季度", "一季报", "Q1"} else (
-            "Q3" if label in {"第三季度", "三季报", "Q3"} else "FY"))
-    return int(match[1]), group
+    from .temporal_material_plan import filing_period
+    return filing_period(candidate.title, candidate.period)
 
 
 class _Stopped(Exception):
@@ -324,6 +315,8 @@ class OnlineAnalysisManager:
             material.update(status="ready", document_id=parser_job["document_id"], message="全文已解析，可进入分析",
                             bytes=parser_job.get("bytes", material.get("bytes", 0)),
                             sha256=parser_job.get("sha256", ""), gaps=parser_job.get("gaps", []))
+            if parser_job.get("metadata"):
+                material["metadata"] = parser_job["metadata"]
             if material["gaps"]:
                 job["gaps"].extend(f'《{candidate.title}》：{gap}' for gap in material["gaps"])
             self._save(job)
@@ -377,6 +370,67 @@ class OnlineAnalysisManager:
                                    else "当前仅有一份财报，本次不进行两份财报之间的跨期比较。")
         return selected
 
+    def _historical_evidence(self, job, financial, reports, deadline):
+        from .temporal_material_plan import plan_historical_materials
+
+        self._event(job, "按研报时点补充证据", "正在为每篇研报选择其公开日前已披露的季度财报和年报。")
+        candidates = self._search(job, "disclosure", deadline)
+        documents = {doc.id: doc for doc in self.archive.documents(ids=reports)} if callable(getattr(self.archive, "documents", None)) else {}
+        report_rows = []
+        for identifier in reports:
+            material = next(row for row in job["materials"] if row.get("document_id") == identifier)
+            document = documents.get(identifier)
+            metadata = document.meta.model_dump(mode="json") if document else material.get("metadata") or material["candidate"]
+            report_rows.append({"id": identifier, "title": metadata.get("title", ""),
+                "published_at": str(metadata["published_at"]),
+                "text": "\n".join(page.text for page in document.pages[:2]) if document else ""})
+        plan = plan_historical_materials(report_rows, [asdict(row) for row in candidates])
+        self._checkpoint(job["id"], deadline)
+        by_id = {row.id: row for row in candidates}
+        used = {row.get("sha256") for row in job["materials"] if row.get("document_id") in financial + reports}
+        selected, resolved = [], {}
+        for candidate_id in plan["candidate_ids"]:
+            self._checkpoint(job["id"], deadline)
+            if len(selected) >= 6:
+                job["warnings"].append("历史参考财报最多补充 6 份；其余期间仍列缺口，可手动补充后重核。")
+                break
+            material = self._material(job, by_id[candidate_id], deadline)
+            if not material:
+                continue
+            published = (material.get("metadata") or {}).get("published_at")
+            related = [row for row in plan["plans"] if candidate_id in row["candidate_ids"]
+                       and published and published < row["report_published_at"]]
+            if not related:
+                job["warnings"].append("原文核验后的日期不早于所需研报，未将该份资料作为历史依据。")
+                continue
+            identifier, digest = material["document_id"], material.get("sha256")
+            resolved[candidate_id] = {"document_id": identifier, "published_at": published,
+                                      "title": by_id[candidate_id].title}
+            if identifier in financial + reports + selected or digest and digest in used:
+                continue
+            size = material.get("bytes", 0)
+            if job.get("selected_bytes", 0) + size > MAX_BATCH_BYTES:
+                job["warnings"].append("历史参考资料加入后会超过 1GB，未自动加入；原文保留，可缩小本次选材后重核。")
+                resolved.pop(candidate_id, None)
+                continue
+            job["selected_bytes"] = job.get("selected_bytes", 0) + size
+            selected.append(identifier)
+            used.add(digest)
+        for row in plan["plans"]:
+            row["available_sources"] = [resolved[key] for key in row["candidate_ids"] if key in resolved
+                and resolved[key]["published_at"] < row["report_published_at"]]
+            acquired_periods = {f"{period[0]}{period[1]}" for key in row["candidate_ids"]
+                if key in resolved and resolved[key]["published_at"] < row["report_published_at"]
+                and (period := _filing_period(by_id[key]))}
+            row["missing_periods"] = [period for period in row["requested_periods"] if period not in acquired_periods]
+            if row["missing_periods"]:
+                job["warnings"].append(f"《{row['report_title']}》发表日前未取得其提及的 {'、'.join(row['missing_periods'])} 完整财报；不以后来披露的信息补证。")
+            if not row["available_sources"]:
+                job["warnings"].append(f"《{row['report_title']}》尚无核验通过的历史参考财报，相关依据仍待补充。")
+        job["evidence_plan"] = plan
+        self._save(job)
+        return selected
+
     def _work(self, identifier):
         job = self.get(identifier)
         deadline = time.monotonic() + self.timeout
@@ -390,6 +444,14 @@ class OnlineAnalysisManager:
                 financial = self._collect(job, "disclosure", spec["financial_count"], deadline)
             if spec["mode"] in {"research", "comprehensive"}:
                 reports = self._collect(job, "report", spec["report_count"], deadline)
+            supporting = []
+            if reports:
+                try:
+                    supporting = self._historical_evidence(job, financial, reports, deadline)
+                except (_Stopped, TimeoutError):
+                    raise
+                except Exception as error:
+                    job["warnings"].append("历史时点补充取材未完成，已取得的主要资料保留；相关判断仍待补充依据。" + str(error))
             self._checkpoint(identifier, deadline)
             self._event(job, "创建分析任务", "合格全文已入库，正在进入本次独立分析与复核。")
             # Stable identity also covers a crash after submit_analysis but before saving the run id.
@@ -398,18 +460,23 @@ class OnlineAnalysisManager:
                 requested_financial = spec["financial_count"] if spec["mode"] != "research" else 0
                 requested_reports = spec["report_count"] if spec["mode"] != "financial" else 0
                 summary = (f"本次联网取材计划财报 {requested_financial} 份、研报 {requested_reports} 份；"
-                           f"实际进入分析的全文为财报 {len(financial)} 份、研报 {len(reports)} 份。")
+                           f"实际进入分析的全文为财报 {len(financial)} 份、研报 {len(reports)} 份，另有按研报时点选择的历史参考财报 {len(supporting)} 份。")
                 notes = list(dict.fromkeys([summary,
+                    *(f"《{row['report_title']}》（{row['report_published_at']}）时点参考：" +
+                      ("；".join(f"《{source['title']}》，公开日{source['published_at']}" for source in row["available_sources"])
+                       or "尚未取得核验通过的原件") for row in (job.get("evidence_plan") or {}).get("plans", [])),
                     *(gap for gap in job["gaps"] if gap.startswith("计划")), *job["warnings"]]))
                 run_id = self.archive.submit_analysis({"request_id": f"online-analysis:{identifier}",
                     "mode": spec["mode"], "company": spec["company"], "cutoff": spec["cutoff"],
                     "financial_document_ids": financial, "report_document_ids": reports,
+                    "supporting_document_ids": supporting,
                     "online_acquisition": {"job_id": identifier,
                         "requested_financial_count": requested_financial,
                         "requested_report_count": requested_reports,
                         "notes": [note[:4000] for note in notes[:40]]}})
                 job.update(status="completed", analysis_run_id=run_id, error="",
-                           financial_document_ids=financial, report_document_ids=reports)
+                           financial_document_ids=financial, report_document_ids=reports,
+                           supporting_document_ids=supporting)
                 job["gaps"] = list(dict.fromkeys(job["gaps"]))
                 job["warnings"] = list(dict.fromkeys(job["warnings"]))
                 self._event(job, "已转入分析", "资料获取与解析完成；分析进度和结果请查看本次结果与复核。")

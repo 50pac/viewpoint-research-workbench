@@ -134,7 +134,13 @@ def group_results(snapshot):
         grouped[classification["category"]].append({"type": "finding", "id": finding["id"],
             "classification": classification})
         context = forecast_context(finding, rows)
-        if context:
+        # A one-sided or otherwise uncertain finding can refer to a valid
+        # annual forecast row without proving that revision itself. Keep the
+        # independent source-bound comparison visible until a confirmed pair
+        # actually represents both sides of the same numerical comparison.
+        if (context and finding.get("old") and finding.get("new")
+                and classification["category"] in {"confirmed_change", "unchanged"}
+                and _valid_forecast_row(context)):
             covered_forecasts.add((context["year"], context["metric"]))
     for row in rows:
         if (row["year"], row["metric"]) in covered_forecasts:

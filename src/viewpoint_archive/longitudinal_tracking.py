@@ -361,6 +361,12 @@ def compile_case(project, reader, plan, case_id):
         quote = observation.get("quote")
         if not quote or not any(word.casefold() in quote["text"].casefold() for word in case["keywords"]):
             continue
+        claim = " ".join(str(observation.get(key) or "") for key in ("statement", "subject")).strip()
+        if claim and not any(word.casefold() in claim.casefold() for word in case["keywords"]):
+            # A long quote may mention overseas business while the atomic claim
+            # is a company rating or unrelated forecast. Keep the quote in the
+            # source pack, without promoting that claim into this topic.
+            continue
         verified = verify_quote(VerifiedQuote.model_validate({key: value for key, value in quote.items() if key != "location"}), docs)
         row = dict(observation, quote=verified.model_dump(mode="json"), run_id=identifier,
                    topic_id=case["topic_id"], topic_assignment="literal_candidate", human_review="pending",
@@ -477,6 +483,10 @@ def render_review(project, output_path, view, analyses=()):
         parts.append(f"<section id='analysis-{escape(analysis['case_id'])}'><h2>模型分析：{escape(company)}</h2><p>"
                      f"状态 {escape(status_label(analysis['status']))} · "
                      f"新增尝试 {analysis.get('model_new_attempts', 0)}</p>")
+        if analysis.get("stages"):
+            names = {"financial": "财报分析", "research": "研报分析", "cross_validation": "综合核验"}
+            parts.append("<p>" + "；".join(f"{escape(names.get(key, key))}：{escape(status_label(value))}"
+                for key, value in analysis["stages"].items()) + "</p>")
         if analysis.get("errors"):
             parts.append("<h3>尚未通过的环节</h3><ul>" + "".join(
                 f"<li>{escape(error)}</li>" for error in analysis["errors"]) + "</ul>"

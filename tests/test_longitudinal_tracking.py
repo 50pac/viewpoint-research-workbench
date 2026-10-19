@@ -160,6 +160,7 @@ def test_topic_projection_does_not_promote_unrelated_profit_views_or_full_task_d
             Quote(document_id="doc", page=1, text=text), {"doc": doc}).model_dump(mode="json")}
         for name, text in (("overseas", "海外收入增长。"), ("profit", "公司利润预测。"))]
     observations[0]["quote"]["location"] = {}
+    observations.append({**observations[0], "finding_id": "rating", "statement": "优于大市", "subject": "公司"})
     snapshot = {"status": "completed", "research_synthesis": {"observations": observations, "disagreements": [{"metric": "profit"}]},
         "cross_validation": {"rows": [{"finding_id": name, "report_document_id": "doc"} for name in ("overseas", "profit")]}}
     reader = SimpleNamespace(run_for_request=lambda key: "run", replay=lambda key: snapshot,
@@ -167,6 +168,7 @@ def test_topic_projection_does_not_promote_unrelated_profit_views_or_full_task_d
     result = tracking.compile_case(tmp_path, reader, plan, "haier-overseas")
     assert [r["finding_id"] for r in result["historical_evidence"]] == ["overseas"]
     assert len(result["cross_institution"]["observations"]) == 1
+    assert all(row["finding_id"] != "rating" for row in result["cross_institution"]["observations"])
     assert result["task_background"]["disagreements"] == [{"metric": "profit"}]
     assert not result["branches"][0]["confirmed_topic_chain"]
 
@@ -221,6 +223,7 @@ def test_partial_result_displays_financial_failure_and_located_comparison_withou
             for name, day in (("old", "2024-11-04"), ("new", "2025-09-02"))]
     view = {"plan_sha256": "0"*64, "cases": [], "limitations": []}
     analysis = {"case_id": "case", "status": "partial", "errors": ["财报原格绑定失败<script>"],
+        "stages": {"research": "partial", "cross_validation": "completed"},
         "branches": [{"institution": "Broker", "days": [r["published_at"] for r in rows], "observations": rows,
                       "comparisons": [{"old": "old", "new": "new", "numeric_revision": None,
                                        "detail": "不同期间，未计算差额"}]}], "followup": []}
@@ -231,3 +234,4 @@ def test_partial_result_displays_financial_failure_and_located_comparison_withou
     assert "#obs-old" in rendered and "id='obs-old'" in rendered
     assert "不同期间，未计算差额" in rendered and "精确差额：" not in rendered
     assert "（仍待人审）" in rendered and "相同指标可产生多组候选" in rendered
+    assert "研报分析：部分完成" in rendered and "综合核验：已运行完成" in rendered

@@ -59,4 +59,4 @@
 
 历史依据必须早于研报的标示日期，同日先后未知。后来的财报放在后续验证区，不能改变当时已知的材料。后续增长也不能单独证明原先的原因解释正确。
 
-完整设计见 [实现契约](two-year-tracking-design.md)。代码与资料的迁移见 [协作说明](collaboration.md)。
+完整设计见 [实现契约](two-year-tracking-design.md)，本次实跑与未完成项见[验收记录](two-year-tracking-verification.md)。代码与资料的迁移见 [协作说明](collaboration.md)。

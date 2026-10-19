@@ -292,6 +292,9 @@ def prepare_word_dimensions(pdf_path, document: Document, filing_id, expected_sh
 
 def validate_word_dimension_value(value):
     data = value.model_dump(mode="json") if hasattr(value, "model_dump") else value
+    data = dict(data)
+    if data.get("summary_proof") is None:
+        data.pop("summary_proof", None)
     proof = data.get("word_proof") or {}
     if proof.get("schema_version") != VERSION:
         raise ValueError("缺少四列主表原词证明")
@@ -319,5 +322,6 @@ def validate_word_dimension_value(value):
 def verify_word_dimensions(pdf_path, document, filing_id, expected_sha256, values):
     rebuilt, _, _ = prepare_word_dimensions(pdf_path, document, filing_id, expected_sha256)
     encoded = [v.model_dump(mode="json") if hasattr(v, "model_dump") else v for v in values]
+    encoded = [{k: v for k, v in row.items() if k != "summary_proof" or v is not None} for row in encoded]
     if rebuilt != encoded:
         raise ValueError("四列主表维度与原PDF重新捕获结果不一致")

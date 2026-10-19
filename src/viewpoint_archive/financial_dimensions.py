@@ -86,9 +86,10 @@ def _label(text):
 def rules_digest() -> str:
     directory = Path(__file__).parent
     digest = hashlib.sha256(Path(__file__).read_bytes())
-    word_rules = directory / "financial_dimensions_words.py"
-    if word_rules.is_file():
-        digest.update(word_rules.read_bytes())
+    for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py"):
+        extra_rules = directory / name
+        if extra_rules.is_file():
+            digest.update(extra_rules.read_bytes())
     return digest.hexdigest()
 
 
@@ -119,7 +120,7 @@ class DimensionValue(Record):
     scale: Literal["元", "千元", "万元", "亿元"]
     currency: Literal["CNY"] = "CNY"
     scope: Literal["consolidated", "parent"]
-    statement: Literal["balance", "income", "cash_flow", "bound_bundle", "word_statement"]
+    statement: Literal["balance", "income", "cash_flow", "bound_bundle", "word_statement", "key_accounting"]
     adjustment: str
     start: date
     end: date
@@ -127,6 +128,7 @@ class DimensionValue(Record):
     row: RowLocator
     evidence: tuple[EvidencePiece, ...]
     word_proof: dict | None = None
+    summary_proof: dict | None = None
 
     @model_validator(mode="after")
     def validate_source(self):
@@ -138,12 +140,25 @@ class DimensionValue(Record):
         pieces = {p.id: p for p in self.evidence}
         if (
             self.row.value_id not in pieces
+            or not set(self.row.label_ids) <= pieces.keys()
             or pieces[self.row.value_id].exact_text != self.raw_value
             or not {"value", "label", "header", "unit", "period", "scope"} <= {p.role for p in self.evidence}
         ):
             raise ValueError("缺少可回放的原格、标签、表头、单位、期间、范围证明")
         if self.temporal == "instant" and self.start != self.end:
             raise ValueError("资产负债表时点不可作为流量区间")
+        if self.statement == "key_accounting":
+            from .financial_dimensions_summary import validate_summary_value
+
+            if self.summary_proof is None or self.word_proof is not None:
+                raise ValueError("主要会计数据缺少主表勾稽及原格证明")
+            try:
+                validate_summary_value(self)
+            except (KeyError, IndexError, TypeError) as exc:
+                raise ValueError("主要会计数据证明结构不完整") from exc
+            return self
+        if self.summary_proof is not None:
+            raise ValueError("主要会计数据证明不能附于其他来源")
         if self.statement == "word_statement":
             from .financial_dimensions_words import validate_word_dimension_value
 
@@ -159,9 +174,18 @@ class DimensionValue(Record):
             scopes = [p for p in self.evidence if p.role == "scope"]
             units = [p for p in self.evidence if p.role == "unit"]
             periods = [p for p in self.evidence if p.role == "period"]
+            if len(labels) == 2:
+                first, last = (pieces[x] for x in self.row.label_ids)
+                if (not _open_profit_label(first.exact_text)
+                        or _compact(last.exact_text) not in {"填列）", "填列)"}
+                        or last.physical_page != first.physical_page + 1
+                        or any(abs(a - b) > 1 for a, b in zip(first.bbox[::2], last.bbox[::2]))
+                        or not any(p.role == "continuation" and p.physical_page == last.physical_page
+                                   and _compact(p.exact_text) == "项目" for p in self.evidence)):
+                    raise ValueError("跨页标签缺少相邻同列续接证明")
             if (
-                len(labels) != 1
-                or LABELS.get(_label(labels[0].exact_text)) != self.metric
+                not 1 <= len(labels) <= 2
+                or LABELS.get(_label("".join(pieces[x].exact_text for x in self.row.label_ids))) != self.metric
                 or len(headers) != 1
                 or len(scopes) != 1
                 or len(units) != 1
@@ -353,12 +377,24 @@ def _chain(evidence, page, table, regions, statement, title, column_bounds=None)
     }[statement]
 
     def finished():
-        return any(
+        complete = any(
             LABELS.get(_label(rs[row[0]].exact_text)) == end_label
             for t, rs in tables
             for row in t.grid
             if row[0]
         )
+        # A loss-presentation qualifier may be physically split at a page seam.
+        # Do not stop at total net profit while the parent-profit label is open.
+        if statement == "income":
+            for index, (t, rs) in enumerate(tables):
+                last = t.grid[-1]
+                if last[0] and _open_profit_label(rs[last[0]].exact_text):
+                    if index + 1 == len(tables):
+                        return False
+                    following, following_rs = tables[index + 1]
+                    if _continued_label(last, rs, following, following_rs) is None:
+                        return False
+        return complete
 
     if finished():
         return tables
@@ -381,10 +417,23 @@ def _chain(evidence, page, table, regions, statement, title, column_bounds=None)
             if r.kind == "line" and r.bbox[3] < target.bbox[1]
         ):
             raise ValueError("续页页缝有无法解释的正文或新报表范围")
+        repeated = bool(target.grid[0][0] and _compact(rs[target.grid[0][0]].exact_text) == "项目")
+        if repeated:
+            target, next_bounds, _ = _statement_grid(target, rs)
+            if len(next_bounds) != len(column_bounds or original.grid[0]):
+                raise ValueError("续页列数变化")
+            if tuple(_compact(rs[x].exact_text) if x else "" for x in target.grid[0]) != tuple(
+                _compact(regions[x].exact_text) if x else "" for x in original.grid[0]
+            ):
+                raise ValueError("续页重复表头与原范围、期间或调整标记不一致")
         if len(target.grid[0]) != len(original.grid[0]):
             raise ValueError("续页列数变化")
         bounds = column_bounds or tuple(regions[x].bbox[::2] for x in original.grid[0])
-        for row in target.grid:
+        for row_number, row in enumerate(target.grid):
+            if repeated and row_number == 0:
+                if any(abs(a - b) > 1 for x, y in zip(next_bounds, bounds) for a, b in zip(x, y)):
+                    raise ValueError("续页重复表头列边界不能与原年度列对应")
+                continue
             if any(
                 re.search(
                     r"(?:合并|母公司)(?:利润表|资产负债表|现金流量表)|单位[：:]|20\d{2}年|调整前|调整后|经重述",
@@ -408,6 +457,51 @@ def _chain(evidence, page, table, regions, statement, title, column_bounds=None)
         if finished():
             return tables
     raise ValueError("四页窗口内未证明主表终点，不继承表头")
+
+
+def _open_profit_label(text):
+    return bool(re.fullmatch(
+        r"(?:\d+[.、])?归属于母公司(?:股东|所有者)的净利润[（(](?:净亏损|亏损)以.+号", _compact(text)
+    ))
+
+
+def _continued_label(row, regions, following, following_regions):
+    """Only close the exact page-bottom loss qualifier, never join amount rows."""
+    if not row[0] or not _open_profit_label(regions[row[0]].exact_text):
+        return None
+    index = 1 if following.grid[0][0] and _compact(
+        following_regions[following.grid[0][0]].exact_text
+    ) == "项目" else 0
+    continuation = following.grid[index]
+    if (not continuation[0]
+            or _compact(following_regions[continuation[0]].exact_text) not in {"填列）", "填列)"}
+            or any(x and _compact(following_regions[x].exact_text) for x in continuation[1:])):
+        return None
+    label = (regions[row[0]], following_regions[continuation[0]])
+    return label if LABELS.get(_label("".join(x.exact_text for x in label))) == "parent_profit" else None
+
+
+def _continuation_witnesses(chain):
+    """Retain the chain's structural proof once per value, not every body label.
+
+    Native capture retains all rows. A value needs page seams, complete repeated
+    headers, ordered section boundaries and the statement ending to explain its
+    inherited context; unrelated body labels add no proof of that inheritance.
+    """
+    section_names = {"流动资产：", "非流动资产：", "流动负债：", "非流动负债："}
+    end_metrics = {"liabilities_equity_total", "cash_equivalents", "consolidated_net_profit"}
+    output = {}
+    for table, regions in chain:
+        for row_number, row in enumerate(table.grid):
+            if not row[0]:
+                continue
+            text = regions[row[0]].exact_text
+            if (row_number in {0, 1, len(table.grid) - 1} or _compact(text) in section_names
+                    or LABELS.get(_label(text)) in end_metrics):
+                for identifier in (row if row_number == 0 else row[:1]):
+                    if identifier:
+                        output[identifier] = _piece(regions[identifier], "continuation")
+    return tuple(output.values())
 
 
 def derive_values(evidence: PdfEvidence, filing_id: str):
@@ -476,17 +570,19 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                     if min(places) < 0 or places != sorted(places):
                         refusals.append(f"第{page.physical_page}页：续表缺少完整有序资产负债分段；未继承原头")
                         chain = chain[:1]
-                boundary = (
-                    tuple(_piece(rs[row[0]], "continuation") for t, rs in chain for row in t.grid if row[0])
-                    if len(chain) > 1
-                    else ()
-                )
-                for t, rs in chain:
+                boundary = _continuation_witnesses(chain) if len(chain) > 1 else ()
+                for table_index, (t, rs) in enumerate(chain):
                     for row_number, row in enumerate(t.grid):
                         if not row[0]:
                             continue
                         label = rs[row[0]]
                         metric = LABELS.get(_label(label.exact_text))
+                        label_parts = (label,)
+                        if (metric is None and row_number == len(t.grid) - 1
+                                and table_index + 1 < len(chain)):
+                            joined = _continued_label(row, rs, *chain[table_index + 1])
+                            if joined is not None:
+                                label_parts, metric = joined, "parent_profit"
                         if metric is None:
                             continue
                         for col, header, period in zip(lanes, headers, periods, strict=True):
@@ -502,7 +598,7 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                                 continue
                             pieces = (
                                 _piece(cell, "value"),
-                                _piece(label, "label"),
+                                *(_piece(part, "label") for part in label_parts),
                                 _piece(header, "header"),
                                 _piece(title, "scope"),
                                 _piece(units[0], "unit"),
@@ -517,7 +613,7 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                                 slot=next(original.grid[row_number].index(cell.id)
                                           for p in evidence.pages for original in p.tables if original.id == t.id),
                                 value_id=cell.id,
-                                label_ids=(label.id,),
+                                label_ids=tuple(part.id for part in label_parts),
                             )
                             values.append(
                                 DimensionValue(
@@ -912,6 +1008,10 @@ def analyze_dimension_evidence(
     omitted_candidate_pages=(),
 ) -> FinancialDimensions:
     values, refusals = derive_values(evidence, filing_id)
+    from .financial_dimensions_summary import derive_summary_values
+
+    summary_values, summary_refusals = derive_summary_values(evidence, filing_id, values)
+    values, refusals = (*values, *summary_values), (*refusals, *summary_refusals)
     additions = []
     for v in bound_values:
         # Keep unresolved observations unresolved; convert only fully bound frozen proof values.
@@ -971,6 +1071,13 @@ def prepare_dimensions(
         window = set(range(p, min(p + 4, len(document.pages) + 1)))
         if len(selected | window) <= 16:
             selected.update(window)
+    summary_pages = {p.number for p in document.pages
+                     if "主要会计数据" in _compact(p.text) and "上年同期" in _compact(p.text)
+                     and "本报告期" in _compact(p.text) and "单位" in _compact(p.text)}
+    candidates.update(summary_pages)
+    for number in sorted(summary_pages):
+        if selected and len(selected) < 16:
+            selected.add(number)
     if not selected:
         if any(
             re.search(r"合并(?:及|和)公司(?:资产负债表|利润表|现金流量表)", _compact(p.text))

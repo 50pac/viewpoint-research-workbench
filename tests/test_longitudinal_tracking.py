@@ -211,3 +211,23 @@ def test_new_execution_text_is_frozen_separately_without_overwriting_old_parse(t
     path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(ValueError, match="指纹不一致"):
         tracking._execution_document(tmp_path, row)
+
+
+def test_partial_result_displays_financial_failure_and_located_comparison_without_claiming_approval(tmp_path):
+    (tmp_path / "original.pdf").write_bytes(b"synthetic fixture")
+    quote = {"page": 1, "start": 0, "end": 5, "text": "Source"}
+    rows = [{"observation_id": name, "run_id": "run", "document_id": "doc", "path": "original.pdf",
+             "quote": quote, "published_at": day, "statement": name, "evidence_status": "supports"}
+            for name, day in (("old", "2024-11-04"), ("new", "2025-09-02"))]
+    view = {"plan_sha256": "0"*64, "cases": [], "limitations": []}
+    analysis = {"case_id": "case", "status": "partial", "errors": ["财报原格绑定失败<script>"],
+        "branches": [{"institution": "Broker", "days": [r["published_at"] for r in rows], "observations": rows,
+                      "comparisons": [{"old": "old", "new": "new", "numeric_revision": None,
+                                       "detail": "不同期间，未计算差额"}]}], "followup": []}
+    path = tmp_path / "review.html"
+    render_review(tmp_path, path, view, [analysis])
+    rendered = path.read_text(encoding="utf-8")
+    assert "部分完成，存在未通过环节" in rendered and "财报原格绑定失败&lt;script&gt;" in rendered
+    assert "#obs-old" in rendered and "id='obs-old'" in rendered
+    assert "不同期间，未计算差额" in rendered and "精确差额：" not in rendered
+    assert "（仍待人审）" in rendered and "相同指标可产生多组候选" in rendered

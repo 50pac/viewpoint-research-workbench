@@ -405,6 +405,7 @@ def compile_case(project, reader, plan, case_id):
             "cross_institution": {"status": "topic_alignment_pending", "observations": rows,
                 "detail": "本主题候选原文并列；尚未将全任务共识或分歧认定为本主题的结论。"},
             "task_background": {key: synthesis.get(key, []) for key in ("consensus", "disagreements", "not_comparable", "unique_views")},
+            "stages": snapshot.get("stages", {}),
             "model_new_attempts": snapshot.get("model_new_attempts", 0), "errors": snapshot.get("errors", []),
             "unobserved_reports": [r for r in synthesis.get("reports", []) if r["document_id"] not in {o["document_id"] for o in rows}],
             "human_review": "pending", "limitations": plan["limitations"] + [
@@ -417,6 +418,12 @@ def render_review(project, output_path, view, analyses=()):
     project, output_path = Path(project).resolve(), Path(output_path).resolve()
     def escape(value):
         return html.escape(str(value), quote=True)
+    def status_label(value):
+        return {"completed": "已运行完成，待人工审核", "partial": "部分完成，存在未通过环节",
+                "not_run": "尚未运行", "running": "运行中", "failed": "运行失败",
+                "supports": "原证据校验支持", "conflicts": "原证据校验冲突",
+                "insufficient": "依据不足", "source_bound": "来源元数据通过",
+                "date_conflict": "日期冲突", "blocked": "需补核"}.get(value, value)
     parts = ["<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>两年主题追踪复核</title>",
         "<style>body{font:16px/1.7 system-ui;background:#f4f5f7;color:#182639;max-width:1180px;margin:auto;padding:32px}"
         "article,section{background:white;padding:22px;margin:18px 0;border-radius:10px}blockquote{border-left:3px solid #428282;"
@@ -424,6 +431,8 @@ def render_review(project, output_path, view, analyses=()):
         "textarea{width:85%;min-height:50px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:8px}"
         "button{cursor:pointer;background:#246767;color:white;border:0;border-radius:5px}</style>",
         "<h1>海尔 / 美的 · 两年主题追踪</h1><p>先核原文，再判断观点。所有审核意见由人填写，系统不自动标记人工通过。</p>",
+        "<p><a href='#analysis-haier-overseas'>海尔模型结果</a> · <a href='#analysis-midea-overseas'>美的模型结果</a>。"
+        "当前三期样例尚未覆盖两年全程；各阶段的失败或缺口在结果中保留。</p>",
         f"<p>材料版本：<small>{escape(view['plan_sha256'])}</small>。以下关键词命中均为候选，不能直接视为观点变化。</p>",
         "<label>复核人 <input id='reviewer' placeholder='填写姓名或组内编号'></label> <button onclick='downloadReview()'>下载本次审核意见</button>"]
     references = {}
@@ -436,7 +445,8 @@ def render_review(project, output_path, view, analyses=()):
         references[key] = reference
         source = _path(project, path)
         link = Path(os.path.relpath(source, output_path.parent)).as_posix() + "#page=" + str(quote["page"])
-        return (f"<blockquote><small>{escape(label)} · 物理页{quote['page']}</small><p>{escape(quote['text'])}</p>"
+        anchor = "obs-" + observation_id if observation_id else "review-" + key
+        return (f"<blockquote id='{escape(anchor)}'><small>{escape(label)} · 物理页{quote['page']}</small><p>{escape(quote['text'])}</p>"
                 f"<a href='{escape(link)}' target='_blank'>打开原件对应页</a> <small>定位 {quote['start']}—{quote['end']}</small>"
                 f"<p><select data-key='{key}'><option value='pending'>未审核</option><option value='accepted'>原文与主题确认</option>"
                 "<option value='rejected'>存在错误</option><option value='needs_source'>需要补证据</option></select></p>"
@@ -459,17 +469,39 @@ def render_review(project, output_path, view, analyses=()):
             parts.append("</article>")
         parts.append("<details><summary>全部材料与未决状态</summary><table><tr><th>材料</th><th>状态</th><th>未决原因</th></tr>")
         for material in case["materials"]:
-            parts.append(f"<tr><td>{escape(material['title'])}</td><td>{escape(material['state'])}</td><td>"
+            parts.append(f"<tr><td>{escape(material['title'])}</td><td>{escape(status_label(material['state']))}</td><td>"
                 f"{escape(material.get('error') or material.get('ledger_decision',{}).get('detail','内容质量及人工审核待完成'))}</td></tr>")
         parts.append("</table></details></section>")
     for analysis in analyses:
-        parts.append(f"<section><h2>模型分析：{escape(analysis['case_id'])}</h2><p>状态 {escape(analysis['status'])} · "
+        company = next((c["company"] for c in view["cases"] if c["id"] == analysis["case_id"]), analysis["case_id"])
+        parts.append(f"<section id='analysis-{escape(analysis['case_id'])}'><h2>模型分析：{escape(company)}</h2><p>"
+                     f"状态 {escape(status_label(analysis['status']))} · "
                      f"新增尝试 {analysis.get('model_new_attempts', 0)}</p>")
+        if analysis.get("errors"):
+            parts.append("<h3>尚未通过的环节</h3><ul>" + "".join(
+                f"<li>{escape(error)}</li>" for error in analysis["errors"]) + "</ul>"
+                "<p>这些缺口不能用其他环节成功或模型文字说明代替。</p>")
         for branch in analysis.get("branches", []):
             parts.append(f"<h3>{escape(branch['institution'])} · {len(branch['days'])}个日期的主题候选</h3>")
+            comparisons = branch.get("comparisons", [])
+            if comparisons:
+                by_id = {r["observation_id"]: r for r in branch["observations"]}
+                parts.append(f"<details><summary>查看{len(comparisons)}组相邻期对照候选（需先核对主题及口径）</summary>"
+                             "<p>相同指标可产生多组候选，尚未人工确认一对一对应或语义变化。</p>"
+                             "<table><tr><th>较早观察</th><th>较晚观察</th><th>可比性检查</th></tr>")
+                for comparison in comparisons:
+                    left, right = by_id[comparison["old"]], by_id[comparison["new"]]
+                    def observation_link(row):
+                        return (f"<a href='#obs-{escape(row['observation_id'])}'>{escape(row['published_at'])}</a> "
+                                + escape(row["statement"]))
+                    parts.append(f"<tr><td>{observation_link(left)}</td><td>{observation_link(right)}</td>"
+                                 f"<td>{escape(comparison.get('detail', '原文对照候选，语义变化待审。'))}"
+                                 f"{'；精确差额：' + escape(comparison['numeric_revision']) if comparison.get('numeric_revision') is not None else ''}"
+                                 "</td></tr>")
+                parts.append("</table></details>")
             for row in branch["observations"]:
                 parts.append(quote_card(analysis["case_id"], row["document_id"], row["path"], row["quote"],
-                    f"{row['published_at']} · {row['statement']} · 原证据状态 {row['evidence_status']}",
+                    f"{row['published_at']} · {row['statement']} · {status_label(row['evidence_status'])}（仍待人审）",
                     kind="model_observation", observation_id=row["observation_id"], run_id=row["run_id"]))
         parts.append(f"<p>后续披露候选 {len(analysis.get('followup', []))} 条；没有自动判为支持或反驳。</p>")
         for followup in analysis.get("followup", []):

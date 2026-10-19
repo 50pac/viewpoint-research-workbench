@@ -1,0 +1,490 @@
+"""Presentation-only HTML and Word templates for immutable analysis reports.
+
+The input is the presentation model, not a live analysis snapshot.  Nothing in
+this module reclassifies, summarizes or truncates source facts.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import io
+import json
+import re
+import zipfile
+from collections.abc import Mapping
+from urllib.parse import urlsplit
+from xml.sax.saxutils import escape
+
+from .result_editorial import reading_result_rows
+
+NAVY = "152B45"
+TEAL = "087F79"
+GRAY = "536578"
+LIGHT = "F3F6F9"
+LINE = "D9D9D9"
+
+
+def _text(value):
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "；".join(_text(item) for item in value)
+    if isinstance(value, Mapping):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
+def _items(value):
+    return value if isinstance(value, (list, tuple)) else []
+
+
+def _map(value):
+    return value if isinstance(value, Mapping) else {}
+
+
+def _anchor(kind, value):
+    """Stable ASCII bookmark IDs; hostile content never becomes an attribute."""
+    return kind + "_" + hashlib.sha256(_text(value).encode("utf-8")).hexdigest()[:20]
+
+
+def _safe_url(value):
+    value = _text(value).strip()
+    if not value or any(ord(char) < 32 for char in value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        return value if parts.scheme.lower() in {"http", "https"} and parts.netloc else ""
+    except ValueError:
+        return ""
+
+
+def _h(value):
+    return html.escape(_text(value), quote=True).replace("\n", "<br>")
+
+
+def _title(model):
+    return _text(model.get("title")) or "投研工作台分析报告"
+
+
+def _sections(model):
+    sections = []
+    for section in _items(model.get("sections")):
+        section = _map(section)
+        rows = reading_result_rows(model, _items(section.get("rows")))
+        if not rows and model.get("include_full_excerpts") is False and model.get("editorial"):
+            continue
+        sections.append({**section, "rows": rows})
+    return sections
+
+
+def _row_details(row):
+    return " · ".join(_text(row.get(key)) for key in ("module", "category", "period") if row.get(key))
+
+
+def _chart_rows(model):
+    return [_map(row) for row in _items(_map(model.get("charts")).get("rows"))]
+
+
+def _chart_summary(model):
+    summary = _map(_map(model.get("charts")).get("summary"))
+    labels = {
+        "catalogued_charts": "目录图表", "charts_observed": "观察图表", "charts_read": "已读取",
+        "charts_partially_supported": "局部原格支撑", "charts_latest_endpoint_supported": "最新端点支撑",
+        "unique_read_points": "已读数值点", "certified_read_points": "已核读点",
+        "source_compared_points": "有效源值对照点", "approximate_consistent_points": "近似一致图点",
+        "exact_label_matched_points": "精确标签匹配图点", "conflicting_points": "冲突图点",
+        "unchecked_points": "未核图点", "definition_unproved_points": "定义未明图点",
+        "unreadable_point_slots": "无法读取图点", "unreviewed_charts": "尚未复核图表",
+        "charts_all_read_points_supported": "已读图点全部获得支撑的图表",
+        "uncompared_points": "未形成有效对照点", "raw_uncompared_points": "无原始源值对照点",
+        "numeric_source_compared_points": "原始数值对照点", "unresolved_read_points": "未核准已读点",
+        "omitted_charts": "遗漏图表",
+    }
+    return [(labels.get(str(key), str(key)), _text(value)) for key, value in summary.items()
+            if not isinstance(value, (Mapping, list, tuple))]
+
+
+def render_html(model, *, print_button=True) -> bytes:
+    """Return a self-contained, safely escaped report with print styling."""
+    model = _map(model)
+    sources = [_map(item) for item in _items(model.get("sources"))]
+    evidence = [_map(item) for item in _items(model.get("evidence"))]
+    evidence_ids = {_text(item.get("ref")) for item in evidence if item.get("ref")}
+    sections = _sections(model)
+    topics = [_map(item) for item in reading_result_rows(model, _items(model.get("topics")))]
+    excerpts = [_map(item) for item in _items(model.get("excerpts"))]
+    topics_title = model.get("topics_title") or "重要主题与限定词"
+    charts = _chart_rows(model)
+    nav = [("summary", "研究摘要")]
+    nav += [(_anchor("section", item.get("key") or index), item.get("title") or "分析结论")
+            for index, item in enumerate(sections)]
+    if topics:
+        nav.append(("topics", topics_title))
+    if charts or _map(model.get("charts")).get("scope_note"):
+        nav.append(("charts", "图表覆盖"))
+    nav += [("sources", "资料来源"), ("evidence", "证据附录"), ("scope", "适用范围与缺口")]
+    if excerpts:
+        nav.append(("excerpts", "长原文与完整节选"))
+
+    def refs(values):
+        result = []
+        for ref in _items(values):
+            ref = _text(ref)
+            result.append('<a class="ref" href="#' + _anchor("evidence", ref) + '">' + _h(ref) + "</a>"
+                          if ref in evidence_ids else '<span class="ref">' + _h(ref) + "</span>")
+        return " ".join(result) or '<span class="muted">未形成完整证据定位</span>'
+
+    def result_table(rows):
+        result = ['<div class="table-wrap"><table class="results"><colgroup><col class="ref-col"><col class="topic-col"><col class="body-col"><col class="evidence-col"></colgroup>',
+                  '<thead><tr><th>编号</th><th>主题与口径</th><th>结论与原文</th><th>证据定位</th></tr></thead><tbody>']
+        for row in rows:
+            row = _map(row)
+            result += ['<tr id="' + _anchor("result", row.get("ref")) + '"><td class="record-ref">' + _h(row.get("ref")) + '</td>',
+                       '<td><strong>' + _h(row.get("topic") or "分析项") + '</strong><div class="meta">' + _h(_row_details(row)) + '</div></td>',
+                       '<td class="conclusion">' + _h(row.get("display_conclusion") or row.get("conclusion")) +
+                       ('<div class="row-scope"><strong>适用范围：</strong>' + _h(row["scope"]) + '</div>' if row.get("scope") else "") + '</td>',
+                       '<td>' + refs(row.get("evidence_refs")) + '</td></tr>']
+        result.append('</tbody></table></div>')
+        return "".join(result)
+
+    css = """
+:root{color-scheme:light;--navy:#152B45;--teal:#087F79;--gray:#536578;--light:#F3F6F9;--line:#DCE4EB}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#E9EFF4;color:var(--navy);font:14px/1.75 "Microsoft YaHei","Noto Sans CJK SC",Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.report{max-width:1120px;margin:32px auto;background:#fff;padding:48px 52px;box-shadow:0 12px 46px #152b4512}.eyebrow{font-size:11px;letter-spacing:2px;color:var(--teal);font-weight:700;text-transform:uppercase}.cover{padding-bottom:27px;border-bottom:2px solid var(--teal)}h1{font-size:32px;line-height:1.4;letter-spacing:.3px;margin:12px 0;color:var(--navy);overflow-wrap:anywhere}.subtitle{font-size:18px;line-height:1.65;color:var(--teal);margin:7px 0 16px}.metadata{color:var(--gray);font-size:12px}.status{display:inline-block;padding:3px 11px;margin:9px 0 0;border:1px solid #c9dfdc;border-radius:14px;color:var(--teal);font-size:12px;font-weight:700}.partial{color:#93631C;border-color:#e0cda8;background:#fcf8ef}.toolbar{position:sticky;top:0;z-index:2;display:flex;gap:12px;align-items:center;justify-content:space-between;background:#fff;padding:12px 0;border-bottom:1px solid var(--line)}button{cursor:pointer;border:0;border-radius:6px;background:var(--teal);color:#fff;padding:10px 20px;font:inherit;font-weight:700}.toolbar-note{font-size:12px;color:var(--gray)}nav{display:flex;flex-wrap:wrap;gap:8px 18px;padding:18px 0;color:var(--gray);border-bottom:1px solid var(--line)}a{color:var(--teal);text-decoration:none}a:hover{text-decoration:underline}h2{font-size:23px;line-height:1.45;margin:0 0 14px;color:var(--navy)}h3{font-size:15px;margin:18px 0 8px;color:var(--teal)}section{padding-top:34px;scroll-margin-top:70px}.section-number{font-size:11px;color:var(--teal);font-weight:700;letter-spacing:1px;margin-bottom:6px}.intro{color:var(--gray);margin:0 0 17px}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:13px;margin:18px 0 23px}.metric{background:var(--light);border-top:3px solid var(--teal);padding:15px;text-align:center}.metric-value{font-size:29px;line-height:1.4;color:var(--teal);font-weight:700}.metric-label{font-size:12px;color:var(--navy)}.summary-item{padding:12px 0;border-bottom:1px solid var(--line)}.summary-title{font-weight:700;margin-bottom:5px}.badge{display:inline-block;font-size:10px;background:#edf6f4;color:var(--teal);border-radius:3px;padding:1px 6px;margin-right:7px}.summary-item p{margin:5px 0}.muted,.meta{color:var(--gray);font-size:11px}.meta{margin-top:6px}.table-wrap{width:100%;overflow-x:auto}table{border-collapse:collapse;width:100%;margin:12px 0 18px;table-layout:fixed;font-size:12px;line-height:1.7}thead{display:table-header-group}th{background:var(--navy);color:#fff;text-align:left;font-weight:700}td,th{border:1px solid var(--line);padding:10px 11px;vertical-align:top;overflow-wrap:anywhere;word-break:normal}tbody tr:nth-child(even){background:var(--light)}tr{break-inside:avoid}.ref-col{width:8%}.topic-col{width:23%}.body-col{width:53%}.evidence-col{width:16%}.record-ref{font-weight:700;color:var(--teal)}.ref{display:inline-block;white-space:nowrap;font-size:10px;margin:0 5px 3px 0}.row-scope{font-size:10.5px;margin-top:8px;color:var(--gray)}.chart-table{font-size:10.5px}.chart-name{width:27%}.chart-status{width:25%}.chart-gap{width:48%}.source{padding:14px 0;border-bottom:1px solid var(--line)}.source-title{font-weight:700}.source p{margin:5px 0;font-size:12px}.hash{font-family:Consolas,monospace;font-size:10px;overflow-wrap:anywhere;color:var(--gray)}.evidence-item,.scope-item{display:flex;gap:14px;padding:10px 0;border-bottom:1px solid var(--line);font-size:12px}.evidence-item .record-ref{min-width:45px}.evidence-text{overflow-wrap:anywhere}.notice{font-size:12px;color:var(--gray);margin:10px 0}.report-footer{margin-top:36px;border-top:2px solid var(--teal);padding-top:13px;font-size:10px;color:var(--gray);overflow-wrap:anywhere}
+@media(max-width:720px){.report{margin:0;padding:28px 18px;box-shadow:none}h1{font-size:26px}table{min-width:620px}.toolbar-note{display:none}}
+@page{size:A4;margin:17mm 16mm 18mm} @media print{body{background:#fff;font-size:10pt}.report{margin:0;max-width:none;padding:0;box-shadow:none}.toolbar,nav{display:none}.cover{padding-bottom:18px}h1{font-size:25pt}.subtitle{font-size:13pt}h2{font-size:17pt;break-after:avoid}h3{break-after:avoid}section{padding-top:21px}.metrics{grid-template-columns:repeat(3,1fr);gap:9px}.metric{padding:11px}.metric-value{font-size:23pt}.summary-item{break-inside:avoid}.table-wrap{overflow:visible}table{font-size:8.2pt;min-width:0!important}td,th{padding:7px 7px}tr{break-inside:auto}.ref{font-size:7pt}.meta,.row-scope{font-size:7.5pt}.source,.evidence-item,.scope-item{break-inside:avoid}.chart-table{font-size:7.6pt}a{color:var(--teal);text-decoration:none}.report-footer{font-size:7pt}}
+"""
+    out = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+           '<title>' + _h(_title(model)) + '</title><style>' + css + '</style></head><body><main class="report">']
+    if print_button:
+        out.append('<div class="toolbar"><button type="button" onclick="window.print()">打印或另存为 PDF</button><span class="toolbar-note">打印时自动隐藏操作栏，保留完整结论与证据附录</span></div>')
+    out += ['<header class="cover"><div class="eyebrow">研究结果报告</div><h1>' + _h(_title(model)) + '</h1>',
+            '<p class="subtitle">' + _h(model.get("subtitle") or model.get("company")) + '</p>',
+            '<div class="metadata">' + '<br>'.join(_h(item) for item in _items(model.get("metadata"))) + '</div>']
+    if model.get("status_label"):
+        out.append('<span class="status' + (' partial' if model.get("partial") else '') + '">' + _h(model["status_label"]) + '</span>')
+    materials = [_map(item) for item in _items(model.get("materials"))]
+    if materials:
+        out.append('<table aria-label="本次分析材料"><colgroup><col style="width:18%"><col style="width:56%"><col style="width:26%"></colgroup><thead><tr><th>分析角色</th><th>所选资料</th><th>发布信息</th></tr></thead><tbody>')
+        for item in materials[:4]:
+            out.append('<tr><td>' + _h(item.get('label') or item.get('ref')) + '</td><td>' + _h(item.get('title')) + ('<div class="meta">' + _h(item['ref']) + '</div>' if item.get('ref') else '') + '</td><td>' + _h(' · '.join(_text(item.get(key)) for key in ('published_at', 'institution') if item.get(key))) + '</td></tr>')
+        out.append('</tbody></table>')
+        if len(materials) > 4:
+            out.append('<p class="meta">其余 ' + str(len(materials) - 4) + ' 份材料见完整资料来源附录。</p>')
+    out.append('</header><nav aria-label="报告目录">' + ''.join('<a href="#' + anchor + '">' + _h(label) + '</a>' for anchor, label in nav) + '</nav>')
+    out.append('<section id="summary"><div class="section-number">研究总览</div><h2>研究摘要</h2>')
+    counts = _items(model.get("counts"))
+    if counts:
+        out.append('<div class="metrics">' + ''.join('<div class="metric"><div class="metric-value">' + _h(_map(item).get("count")) + '</div><div class="metric-label">' + _h(_map(item).get("label")) + '</div></div>' for item in counts) + '</div>')
+    summary = _items(model.get("summary"))
+    for item in summary:
+        item = _map(item)
+        ref = _text(item.get("ref"))
+        title = '<a href="#' + _anchor("result", ref) + '">' + _h(ref) + '</a> ' if ref else ''
+        out.append('<article class="summary-item"><div class="summary-title"><span class="badge">' + _h(item.get("category")) + '</span>' + title + _h(item.get("title")) + '</div><p>' + _h(item.get("text")) + '</p></article>')
+    if not summary:
+        out.append('<p class="muted">本次未记录可展示的摘要条目，详细结果及未完成范围见下文。</p>')
+    out.append('</section>')
+    editorial = _map(model.get("editorial"))
+    if editorial and (editorial.get("research_groups") or editorial.get("financial_meaning") or editorial.get("questions")):
+        out.append('<section id="research-meaning"><h2>认识与分歧</h2>')
+        groups = [_map(group) for group in _items(editorial.get("research_groups"))]
+        if _items(editorial.get("financial_meaning")):
+            groups.append({"title": "财务关系与经营含义", "items": editorial["financial_meaning"]})
+        for group in groups:
+            out.append('<h3>' + _h(group.get("title")) + '</h3>')
+            for item in _items(group.get("items"))[:4]:
+                item = _map(item)
+                out.append('<article class="summary-item"><div class="summary-title">' + _h(item.get("title")) + '</div><p>' + _h(item.get("text")) + '</p>')
+                if item.get("scope"):
+                    out.append('<p class="meta">' + _h(item["scope"]) + '</p>')
+                for variable in _items(item.get("follow_up")):
+                    out.append('<p class="meta">后续验证：' + _h(variable) + '</p>')
+                for explanation in _items(item.get("unverified_explanations")):
+                    out.append('<p class="meta">可能原因（待验证）：' + _h(explanation) + '</p>')
+                out.append('</article>')
+            if len(_items(group.get("items"))) > 4:
+                out.append('<p class="meta">同类其余 ' + str(len(group["items"]) - 4) + ' 条结论见后续分类结果。</p>')
+        questions = [_map(value) for value in _items(editorial.get("questions"))]
+        if questions:
+            out.append('<h3>优先复核事项</h3><p class="intro">纯资料缺口合并列示；含金额、期间或明确变化的待核判断仍逐条保留。</p>')
+            for question in questions[:6]:
+                out.append('<p><strong>' + _h(question.get("title")) + '</strong>：' + _h(question.get("text")) + ('<span class="meta">（' + _h(question.get("count")) + ' 项底稿）</span>' if question.get("count", 0) > 1 else '') + '</p>')
+            if len(questions) > 6:
+                out.append('<p class="meta">另有 ' + str(len(questions) - 6) + ' 类资料缺口，完整范围见附录和完整附录版。</p>')
+        out.append('</section>')
+    for index, section in enumerate(sections):
+        out.append('<section id="' + _anchor("section", section.get("key") or index) + '"><div class="section-number">分类结论 ' + str(index + 1).zfill(2) + '</div><h2>' + _h(section.get("title") or "分析结论") + '</h2>')
+        if section.get("intro"):
+            out.append('<p class="intro">' + _h(section["intro"]) + '</p>')
+        rows = _items(section.get("rows"))
+        out.append(result_table(rows) if rows else '<p class="muted">本类暂无已记录结论。</p>')
+        out.append('</section>')
+    if topics:
+        out.append('<section id="topics"><div class="section-number">关键事项</div><h2>' + _h(topics_title) + '</h2>' + result_table(topics) + '</section>')
+    if charts or _map(model.get("charts")).get("scope_note"):
+        out.append('<section id="charts"><div class="section-number">覆盖与边界</div><h2>图表核验覆盖</h2>')
+        if _map(model.get("charts")).get("scope_note"):
+            out.append('<p class="intro">' + _h(_map(model.get("charts"))["scope_note"]) + '</p>')
+        stats = _chart_summary(model)
+        if stats:
+            out.append('<p class="notice">' + _h('；'.join(key + '：' + value for key, value in stats)) + '</p>')
+        if charts:
+            out.append('<table class="chart-table"><colgroup><col class="chart-name"><col class="chart-status"><col class="chart-gap"></colgroup><thead><tr><th>图表及期间</th><th>读取与支撑</th><th>证据与未覆盖范围</th></tr></thead><tbody>')
+            for row in charts:
+                first = '\n'.join(filter(None, (_text(row.get("图表")), _text(row.get("最新期间")))))
+                second = '\n'.join(key + '：' + _text(row[key]) for key in ("已读取", "局部原格支撑", "最新端点支撑", "已读图点", "全图准确认证") if key in row)
+                third = '\n'.join(key + '：' + _text(row[key]) for key in ("证据定位", "未覆盖范围") if row.get(key))
+                extra = '\n'.join(str(key) + '：' + _text(value) for key, value in row.items() if key not in {"图表", "最新期间", "已读取", "局部原格支撑", "最新端点支撑", "已读图点", "全图准确认证", "证据定位", "未覆盖范围"})
+                out.append('<tr><td>' + _h(first) + '</td><td>' + _h(second) + '</td><td>' + _h('\n'.join(filter(None, (third, extra)))) + '</td></tr>')
+            out.append('</tbody></table>')
+        out.append('</section>')
+    out.append('<section id="sources"><div class="section-number">附录 A</div><h2>资料来源</h2>')
+    for source in sources:
+        ref = _text(source.get("ref"))
+        out.append('<article class="source" id="' + _anchor("source", ref) + '"><div class="source-title">' + _h(ref) + ' ' + _h(source.get("title")) + '</div>')
+        out.append('<p>' + _h(' · '.join(_text(source.get(key)) for key in ("company", "institution", "published_at") if source.get(key))) + '</p>')
+        if source.get("source_url"):
+            url = _safe_url(source["source_url"])
+            out.append('<p>来源：' + ('<a href="' + _h(url) + '" rel="noreferrer">' + _h(source["source_url"]) + '</a>' if url else _h(source["source_url"])) + '</p>')
+        if source.get("sha256") or source.get("aliases"):
+            out.append('<p class="meta">原件文件指纹及内部存档标识保留在完整证据包中。</p>')
+        if source.get("gaps"):
+            out.append('<p>识别缺口：' + _h(source["gaps"]) + '</p>')
+        out.append('</article>')
+    if not sources:
+        out.append('<p class="muted">本次结果未记录资料来源清单。</p>')
+    out.append('</section><section id="evidence"><div class="section-number">附录 B</div><h2>证据索引</h2>')
+    for item in evidence:
+        out.append('<div class="evidence-item" id="' + _anchor("evidence", item.get("ref")) + '"><span class="record-ref">' + _h(item.get("ref")) + '</span><div class="evidence-text">' + _h(item.get("text")) + '</div></div>')
+    if not evidence:
+        out.append('<p class="muted">本次结果未记录独立的证据索引。</p>')
+    out.append('</section><section id="scope"><div class="section-number">附录 C</div><h2>适用范围与缺口</h2>')
+    for item in _items(model.get("scopes")):
+        item = _map(item)
+        out.append('<div class="scope-item"><span class="record-ref">' + _h(item.get("refs")) + '</span><div class="evidence-text">' + _h(item.get("text")) + '</div></div>')
+    for notice in _items(model.get("notices")):
+        out.append('<p class="notice">' + _h(notice) + '</p>')
+    out.append('</section>')
+    if excerpts:
+        include_full_excerpts = model.get('include_full_excerpts', True)
+        introduction = ('较长的原文集中保留于此，正文通过节选号关联。以下节选保留完整内容及其限定语。'
+                        if include_full_excerpts else '阅读版收起长原文；可在工作台选择完整附录版，或下载JSON/原件核查。')
+        out.append('<section id="excerpts"><div class="section-number">附录 D</div><h2>长原文与完整节选</h2><p class="intro">' + introduction + '</p>')
+        for item in excerpts:
+            out.append('<article id="' + _anchor('excerpt', item.get('ref')) + '"><h3>' + _h(item.get('ref')) + '</h3><p class="meta">关联结论：' + _h(item.get('refs')) + ' · 原文字符数：' + str(len(_text(item.get('text')))) + '</p>')
+            if include_full_excerpts:
+                out.append('<div class="evidence-text">' + _h(item.get('text')) + '</div>')
+            out.append('</article>')
+        out.append('</section>')
+    out.append('<footer class="report-footer">任务 ' + _h(model.get("run_id")) + ' · 结果版本 ' + _h(model.get("version")) + ' · 报告版式 ' + _h(model.get("template_version")) + '</footer></main></body></html>')
+    return ''.join(out).encode('utf-8')
+
+
+# OOXML helpers use only the standard library so report downloads work in the
+# deployed environment even if an Office package has not been installed.
+def _x(value):
+    return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", _text(value)))
+
+
+def _run(value, *, bold=False, color=None, size=None):
+    props = ('<w:b/>' if bold else '') + ('<w:color w:val="' + color + '"/>' if color else '')
+    props += '<w:sz w:val="' + str(size) + '"/>' if size else ''
+    text = _x(value).split('\n')
+    content = '<w:br/>'.join('<w:t xml:space="preserve">' + part + '</w:t>' for part in text)
+    return '<w:r>' + ('<w:rPr>' + props + '</w:rPr>' if props else '') + content + '</w:r>'
+
+
+def _paragraph(value='', *, style=None, keep=False, align=None, page_break=False, markup=False, bookmark=None, bid=1):
+    props = '<w:pStyle w:val="' + style + '"/>' if style else ''
+    props += '<w:keepNext/>' if keep else ''
+    props += '<w:jc w:val="' + align + '"/>' if align else ''
+    props += '<w:pageBreakBefore/>' if page_break else ''
+    before = '<w:bookmarkStart w:id="' + str(bid) + '" w:name="' + bookmark + '"/>' if bookmark else ''
+    after = '<w:bookmarkEnd w:id="' + str(bid) + '"/>' if bookmark else ''
+    return '<w:p>' + ('<w:pPr>' + props + '</w:pPr>' if props else '') + before + (value if markup else _run(value)) + after + '</w:p>'
+
+
+def _table(headers, rows, widths):
+    borders = ''.join('<w:' + edge + ' w:val="single" w:sz="4" w:color="' + LINE + '"/>' for edge in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'))
+    result = ['<w:tbl><w:tblPr><w:tblW w:w="' + str(sum(widths)) + '" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders>' + borders + '</w:tblBorders><w:tblCellMar><w:top w:w="95" w:type="dxa"/><w:left w:w="110" w:type="dxa"/><w:bottom w:w="95" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>' + ''.join('<w:gridCol w:w="' + str(width) + '"/>' for width in widths) + '</w:tblGrid>']
+    for index, row in enumerate([headers, *rows]):
+        result.append('<w:tr>' + ('<w:trPr><w:tblHeader/></w:trPr>' if index == 0 else ''))
+        for column, value in enumerate(row):
+            fill = NAVY if index == 0 else (LIGHT if index % 2 == 0 else 'FFFFFF')
+            result.append('<w:tc><w:tcPr><w:tcW w:w="' + str(widths[column]) + '" w:type="dxa"/><w:shd w:val="clear" w:fill="' + fill + '"/><w:vAlign w:val="center"/></w:tcPr>')
+            result.append(_paragraph(_run(value, bold=index == 0, color='FFFFFF' if index == 0 else NAVY), style='TableText', markup=True))
+            result.append('</w:tc>')
+        result.append('</w:tr>')
+    result.append('</w:tbl>' + _paragraph('', style='TableAfter'))
+    return ''.join(result)
+
+
+def render_docx(model) -> bytes:
+    """Return an editable Word report preserving every presentation-model row."""
+    model = _map(model)
+    body = []
+    bookmark_id = 0
+
+    def heading(value, anchor=None, *, new_page=False):
+        nonlocal bookmark_id
+        bookmark_id += 1
+        body.append(_paragraph(value, style='Heading1', page_break=new_page, bookmark=anchor, bid=bookmark_id))
+
+    def result_table(rows):
+        records = []
+        for row in rows:
+            row = _map(row)
+            topic = '\n'.join(filter(None, (_text(row.get('topic')), _row_details(row))))
+            text = _text(row.get('display_conclusion') or row.get('conclusion'))
+            if row.get('scope'):
+                text += '\n适用范围：' + _text(row['scope'])
+            records.append([row.get('ref', ''), topic, text, '、'.join(_text(ref) for ref in _items(row.get('evidence_refs'))) or '未形成完整证据定位'])
+        return _table(['编号', '主题与口径', '结论与原文', '证据'], records, [660, 1920, 5480, 1800])
+
+    body.append(_paragraph(_title(model), style='Title'))
+    if model.get('subtitle') or model.get('company'):
+        body.append(_paragraph(model.get('subtitle') or model.get('company'), style='Subtitle'))
+    for value in _items(model.get('metadata')):
+        body.append(_paragraph(value, style='Small'))
+    if model.get('status_label'):
+        body.append(_paragraph(_run('任务状态  ' + _text(model['status_label']), bold=True), markup=True))
+    materials = [_map(item) for item in _items(model.get('materials'))]
+    if materials:
+        material_rows = [[item.get('label') or item.get('ref', ''),
+                          '\n'.join(filter(None, (_text(item.get('title')), _text(item.get('ref'))))),
+                          '\n'.join(_text(item.get(key)) for key in ('published_at', 'institution') if item.get(key))]
+                         for item in materials[:4]]
+        body.append(_table(['分析角色', '所选资料', '发布信息'], material_rows, [1760, 5540, 2560]))
+        if len(materials) > 4:
+            body.append(_paragraph('其余 ' + str(len(materials) - 4) + ' 份材料见完整资料来源附录。', style='Small'))
+    body.append(_paragraph('本报告集中展示本次分析结论、重要主题及其证据。结论的适用范围、图表覆盖与未完成事项随结果保留，原文定位详见证据索引。'))
+    heading('研究摘要', 'summary')
+    counts = [_map(item) for item in _items(model.get('counts'))]
+    if counts:
+        body.append(_table(['结论分类', '条数'], [[item.get('label', ''), item.get('count', '')] for item in counts], [7860, 2000]))
+    for item in _items(model.get('summary')):
+        item = _map(item)
+        lead = ' '.join(_text(item.get(key)) for key in ('ref', 'title', 'category') if item.get(key))
+        body.append(_paragraph(lead, style='Heading2'))
+        body.append(_paragraph(item.get('text', '')))
+    if not _items(model.get('summary')):
+        body.append(_paragraph('本次未记录可展示的摘要条目，详细结果及未完成范围见下文。', style='Small'))
+    editorial = _map(model.get('editorial'))
+    groups = [_map(group) for group in _items(editorial.get('research_groups'))]
+    if _items(editorial.get('financial_meaning')):
+        groups.append({'title': '财务关系与经营含义', 'items': editorial['financial_meaning']})
+    for index, group in enumerate(groups):
+        heading(group.get('title') or '分析含义', 'meaning_' + str(index))
+        for item in _items(group.get('items'))[:4]:
+            item = _map(item)
+            body.append(_paragraph(item.get('title', ''), style='Heading2'))
+            body.append(_paragraph(item.get('text', '')))
+            if item.get('scope'):
+                body.append(_paragraph(item['scope'], style='Small'))
+            for variable in _items(item.get('follow_up')):
+                body.append(_paragraph('后续验证：' + _text(variable), style='Small'))
+            for explanation in _items(item.get('unverified_explanations')):
+                body.append(_paragraph('可能原因（待验证）：' + _text(explanation), style='Small'))
+        if len(_items(group.get('items'))) > 4:
+            body.append(_paragraph('同类其余 ' + str(len(group['items']) - 4) + ' 条结论见后续分类结果。', style='Small'))
+    questions = [_map(value) for value in _items(editorial.get('questions'))]
+    if questions:
+        heading('优先复核事项', 'review_questions')
+        body.append(_paragraph('纯资料缺口合并列示。含金额、期间或明确变化的待核判断仍逐条保留。', style='Small'))
+        for question in questions[:6]:
+            body.append(_paragraph(_run(question.get('title', '') + '：', bold=True) + _run(question.get('text', '')), markup=True))
+        if len(questions) > 6:
+            body.append(_paragraph('另有 ' + str(len(questions) - 6) + ' 类资料缺口，完整范围见附录和完整附录版。', style='Small'))
+    heading('报告目录', 'contents')
+    sections = _sections(model)
+    toc = [('summary', '研究摘要')]
+    toc += [(_anchor('section', section.get('key') or index), section.get('title') or '分析结论') for index, section in enumerate(sections)]
+    if reading_result_rows(model, _items(model.get('topics'))):
+        toc.append(('topics', model.get('topics_title') or '重要主题与限定词'))
+    if _chart_rows(model) or _map(model.get('charts')).get('scope_note'):
+        toc.append(('charts', '图表分析覆盖'))
+    toc += [('sources', '资料来源'), ('evidence', '证据索引'), ('scope', '适用范围与缺口')]
+    if _items(model.get('excerpts')):
+        toc.append(('excerpts', '长原文与完整节选'))
+    for anchor, label in toc:
+        body.append(_paragraph('<w:hyperlink w:anchor="' + anchor + '">' + _run(label, color=TEAL) + '</w:hyperlink>', markup=True))
+    for index, section in enumerate(sections):
+        heading(section.get('title') or '分析结论', _anchor('section', section.get('key') or index), new_page=index == 0)
+        if section.get('intro'):
+            body.append(_paragraph(section['intro'], style='Small'))
+        rows = _items(section.get('rows'))
+        body.append(result_table(rows) if rows else _paragraph('本类暂无已记录结论。', style='Small'))
+    topics = reading_result_rows(model, _items(model.get('topics')))
+    if topics:
+        heading(model.get('topics_title') or '重要主题与限定词', 'topics')
+        body.append(result_table(topics))
+    charts = _chart_rows(model)
+    if charts or _map(model.get('charts')).get('scope_note'):
+        heading('图表核验覆盖', 'charts')
+        if _map(model.get('charts')).get('scope_note'):
+            body.append(_paragraph(_map(model['charts'])['scope_note'], style='Small'))
+        summary = _chart_summary(model)
+        if summary:
+            body.append(_paragraph('；'.join(key + '：' + value for key, value in summary), style='Small'))
+        chart_records = []
+        for row in charts:
+            first = '\n'.join(filter(None, (_text(row.get('图表')), _text(row.get('最新期间')))))
+            second = '\n'.join(key + '：' + _text(row[key]) for key in ('已读取', '局部原格支撑', '最新端点支撑', '已读图点', '全图准确认证') if key in row)
+            third = '\n'.join(str(key) + '：' + _text(value) for key, value in row.items() if key not in {'图表', '最新期间', '已读取', '局部原格支撑', '最新端点支撑', '已读图点', '全图准确认证'})
+            chart_records.append([first, second, third])
+        if chart_records:
+            body.append(_table(['图表及期间', '读取与支撑', '证据与未覆盖范围'], chart_records, [2650, 2450, 4760]))
+    heading('资料来源', 'sources')
+    sources = [_map(item) for item in _items(model.get('sources'))]
+    for source in sources:
+        body.append(_paragraph(' '.join(filter(None, (_text(source.get('ref')), _text(source.get('title'))))), style='Heading2'))
+        body.append(_paragraph(' · '.join(_text(source.get(key)) for key in ('company', 'institution', 'published_at') if source.get(key)), style='Small'))
+        for key, label in (('source_url', '来源'), ('gaps', '识别缺口')):
+            if source.get(key):
+                body.append(_paragraph(label + '：' + _text(source[key]), style='Small'))
+        if source.get('sha256') or source.get('aliases'):
+            body.append(_paragraph('原件文件指纹及内部存档标识保留在完整证据包中。', style='Small'))
+    if not sources:
+        body.append(_paragraph('本次结果未记录资料来源清单。', style='Small'))
+    heading('证据索引', 'evidence')
+    evidence = [_map(item) for item in _items(model.get('evidence'))]
+    if evidence:
+        body.append(_table(['编号', '原文位置与证据'], [[item.get('ref', ''), item.get('text', '')] for item in evidence], [760, 9100]))
+    else:
+        body.append(_paragraph('本次结果未记录独立的证据索引。', style='Small'))
+    heading('适用范围与缺口', 'scope')
+    for item in _items(model.get('scopes')):
+        item = _map(item)
+        body.append(_paragraph(_run(_text(item.get('refs')) + '  ', bold=True) + _run(item.get('text', '')), markup=True))
+    for notice in _items(model.get('notices')):
+        body.append(_paragraph(notice, style='Small'))
+    excerpts = [_map(item) for item in _items(model.get('excerpts'))]
+    if excerpts:
+        include_full_excerpts = model.get('include_full_excerpts', True)
+        heading('长原文与完整节选', 'excerpts')
+        introduction = ('较长的原文集中保留于此，正文通过节选号关联。以下节选保留完整内容及其限定语。'
+                        if include_full_excerpts else '阅读版收起长原文；可在工作台选择完整附录版，或下载JSON/原件核查。')
+        body.append(_paragraph(introduction, style='Small'))
+        for item in excerpts:
+            body.append(_paragraph(item.get('ref', ''), style='Heading2'))
+            body.append(_paragraph('关联结论：' + _text(item.get('refs')) + '  原文字符数：' + str(len(_text(item.get('text')))), style='Small'))
+            # Full-width paragraphs can break naturally across pages, unlike a
+            # giant table cell.  Preserve all text and paragraph boundaries.
+            if include_full_excerpts:
+                for paragraph in _text(item.get('text')).split('\n'):
+                    body.append(_paragraph(paragraph))
+    body.append(_paragraph('任务 ' + _text(model.get('run_id')) + '  结果版本 ' + _text(model.get('version')) + '  报告版式 ' + _text(model.get('template_version')), style='Small'))
+    section_xml = '<w:sectPr><w:headerReference w:type="default" r:id="rHeader"/><w:footerReference w:type="default" r:id="rFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1050" w:right="1023" w:bottom="1050" w:left="1023" w:header="450" w:footer="450"/></w:sectPr>'
+    document = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' + ''.join(body) + section_xml + '</w:body></w:document>'
+    styles = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Microsoft YaHei" w:hAnsi="Microsoft YaHei" w:eastAsia="微软雅黑"/><w:color w:val="000000"/><w:sz w:val="22"/><w:lang w:val="zh-CN" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="110" w:line="330" w:lineRule="auto"/><w:widowControl/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="120" w:after="220"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="48"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:after="170"/></w:pPr><w:rPr><w:color w:val="000000"/><w:sz w:val="28"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="0"/><w:spacing w:before="300" w:after="160"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="1"/><w:spacing w:before="170" w:after="90"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Small"><w:name w:val="Small"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="95" w:line="290" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="19"/><w:color w:val="536578"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="35" w:line="280" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="19"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="TableAfter"><w:name w:val="Table After"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="60" w:line="90" w:lineRule="exact"/></w:pPr><w:rPr><w:sz w:val="4"/></w:rPr></w:style></w:styles>'''
+    header = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' + _paragraph(_run('投研工作台  ' + _title(model), color='000000', size=18), style='Small', markup=True) + '</w:hdr>'
+    footer = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' + _paragraph(_run('第 ', size=18, color=GRAY) + '<w:fldSimple w:instr="PAGE">' + _run('1', size=18, color=GRAY) + '</w:fldSimple>' + _run(' 页', size=18, color=GRAY), align='center', markup=True) + '</w:ftr>'
+    rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>'
+    root_rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rDocument" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+    types = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, value in {'[Content_Types].xml': types, '_rels/.rels': root_rels, 'word/document.xml': document, 'word/styles.xml': styles, 'word/header1.xml': header, 'word/footer1.xml': footer, 'word/_rels/document.xml.rels': rels}.items():
+            archive.writestr(name, value.encode('utf-8'))
+    return out.getvalue()

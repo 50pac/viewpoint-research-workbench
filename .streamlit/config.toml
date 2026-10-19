@@ -1,0 +1,14 @@
+[server]
+# Financial source batches and their model classes must reload as one process.
+# Restart the service after code updates instead of mixing live cached objects.
+fileWatcherType = "none"
+maxUploadSize = 200
+maxMessageSize = 200
+
+[theme]
+base = "light"
+primaryColor = "#087d73"
+backgroundColor = "#f3f6fa"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#152a43"
+font = "sans serif"

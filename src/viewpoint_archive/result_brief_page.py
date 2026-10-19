@@ -1,0 +1,86 @@
+"""Compact, natural-language result view, with an explicit full-workpaper switch."""
+from __future__ import annotations
+
+import streamlit as st
+
+from .result_editorial import build_result_editorial, natural_text
+
+
+def _show_item(item):
+    st.markdown("**" + item["title"] + "**")
+    st.write(item["text"])
+    labels = [item.get("category"), item.get("period")]
+    st.caption(" · ".join(value for value in labels if value))
+    if item.get("scope"):
+        if len(item["scope"]) <= 180:
+            st.caption("适用范围：" + item["scope"])
+        else:
+            with st.expander("适用口径与计算方式"):
+                st.write(item["scope"])
+    evidence = item.get("evidence") or []
+    if evidence:
+        with st.expander("查看这条结论的证据出处"):
+            for value in evidence:
+                st.write(natural_text(value))
+    if item.get("perspectives"):
+        with st.expander("各机构的原文观点与依据"):
+            for perspective in item["perspectives"]:
+                st.markdown("**" + perspective["institution"] + "**")
+                if perspective.get("published_at"):
+                    st.caption(perspective["published_at"])
+                st.write(perspective["statement"])
+                if perspective["quote"] and perspective["quote"] != perspective["statement"]:
+                    st.text(perspective["quote"])
+                if perspective["location"]:
+                    st.caption("出处：" + perspective["location"])
+    for value in item.get("follow_up", []):
+        st.caption("区分这些观点需要跟踪：" + value)
+    if item.get("unverified_explanations"):
+        with st.expander("可能造成分歧的原因（尚待验证）"):
+            for value in item["unverified_explanations"]:
+                st.write(value)
+
+
+def render_result_brief(snapshot, *, key_prefix=""):
+    """Render the default brief; return True only when full review is requested.
+
+    Calling code retains original detailed result/correction widgets. There is
+    no second mutable 'current result' and no analysis or source I/O here.
+    """
+    brief = build_result_editorial(snapshot)
+    key = key_prefix or str(snapshot.get("id") or "result")
+    st.subheader("本次分析要点")
+    if brief["highlights"]:
+        for item in brief["highlights"]:
+            _show_item(item)
+    else:
+        st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
+    for group in brief["research_groups"]:
+        st.subheader(group["title"])
+        for item in group["items"][:4]:
+            _show_item(item)
+        if len(group["items"]) > 4:
+            with st.expander("展开本类其余结论"):
+                for item in group["items"][4:]:
+                    _show_item(item)
+    if brief["financial_meaning"]:
+        st.subheader("财务关系与经营含义")
+        for item in brief["financial_meaning"][:4]:
+            _show_item(item)
+        if len(brief["financial_meaning"]) > 4:
+            with st.expander("展开其余财务关系"):
+                for item in brief["financial_meaning"][4:]:
+                    _show_item(item)
+    if brief["questions"]:
+        with st.expander(f"待补依据与复核重点（{brief['working_note_count']}项记录）"):
+            for question in brief["questions"]:
+                st.markdown("**" + question["title"] + "**")
+                st.write(question["text"])
+                if question["count"] > 1:
+                    st.caption(f"同主题共有 {question['count']} 项底稿记录，完整条目见下方。")
+    with st.expander(f"全部有效结论（{brief['conclusion_count']}条）"):
+        for item in brief["conclusions"]:
+            _show_item(item)
+    st.caption(brief["scope"])
+    st.caption("需要纠正某条观点或重新核对时，可展开下方全部底稿；每次修订都会保留原结果。")
+    return st.checkbox("展开全部分析底稿与逐项复核", key=key + "-full-workpaper")

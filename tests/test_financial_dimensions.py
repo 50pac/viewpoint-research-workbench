@@ -1,0 +1,237 @@
+"""Native source tests cover matching periods, average balances and refusal locality."""
+
+import hashlib
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfgen import canvas
+
+from viewpoint_archive._financial_pdf import capture_pdf
+from viewpoint_archive.financial_dimensions import (
+    DimensionValue,
+    analyze_dimension_evidence,
+    dimension_results,
+)
+
+
+def statement_pdf(
+    path,
+    *,
+    scope="合并",
+    unit="单位：元 币种：人民币",
+    missing_inventory=False,
+    balance_header="2025年12月31日",
+    flow_header="2025年度",
+    split=False,
+    seam="",
+    cost_row=("营业成本", "600", "500"),
+    capex="30",
+    header_padding=False,
+    header_conflict=False,
+):
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
+
+    def grid(rows, top=680):
+        xs = (40, 310, 430, 560)
+        for i in range(len(rows) + 1):
+            pdf.line(xs[0], top - i * 16, xs[-1], top - i * 16)
+        for x in xs:
+            pdf.line(x, top, x, top - len(rows) * 16)
+        if header_padding and rows[0][0] == "项目":
+            for left, right in zip(xs, xs[1:]):
+                pdf.line(left + 5, top, left + 5, top - 16)
+                pdf.line(right - 5, top, right - 5, top - 16)
+            if header_conflict:
+                pdf.drawString(xs[1] - 5, top - 11, "注")
+        for i, row in enumerate(rows):
+            for x, text in zip(xs[:-1], row, strict=True):
+                pdf.drawString(x + (7 if i == 0 and header_padding and rows[0][0] == "项目" else 2),
+                               top - i * 16 - 11, text)
+
+    def heading(title, caption):
+        pdf.setFont("STSong-Light", 8)
+        pdf.drawString(40, 790, "样本股份有限公司2025年年度报告")
+        pdf.drawString(40, 760, scope + title)
+        pdf.drawString(40, 740, caption)
+        pdf.drawString(40, 720, unit)
+
+    balance = [
+        ("项目", balance_header, "2024年12月31日"),
+        ("流动资产：", "", ""),
+        ("货币资金", "100", "90"),
+        ("应收账款", "60", "40"),
+        ("存货", "" if missing_inventory else "80", "60"),
+        ("预付款项", "20", "10"),
+        ("流动资产合计", "260", "200"),
+        ("非流动资产：", "", ""),
+        ("资产总计", "500", "400"),
+        ("流动负债：", "", ""),
+        ("应付账款", "70", "50"),
+        ("短期借款", "30", "20"),
+        ("流动负债合计", "130", "110"),
+        ("非流动负债：", "", ""),
+        ("长期借款", "20", "10"),
+        ("应付债券", "0", "0"),
+        ("租赁负债", "0", "0"),
+        ("负债合计", "200", "160"),
+        ("归属于母公司所有者权益合计", "300", "240"),
+        ("所有者权益合计", "300", "240"),
+        ("负债和所有者权益总计", "500", "400"),
+    ]
+    heading("资产负债表", "2025年12月31日")
+    if split:
+        grid(balance[:9])
+        pdf.drawString(280, 30, "1/4")
+        pdf.showPage()
+        pdf.setFont("STSong-Light", 8)
+        pdf.drawString(40, 790, "样本股份有限公司2025年年度报告")
+        if seam:
+            pdf.drawString(40, 770, seam)
+        grid(balance[9:], top=740)
+    else:
+        grid(balance)
+    pdf.showPage()
+    heading("利润表", "2025年1—12月")
+    grid(
+        [
+            ("项目", flow_header, "2024年度"),
+            ("营业收入", "1000", "900"),
+            cost_row,
+            ("归属于母公司股东的净利润", "90", "75"),
+            ("净利润", "100", "80"),
+        ]
+    )
+    pdf.showPage()
+    heading("现金流量表", "2025年1—12月")
+    grid(
+        [
+            ("项目", flow_header, "2024年度"),
+            ("经营活动产生的现金流量净额", "120", "100"),
+            ("购建固定资产、无形资产和其他长期资产支付的现金", capex, "25"),
+            ("六、期末现金及现金等价物余额", "100", "90"),
+        ]
+    )
+    pdf.save()
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    return capture_pdf(path, expected_sha256=sha, pages=tuple(range(1, 5 if split else 4)))
+
+
+def report(tmp_path, **kwargs):
+    return analyze_dimension_evidence(statement_pdf(tmp_path / "statements.pdf", **kwargs), "600001-2025FY")
+
+
+def test_source_bound_liquidity_average_turnover_and_cash_matching(tmp_path):
+    r = report(tmp_path)
+    by = {d.key: d for d in r.dimensions}
+    assert by["current_ratio"].result == 2
+    assert abs(by["quick_ratio"].result - Decimal(160) / 130) < Decimal("1e-25")
+    assert by["liabilities_assets"].result == 40
+    assert by["receivables_days"].result == Decimal("18.25")
+    assert abs(by["inventory_days"].result - Decimal(70) / 600 * 365) < Decimal("1e-25")
+    assert by["payables_days_cost_proxy"].result == Decimal("36.5")
+    assert abs(by["roe_simple_average"].result - Decimal(90) / 270 * 100) < Decimal("1e-25")
+    assert by["cash_net_profit"].result == Decimal("1.2")
+    assert by["cash_after_capex"].result == 90
+    assert by["balance_identity"].result == 0
+    assert by["net_cash"].status == "needs_evidence"
+    assert "current_interest_bearing_debt:end" in by["net_cash"].gaps
+    assert by["payables_days_purchases"].status == "needs_evidence"
+    assert "替代" in "".join(by["cash_cycle_cost_proxy"].limitations)
+    assert all(d.observation_ids and d.inputs and d.formula for d in r.dimensions if d.status == "calculated")
+    assert all(v.evidence and v.row.value_id for v in r.values)
+
+
+def test_missing_amount_never_zero_only_affected_dimensions_stop(tmp_path):
+    r = report(tmp_path, missing_inventory=True)
+    by = {d.key: d for d in r.dimensions}
+    assert by["inventory_days"].status == by["quick_ratio"].status == "needs_evidence"
+    assert by["current_ratio"].result == 2
+    assert any("存货" in s and "未补零" in s for s in r.refusals)
+
+
+def test_blank_header_padding_recovers_columns_and_keeps_original_slots(tmp_path):
+    evidence = statement_pdf(tmp_path / "padded.pdf", header_padding=True, split=True)
+    assert len(evidence.pages[0].tables[0].grid[0]) > 4
+    result = analyze_dimension_evidence(evidence, "600001-2025FY")
+    by = {d.key: d for d in result.dimensions}
+    assert by["current_ratio"].result == 2
+    assert by["receivables_days"].result == Decimal("18.25")
+    assert by["cash_after_capex"].result == 90
+    originals = {t.id: t for p in evidence.pages for t in p.tables}
+    regions = {r.id: r for p in evidence.pages for r in p.regions}
+    for value in result.values:
+        row_number = int(value.row.row_id.rsplit(":", 1)[1])
+        assert originals[value.row.table_id].grid[row_number][value.row.slot] == value.row.value_id
+        assert regions[value.row.value_id].exact_text == value.raw_value
+        assert all(regions[p.id].exact_text == p.exact_text and regions[p.id].bbox == p.bbox
+                   for p in value.evidence)
+
+
+def test_header_padding_does_not_hide_extra_text_or_relabel_wrong_period(tmp_path):
+    conflicting = report(tmp_path, header_padding=True, header_conflict=True)
+    assert not conflicting.values
+    assert conflicting.refusals
+    wrong_period = report(tmp_path, header_padding=True,
+                          balance_header="2025年6月30日", flow_header="2025年半年度")
+    assert not wrong_period.values
+    assert wrong_period.refusals
+
+
+def test_parent_scope_retained_but_not_combined_with_consolidated(tmp_path):
+    r = report(tmp_path, scope="母公司")
+    assert r.values and all(v.scope == "parent" for v in r.values)
+    assert all(d.status == "needs_evidence" for d in r.dimensions)
+
+
+def test_wrong_balance_date_or_income_interval_not_silently_relabelled(tmp_path):
+    r = report(tmp_path, balance_header="2025年6月30日", flow_header="2025年半年度")
+    assert not r.values
+    assert r.refusals
+
+
+def test_geometric_continuation_preserves_balances_but_unexplained_seam_refuses(tmp_path):
+    r = report(tmp_path, split=True)
+    by = {d.key: d for d in r.dimensions}
+    assert by["current_ratio"].result == 2
+    assert any(p.role == "continuation" for v in r.values for p in v.evidence)
+    r = report(tmp_path, split=True, seam="本表仅适用母公司")
+    by = {d.key: d for d in r.dimensions}
+    assert by["current_ratio"].status == "needs_evidence"
+    assert by["receivables_days"].result == Decimal("18.25")
+
+
+@pytest.mark.parametrize(
+    "field,change",
+    [("metric", "total_assets"), ("scope", "parent"), ("end", date(2026, 12, 31)), ("scale", "万元")],
+)
+def test_bypassed_model_mutation_cannot_be_used_as_a_fact(tmp_path, field, change):
+    r = report(tmp_path)
+    source = next(v for v in r.values if v.metric == "current_assets" and v.end.year == 2025)
+    with pytest.raises(ValueError):
+        DimensionValue.model_validate(source.model_copy(update={field: change}).model_dump())
+
+
+def test_conflicting_candidates_localize_refusal(tmp_path):
+    r = report(tmp_path)
+    value = next(v for v in r.values if v.metric == "current_assets" and v.end.year == 2025)
+    changed = value.model_copy(update={"pdf_sha256": "b" * 64, "observation_id": "alternate"})
+    results = {d.key: d for d in dimension_results((*r.values, changed), r.filing_id)}
+    assert results["current_ratio"].status == "not_comparable"
+    assert results["inventory_days"].status == "calculated"
+
+
+def test_explicit_deduction_cost_normalizes_only_calculation_and_keeps_original_sign(tmp_path):
+    r = report(tmp_path, cost_row=("减：营业成本", "(600)", "(500)"))
+    by = {d.key: d for d in r.dimensions}
+    assert by["inventory_days"].status == "calculated"
+    assert any(v.amount_cny == Decimal(-600) for v in by["inventory_days"].inputs)
+    assert "计算支出时转为正额" in "".join(by["inventory_days"].limitations)
+    assert "原格-600" in by["inventory_days"].substituted_formula
+    r = report(tmp_path, cost_row=("营业成本", "(600)", "(500)"), capex="-30")
+    by = {d.key: d for d in r.dimensions}
+    assert by["inventory_days"].status == "not_comparable"
+    assert by["cash_after_capex"].status == "not_comparable"

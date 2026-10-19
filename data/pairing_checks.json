@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "origin": ".audit/pairing-review/source-audit.md",
+  "reviewer_type": "AI source inspection; not a human gold set",
+  "haier": {
+    "required_paired_metrics": ["毛利率", "归母净利率"],
+    "forecast_years": ["2026", "2027"],
+    "rating": "优于大市",
+    "domestic_business_pair": true,
+    "baseline": "artifacts/cases/a07c2168d991469ea3ba822821b093c2/snapshot.json"
+  },
+  "midea": {
+    "required_paired_metrics": ["毛利率", "归母净利率"],
+    "forecast_years": ["2025", "2026", "2027"],
+    "rating": "优于大市",
+    "equity_incentive_reason_in_both_reports": "持续股权激励下团队作战力强",
+    "baseline": "artifacts/cases/503fc682236c4d8497d89cf92d1e1b9e/snapshot.json"
+  }
+}

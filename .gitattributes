@@ -1,0 +1,9 @@
+# Frozen evidence and rule fingerprints depend on exact bytes across devices.
+* -text
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.docx binary
+*.xlsx binary
+*.zip binary

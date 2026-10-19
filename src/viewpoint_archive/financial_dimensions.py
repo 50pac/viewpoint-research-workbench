@@ -1,0 +1,1017 @@
+"""Source-bound balance-sheet, cash and working-capital analysis.
+
+Independent additions leave frozen financial bundles untouched. Native rows need
+explicit scope, currency, scale and period. Continuations require adjacent pages,
+matching lanes and a complete statement ending; missing cells never become zero.
+"""
+
+from __future__ import annotations
+
+import calendar
+import hashlib
+import json
+import re
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from ._financial_context import _numeric, _scale
+from ._financial_pdf import PdfEvidence, _validate_evidence, capture_pdf
+from ._financial_values import EvidencePiece, RowLocator
+from ._research_financial import _MONTH, _UNIT, _compact, _furniture, _interval, _lanes, _piece
+from .domain import Document, Record
+from .pdf_reading import load_reading_record
+
+LABELS = {
+    "货币资金": "cash",
+    "存货": "inventory",
+    "预付款项": "prepayments",
+    "流动资产合计": "current_assets",
+    "资产总计": "total_assets",
+    "流动负债合计": "current_liabilities",
+    "负债合计": "total_liabilities",
+    "应收账款": "trade_receivables",
+    "应收票据": "receivable_notes",
+    "应付账款": "trade_payables",
+    "应付票据": "payable_notes",
+    "短期借款": "short_term_borrowings",
+    "长期借款": "long_term_borrowings",
+    "应付债券": "bonds_payable",
+    "租赁负债": "lease_liabilities",
+    "一年内到期的非流动负债": "current_noncurrent_liabilities",
+    "所有者权益（或股东权益）合计": "total_equity",
+    "所有者权益合计": "total_equity",
+    "归属于母公司所有者权益合计": "parent_equity",
+    "归属于母公司股东权益合计": "parent_equity",
+    "归属于母公司所有者权益（或股东权益）合计": "parent_equity",
+    "负债和所有者权益（或股东权益）总计": "liabilities_equity_total",
+    "负债和所有者权益总计": "liabilities_equity_total",
+    "营业收入": "revenue",
+    "营业总收入": "total_revenue",
+    "营业成本": "cost_of_sales",
+    "净利润": "consolidated_net_profit",
+    "归属于母公司股东的净利润": "parent_profit",
+    "归属于母公司所有者的净利润": "parent_profit",
+    "归属于上市公司股东的净利润": "parent_profit",
+    "归属于上市公司股东的扣除非经常性损益的净利润": "parent_profit_ex_nonrecurring",
+    "利润总额": "profit_before_tax",
+    "所得税费用": "income_tax_expense",
+    "利息费用": "interest_expense",
+    "经营活动产生的现金流量净额": "operating_cash_flow",
+    "购建固定资产、无形资产和其他长期资产支付的现金": "cash_capex",
+    "期末现金及现金等价物余额": "cash_equivalents",
+    "销售商品、提供劳务收到的现金": "cash_collections",
+}
+_TITLES = {
+    "合并资产负债表": ("balance", "consolidated"),
+    "母公司资产负债表": ("balance", "parent"),
+    "合并利润表": ("income", "consolidated"),
+    "母公司利润表": ("income", "parent"),
+    "合并现金流量表": ("cash_flow", "consolidated"),
+    "母公司现金流量表": ("cash_flow", "parent"),
+}
+_POINT = re.compile(r"^(20\d{2})年(\d{1,2})月(\d{1,2})日$")
+_BAD = re.compile(r"预测|模拟|示例|备考|特殊口径|仅适用|仅针对|另行编制")
+
+
+def _label(text):
+    text = _compact(text)
+    text = re.sub(r"^(?:[一二三四五六七八九十]+[、.]|\d+[.、]|其中[：:]|加[：:]|减[：:])", "", text)
+    return re.sub(r"[（(](?:净亏损|亏损总额|亏损|损失)以.+[）)]$", "", text)
+
+
+def rules_digest() -> str:
+    directory = Path(__file__).parent
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    word_rules = directory / "financial_dimensions_words.py"
+    if word_rules.is_file():
+        digest.update(word_rules.read_bytes())
+    return digest.hexdigest()
+
+
+def _digest(value):
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def _dimension_numeric(raw):
+    """Read typographical minus/comma variants without joining separate cells.
+
+    The frozen shared parser remains unchanged. Original strings and coordinates
+    remain evidence; only equivalent glyphs enter this versioned calculation.
+    Embedded whitespace, broken thousands groups and double signs stay invalid.
+    """
+    return _numeric(raw.translate(str.maketrans({"−": "-", "－": "-", "，": ","})))
+
+
+class DimensionValue(Record):
+    filing_id: str
+    observation_id: str
+    pdf_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    metric: str
+    raw_value: str
+    original_decimal: Decimal
+    amount_cny: Decimal
+    scale: Literal["元", "千元", "万元", "亿元"]
+    currency: Literal["CNY"] = "CNY"
+    scope: Literal["consolidated", "parent"]
+    statement: Literal["balance", "income", "cash_flow", "bound_bundle", "word_statement"]
+    adjustment: str
+    start: date
+    end: date
+    temporal: Literal["instant", "duration"]
+    row: RowLocator
+    evidence: tuple[EvidencePiece, ...]
+    word_proof: dict | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        state, number = _dimension_numeric(self.raw_value)
+        if state != "numeric" or number != self.original_decimal or not self.amount_cny.is_finite():
+            raise ValueError("财务维度金额不是有限原格数值")
+        if _scale(number, self.scale) != self.amount_cny or self.start > self.end:
+            raise ValueError("金额尺度或起止期间不一致")
+        pieces = {p.id: p for p in self.evidence}
+        if (
+            self.row.value_id not in pieces
+            or pieces[self.row.value_id].exact_text != self.raw_value
+            or not {"value", "label", "header", "unit", "period", "scope"} <= {p.role for p in self.evidence}
+        ):
+            raise ValueError("缺少可回放的原格、标签、表头、单位、期间、范围证明")
+        if self.temporal == "instant" and self.start != self.end:
+            raise ValueError("资产负债表时点不可作为流量区间")
+        if self.statement == "word_statement":
+            from .financial_dimensions_words import validate_word_dimension_value
+
+            if self.word_proof is None:
+                raise ValueError("无框线金额缺少完整原词证明")
+            validate_word_dimension_value(self)
+            return self
+        if self.word_proof is not None:
+            raise ValueError("原词证明不能附在原生格槽或冻结金额上")
+        if self.statement != "bound_bundle":
+            labels = [p for p in self.evidence if p.role == "label" and p.id in self.row.label_ids]
+            headers = [p for p in self.evidence if p.role == "header"]
+            scopes = [p for p in self.evidence if p.role == "scope"]
+            units = [p for p in self.evidence if p.role == "unit"]
+            periods = [p for p in self.evidence if p.role == "period"]
+            if (
+                len(labels) != 1
+                or LABELS.get(_label(labels[0].exact_text)) != self.metric
+                or len(headers) != 1
+                or len(scopes) != 1
+                or len(units) != 1
+                or len(periods) != 1
+                or _TITLES.get(_compact(scopes[0].exact_text)) != (self.statement, self.scope)
+            ):
+                raise ValueError("指标或报表范围与原文标签不一致")
+            unit = _UNIT.fullmatch(_compact(units[0].exact_text))
+            if unit is None or unit[1] != self.scale:
+                raise ValueError("原单位与人民币尺度不一致")
+            if self.statement == "balance":
+                caption = (self.start, self.end)
+            else:
+                match = _MONTH.fullmatch(_compact(periods[0].exact_text))
+                if match is None:
+                    raise ValueError("流量表期间原文不明确")
+                year, first, last = map(int, match.groups())
+                caption = (date(year, first, 1), date(year, last, calendar.monthrange(year, last)[1]))
+            if _period(headers[0].exact_text, caption, self.statement) != (
+                self.start,
+                self.end,
+                self.temporal,
+                self.adjustment,
+            ):
+                raise ValueError("列头与金额期间或调整标记不一致")
+        return self
+
+
+class DimensionResult(Record):
+    key: str
+    name: str
+    status: Literal["calculated", "needs_evidence", "not_comparable"]
+    conclusion: str
+    formula: str
+    unit: str
+    result: Decimal | None = None
+    substituted_formula: str = ""
+    observation_ids: tuple[str, ...] = ()
+    inputs: tuple[DimensionValue, ...] = ()
+    gaps: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+
+
+class NoteCoverage(Record):
+    topic: str
+    status: Literal["located", "needs_evidence"]
+    physical_pages: tuple[int, ...] = ()
+    source_sha256: str
+    samples: tuple[str, ...] = ()
+    conclusion: str = "仅定位原文线索，尚未验证附注的实质含义。"
+
+
+class FinancialDimensions(Record):
+    schema_version: Literal["financial-dimensions-v1"] = "financial-dimensions-v1"
+    filing_id: str
+    pdf_sha256: str
+    rules_sha256: str
+    values: tuple[DimensionValue, ...] = ()
+    dimensions: tuple[DimensionResult, ...] = ()
+    notes: tuple[NoteCoverage, ...] = ()
+    attempted_pages: tuple[int, ...] = ()
+    omitted_candidate_pages: tuple[int, ...] = ()
+    refusals: tuple[str, ...] = ()
+    project_model_calls: Literal[0] = 0
+    scope: str = "原表财务比率和附注定位；未证明变化原因、偿债安全或投资价值。"
+
+
+def _filing(filing_id):
+    match = re.fullmatch(r"\d{6}-(20\d{2})(FY|H1|Q1|Q3)", filing_id)
+    if not match:
+        raise ValueError("计算财务维度须先明确六位证券代码、年度与期别")
+    year, month = int(match[1]), {"FY": 12, "H1": 6, "Q1": 3, "Q3": 9}[match[2]]
+    return date(year, 1, 1), date(year, month, calendar.monthrange(year, month)[1])
+
+
+def _period(header, caption, statement):
+    text = _compact(header)
+    adjustment = "not_stated"
+    for suffix, value in (("调整后", "adjusted"), ("调整前", "unadjusted"), ("经重述", "restated")):
+        if text.endswith(suffix):
+            text, adjustment = text[: -len(suffix)], value
+    if statement == "balance":
+        match = _POINT.fullmatch(text)
+        if match is None:
+            return None
+        try:
+            point = date(*map(int, match.groups()))
+        except ValueError:
+            return None
+        return point, point, "instant", adjustment
+    from ._financial_periods import CalendarInterval
+
+    interval = CalendarInterval(
+        start=caption[0],
+        end=caption[1],
+        kind="annual"
+        if caption[1].month == 12
+        else "half_year"
+        if caption[1].month == 6
+        else "explicit_month_interval",
+    )
+    parsed = _interval(header, interval)
+    if parsed is None:
+        return None
+    return parsed[0].start, parsed[0].end, "duration", parsed[1]
+
+
+def _statement_grid(table, regions):
+    """Interpret blank header padding without changing any captured cell or its ID.
+
+    Some PDFs draw small inset boxes around header text. pdfplumber then exposes
+    those edges as extra grid slots, although complete body rows prove only three
+    or four actual columns. Only blank subdivisions may be folded; every text
+    header must belong to one body column and every body cell retains its extent.
+    """
+    if len(table.grid[0]) in {3, 4}:
+        return table, tuple(regions[x].bbox[::2] if x else () for x in table.grid[0]), ()
+    partitions = []
+    witnesses = []
+    for row in table.grid[1:]:
+        cells = [regions[x] for x in row if x]
+        if len(cells) not in {3, 4}:
+            continue
+        bounds = tuple(c.bbox[::2] for c in cells)
+        if (abs(bounds[0][0] - table.bbox[0]) <= 1
+                and abs(bounds[-1][1] - table.bbox[2]) <= 1
+                and all(abs(a[1] - b[0]) <= 1 for a, b in zip(bounds, bounds[1:]))
+                and all(b - a > 20 for a, b in bounds)):
+            partitions.append(bounds)
+            witnesses.append(cells)
+    if len(partitions) < 2 or any(len(p) != len(partitions[0]) or any(
+            abs(a - b) > 1 for x, y in zip(p, partitions[0]) for a, b in zip(x, y)) for p in partitions):
+        raise ValueError("分格表头缺少两行以上一致的正文原格列边界")
+    bounds = partitions[0]
+    header = [None] * len(bounds)
+    for identifier in table.grid[0]:
+        if not identifier:
+            continue
+        cell = regions[identifier]
+        lanes = [i for i, (left, right) in enumerate(bounds)
+                 if left - 1 <= cell.bbox[0] < cell.bbox[2] <= right + 1]
+        if len(lanes) != 1:
+            raise ValueError("表头分格跨越正文年度列边界")
+        if not _compact(cell.exact_text):
+            continue
+        lane = lanes[0]
+        left, right = bounds[lane]
+        if header[lane] or cell.bbox[0] - left > 10 or right - cell.bbox[2] > 10:
+            raise ValueError("表头有竞争文字或内边距无法解释")
+        header[lane] = identifier
+    if any(x is None for x in header):
+        raise ValueError("分格表头缺少项目、附注或年度文字")
+    grid = [tuple(header)]
+    for row in table.grid[1:]:
+        projected = [None] * len(bounds)
+        occupied = set()
+        for identifier in row:
+            if not identifier:
+                continue
+            cell = regions[identifier]
+            left = [i for i, (a, _) in enumerate(bounds) if abs(cell.bbox[0] - a) <= 1]
+            right = [i for i, (_, b) in enumerate(bounds) if abs(cell.bbox[2] - b) <= 1]
+            if len(left) != 1 or len(right) != 1 or left[0] > right[0]:
+                raise ValueError("正文格槽未与已证明的列边界对应")
+            span = set(range(left[0], right[0] + 1))
+            if occupied & span:
+                raise ValueError("正文格槽重复或跨列竞争")
+            if len(span) > 1 and (left[0] != 0 or right[0] != len(bounds) - 1
+                                  or not _compact(cell.exact_text).endswith("：")):
+                raise ValueError("正文含无法解释的跨列原格")
+            projected[left[0]] = identifier
+            occupied.update(span)
+        grid.append(tuple(projected))
+    view = table.model_copy(update={"grid": tuple(grid)})
+    # Original header fragments and a complete body row explain the mapping.
+    proof = tuple(_piece(regions[x], "continuation") for x in table.grid[0] if x)
+    proof += tuple(_piece(c, "continuation") for c in witnesses[0])
+    return view, bounds, proof
+
+
+def _chain(evidence, page, table, regions, statement, title, column_bounds=None):
+    """Follow only geometrically continuous native statement rows, never another table."""
+    tables = [(table, regions)]
+    pages = {p.physical_page: p for p in evidence.pages}
+    end_label = {
+        "balance": "liabilities_equity_total",
+        "cash_flow": "cash_equivalents",
+        "income": "consolidated_net_profit",
+    }[statement]
+
+    def finished():
+        return any(
+            LABELS.get(_label(rs[row[0]].exact_text)) == end_label
+            for t, rs in tables
+            for row in t.grid
+            if row[0]
+        )
+
+    if finished():
+        return tables
+    original = table
+    for number in range(page.physical_page + 1, page.physical_page + 4):
+        following = pages.get(number)
+        if following is None or not following.tables:
+            raise ValueError("主表续页未捕获或无原生格槽")
+        target = min(following.tables, key=lambda t: t.bbox[1])
+        rs = {r.id: r for r in following.regions}
+        prev, prev_rs = tables[-1]
+        prev_page = pages[prev.physical_page]
+        if any(
+            not _furniture(r, prev_page)
+            for r in prev_page.regions
+            if r.kind == "line" and r.bbox[1] > prev.bbox[3]
+        ) or any(
+            not _furniture(r, following)
+            for r in following.regions
+            if r.kind == "line" and r.bbox[3] < target.bbox[1]
+        ):
+            raise ValueError("续页页缝有无法解释的正文或新报表范围")
+        if len(target.grid[0]) != len(original.grid[0]):
+            raise ValueError("续页列数变化")
+        bounds = column_bounds or tuple(regions[x].bbox[::2] for x in original.grid[0])
+        for row in target.grid:
+            if any(
+                re.search(
+                    r"(?:合并|母公司)(?:利润表|资产负债表|现金流量表)|单位[：:]|20\d{2}年|调整前|调整后|经重述",
+                    rs[x].exact_text,
+                )
+                for x in row
+                if x
+            ):
+                raise ValueError("续页格槽含另一个范围、单位、期间或调整头")
+            for col, value in enumerate(row):
+                # Section labels may be merged across all lanes; they carry no amount.
+                if (
+                    all(row)
+                    and value
+                    and any(abs(a - b) > 1 for a, b in zip(rs[value].bbox[::2], bounds[col]))
+                ):
+                    raise ValueError("续页格槽边界不能与原年度列对应")
+        if any(_BAD.search(r.exact_text) for r in following.regions):
+            raise ValueError("续页存在预测或特殊口径")
+        tables.append((target, rs))
+        if finished():
+            return tables
+    raise ValueError("四页窗口内未证明主表终点，不继承表头")
+
+
+def derive_values(evidence: PdfEvidence, filing_id: str):
+    _validate_evidence(evidence)
+    target = _filing(filing_id)
+    values, refusals = [], []
+    for page in evidence.pages:
+        regions = {r.id: r for r in page.regions}
+        lines = [r for r in page.regions if r.kind == "line"]
+        for title in [r for r in lines if _compact(r.exact_text) in _TITLES]:
+            statement, scope = _TITLES[_compact(title.exact_text)]
+            candidates = [t for t in page.tables if t.bbox[1] > title.bbox[3]]
+            if not candidates:
+                refusals.append(f"第{page.physical_page}页：主表没有同页原生格槽")
+                continue
+            table = min(candidates, key=lambda t: t.bbox[1])
+            try:
+                context = [r for r in lines if title.bbox[3] <= r.bbox[1] < table.bbox[1]]
+                units = [r for r in context if _UNIT.fullmatch(_compact(r.exact_text))]
+                captions = [
+                    r
+                    for r in context
+                    if (_POINT if statement == "balance" else _MONTH).fullmatch(_compact(r.exact_text))
+                ]
+                if len(units) != 1 or len(captions) != 1:
+                    raise ValueError("主表缺少唯一明确的人民币单位或期间")
+                known = {r.id for r in (*units, *captions)}
+                if any(
+                    r.id not in known and not re.fullmatch(r"编制单位[：:].+(?:公司)", _compact(r.exact_text))
+                    for r in context
+                ):
+                    raise ValueError("主表标题与格槽之间有未解释正文")
+                if _BAD.search("\n".join(r.exact_text for r in context)):
+                    raise ValueError("主表存在预测或特殊口径")
+                table, column_bounds, header_proof = _statement_grid(table, regions)
+                lanes = _lanes(table, regions)
+                headers = [regions[table.grid[0][c]] for c in lanes]
+                periods = [_period(h.exact_text, target, statement) for h in headers]
+                if any(p is None for p in periods):
+                    raise ValueError("年度列头期间未明确")
+                if statement == "balance":
+                    caption_point = date(
+                        *map(int, _POINT.fullmatch(_compact(captions[0].exact_text)).groups())
+                    )
+                    if caption_point != target[1] or {p[1] for p in periods} != {
+                        target[1],
+                        target[0] - timedelta(days=1),
+                    }:
+                        raise ValueError("资产负债表列头不对应本期末与期初")
+                elif {p[0].year for p in periods} != {target[0].year, target[0].year - 1}:
+                    raise ValueError("流量表不是本期与上年同期列")
+                scale = _UNIT.fullmatch(_compact(units[0].exact_text))[1]
+                try:
+                    chain = _chain(evidence, page, table, regions, statement, title, column_bounds)
+                except ValueError as exc:
+                    chain = [(table, regions)]
+                    refusals.append(f"第{page.physical_page}页续表未接通：{exc}；仅保留直接头下原格")
+                if statement == "balance" and len(chain) > 1:
+                    # Complete section sequence prevents borrowing a geometrically similar note table.
+                    labels = [_compact(rs[row[0]].exact_text) for t, rs in chain for row in t.grid if row[0]]
+                    section_names = ("流动资产：", "非流动资产：", "流动负债：", "非流动负债：")
+                    places = [
+                        next((i for i, label in enumerate(labels) if label == name), -1)
+                        for name in section_names
+                    ]
+                    if min(places) < 0 or places != sorted(places):
+                        refusals.append(f"第{page.physical_page}页：续表缺少完整有序资产负债分段；未继承原头")
+                        chain = chain[:1]
+                boundary = (
+                    tuple(_piece(rs[row[0]], "continuation") for t, rs in chain for row in t.grid if row[0])
+                    if len(chain) > 1
+                    else ()
+                )
+                for t, rs in chain:
+                    for row_number, row in enumerate(t.grid):
+                        if not row[0]:
+                            continue
+                        label = rs[row[0]]
+                        metric = LABELS.get(_label(label.exact_text))
+                        if metric is None:
+                            continue
+                        for col, header, period in zip(lanes, headers, periods, strict=True):
+                            cell = rs[row[col]] if row[col] else None
+                            state, amount = _dimension_numeric(cell.exact_text) if cell else ("blank", None)
+                            if state != "numeric":
+                                refusals.append(
+                                    f"第{t.physical_page}页 {label.exact_text} {header.exact_text}为{state}，未补零"
+                                )
+                                continue
+                            if any(abs(a - b) > 1 for a, b in zip(cell.bbox[::2], column_bounds[col])):
+                                refusals.append(f"第{t.physical_page}页 {label.exact_text}数值格跨列，未绑定")
+                                continue
+                            pieces = (
+                                _piece(cell, "value"),
+                                _piece(label, "label"),
+                                _piece(header, "header"),
+                                _piece(title, "scope"),
+                                _piece(units[0], "unit"),
+                                _piece(captions[0], "period"),
+                                *header_proof,
+                                *boundary,
+                            )
+                            row_ref = RowLocator(
+                                kind="native_grid",
+                                table_id=t.id,
+                                row_id=f"{t.id}:row:{row_number}",
+                                slot=next(original.grid[row_number].index(cell.id)
+                                          for p in evidence.pages for original in p.tables if original.id == t.id),
+                                value_id=cell.id,
+                                label_ids=(label.id,),
+                            )
+                            values.append(
+                                DimensionValue(
+                                    filing_id=filing_id,
+                                    observation_id="dimension-"
+                                    + _digest(
+                                        {
+                                            "pdf": evidence.pdf_sha256,
+                                            "value": cell.id,
+                                            "scope": scope,
+                                            "header": header.id,
+                                            "title": title.id,
+                                        }
+                                    ),
+                                    pdf_sha256=evidence.pdf_sha256,
+                                    metric=metric,
+                                    raw_value=cell.exact_text,
+                                    original_decimal=amount,
+                                    amount_cny=_scale(amount, scale),
+                                    scale=scale,
+                                    scope=scope,
+                                    statement=statement,
+                                    adjustment=period[3],
+                                    start=period[0],
+                                    end=period[1],
+                                    temporal=period[2],
+                                    row=row_ref,
+                                    evidence=pieces,
+                                )
+                            )
+            except (ValueError, KeyError, IndexError) as exc:
+                refusals.append(f"第{page.physical_page}页 {_compact(title.exact_text)}：{exc}")
+    return tuple(values), tuple(dict.fromkeys(refusals))
+
+
+def _display(value):
+    with localcontext(Context(prec=80, rounding=ROUND_HALF_UP)):
+        return str(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _calculation_amount(value):
+    if (
+        value.statement == "word_statement"
+        and value.word_proof
+        and value.word_proof.get("source_presentation") == "deduction_negative"
+        and value.metric in {"cost_of_sales", "cash_capex"}
+        and value.amount_cny < 0
+    ):
+        return -value.amount_cny
+    if (
+        value.metric == "cost_of_sales"
+        and value.amount_cny < 0
+        and any(
+            p.role == "label" and re.match(r"^减[：:]营业成本", _compact(p.exact_text))
+            for p in value.evidence
+        )
+    ):
+        return -value.amount_cny
+    return value.amount_cny
+
+
+def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
+    start, end = _filing(filing_id)
+    beginning = start - timedelta(days=1)
+    # Revalidate instances because model_copy can bypass Pydantic validators.
+    validated, invalid = [], []
+    for value in values:
+        try:
+            value = DimensionValue.model_validate(value.model_dump())
+            if value.filing_id == filing_id and value.scope == "consolidated":
+                validated.append(value)
+        except ValueError:
+            if value.filing_id == filing_id and value.scope == "consolidated":
+                invalid.append(value.metric)
+    output = []
+
+    def run(key, name, requests, formula, unit, operation, limitations=(), positive=(), nonnegative=()):
+        chosen, gaps, conflicts = [], [], []
+        for metric, side in requests:
+            candidates = [
+                v
+                for v in validated
+                if v.metric == metric
+                and (
+                    (v.temporal == "instant" and v.end == (end if side == "end" else beginning))
+                    if side in {"end", "begin"}
+                    else (v.temporal == "duration" and v.start == start and v.end == end)
+                )
+            ]
+            signatures = {(v.amount_cny, v.pdf_sha256, v.adjustment, v.currency, v.scope) for v in candidates}
+            if metric in invalid or len(signatures) > 1:
+                conflicts.append(metric + "候选口径冲突或原格无效")
+            elif not candidates:
+                gaps.append(metric + ":" + side)
+            else:
+                chosen.append(sorted(candidates, key=lambda v: v.observation_id)[0])
+        if chosen and (
+            len({(v.pdf_sha256, v.scope, v.currency) for v in chosen}) > 1
+            or len({v.adjustment for v in chosen}) > 1
+        ):
+            conflicts.append("跨指标来源、主体、币种或调整口径不一致")
+        if not gaps and not conflicts and any(_calculation_amount(chosen[i]) <= 0 for i in positive):
+            conflicts.append("所需分母或平均余额非正数")
+        if not gaps and not conflicts and any(_calculation_amount(chosen[i]) < 0 for i in nonnegative):
+            conflicts.append("现金支出负号约定尚未核实，不能按正额支出相减")
+        if gaps or conflicts:
+            output.append(
+                DimensionResult(
+                    key=key,
+                    name=name,
+                    status="not_comparable" if conflicts else "needs_evidence",
+                    conclusion=name + "暂不能计算：" + "；".join((*conflicts, *gaps)),
+                    formula=formula,
+                    unit=unit,
+                    gaps=tuple((*conflicts, *gaps)),
+                    inputs=tuple(chosen),
+                    limitations=limitations,
+                    observation_ids=tuple(v.observation_id for v in chosen),
+                )
+            )
+            return
+        amounts = [_calculation_amount(v) for v in chosen]
+        with localcontext(Context(prec=60, rounding=ROUND_HALF_UP)):
+            value = operation(amounts)
+        sign_notes = tuple(
+            f"{v.metric}原表以扣减负数列示，计算支出时转为正额；原金额{v.amount_cny}元保留。"
+            for v, amount in zip(chosen, amounts, strict=True)
+            if amount != v.amount_cny
+        )
+        output.append(
+            DimensionResult(
+                key=key,
+                name=name,
+                status="calculated",
+                result=value,
+                conclusion=f"本期{name}为{_display(value)}{unit}。",
+                formula=formula,
+                unit=unit,
+                substituted_formula=formula
+                + "；输入："
+                + "；".join(
+                    f"{m}:{s}={amount}元（原格{v.amount_cny}元）"
+                    for (m, s), v, amount in zip(requests, chosen, amounts, strict=True)
+                ),
+                inputs=tuple(chosen),
+                observation_ids=tuple(v.observation_id for v in chosen),
+                limitations=(*limitations, *sign_notes),
+            )
+        )
+
+    def E(metric):
+        return metric, "end"
+
+    def B(metric):
+        return metric, "begin"
+
+    def F(metric):
+        return metric, "flow"
+
+    run(
+        "current_ratio",
+        "流动比率",
+        [E("current_assets"), E("current_liabilities")],
+        "流动资产/流动负债",
+        "倍",
+        lambda a: a[0] / a[1],
+        positive=(1,),
+        limitations=("余额覆盖不代表可立即变现；需联查受限资金、债务到期和资产质量。",),
+    )
+    run(
+        "quick_ratio",
+        "扣存货及预付款速动比率",
+        [E("current_assets"), E("inventory"), E("prepayments"), E("current_liabilities")],
+        "(流动资产-存货-预付款项)/流动负债",
+        "倍",
+        lambda a: (a[0] - a[1] - a[2]) / a[3],
+        positive=(3,),
+        limitations=(
+            "按列示流动资产扣除两项；其他流动资产和受限资金尚需逐项审查，不能直接认定速动资产均可使用。",
+        ),
+    )
+    run(
+        "liabilities_assets",
+        "资产负债率",
+        [E("total_liabilities"), E("total_assets")],
+        "负债合计/资产总计×100",
+        "%",
+        lambda a: a[0] / a[1] * 100,
+        positive=(1,),
+    )
+    run(
+        "balance_identity",
+        "资产减负债及权益勾稽差额",
+        [E("total_assets"), E("total_liabilities"), E("total_equity")],
+        "资产总计-负债合计-权益合计",
+        "元",
+        lambda a: a[0] - a[1] - a[2],
+        limitations=("零差额只证明列示报表总额勾稽，不证明所有附注与资产质量均无问题。",),
+    )
+    days = Decimal((end - start).days + 1)
+    run(
+        "receivables_days",
+        "应收账款周转参考天数",
+        [B("trade_receivables"), E("trade_receivables"), F("revenue")],
+        f"(期初应收账款+期末应收账款)/2/本期营业收入×{days}",
+        "天",
+        lambda a: (a[0] + a[1]) / 2 / a[2] * days,
+        positive=(2,),
+        limitations=(
+            "使用平均净账面余额与对应期间收入；未包含票据、保理转出和应收款项融资，季节性及并购可影响结果。",
+        ),
+    )
+    run(
+        "inventory_days",
+        "存货周转天数",
+        [B("inventory"), E("inventory"), F("cost_of_sales")],
+        f"(期初存货+期末存货)/2/本期营业成本×{days}",
+        "天",
+        lambda a: (a[0] + a[1]) / 2 / a[2] * days,
+        positive=(2,),
+        limitations=("平均余额为期初期末简单平均；不是月度加权平均，未证明存货质量。",),
+    )
+    run(
+        "payables_days_cost_proxy",
+        "成本口径应付账款周转参考天数",
+        [B("trade_payables"), E("trade_payables"), F("cost_of_sales")],
+        f"(期初应付账款+期末应付账款)/2/本期营业成本×{days}",
+        "天",
+        lambda a: (a[0] + a[1]) / 2 / a[2] * days,
+        positive=(2,),
+        limitations=("营业成本替代采购额；未含票据、资本性应付或非采购往来，不等同采购口径DPO。",),
+    )
+    run(
+        "cash_cycle_cost_proxy",
+        "现金转换周期参考值（成本替代采购额）",
+        [
+            B("trade_receivables"),
+            E("trade_receivables"),
+            F("revenue"),
+            B("inventory"),
+            E("inventory"),
+            B("trade_payables"),
+            E("trade_payables"),
+            F("cost_of_sales"),
+        ],
+        "应收账款平均余额/收入×期间天数+存货平均余额/营业成本×期间天数-应付账款平均余额/营业成本×期间天数",
+        "天",
+        lambda a: ((a[0] + a[1]) / 2 / a[2] + ((a[3] + a[4]) / 2 - (a[5] + a[6]) / 2) / a[7]) * days,
+        positive=(2, 7),
+        limitations=(
+            "采购额未绑定，使用成本替代；现金循环参考值不等同完整贸易账款和采购口径的现金转换周期。",
+        ),
+    )
+    run(
+        "roe_simple_average",
+        "简单平均归母权益回报率",
+        [F("parent_profit"), B("parent_equity"), E("parent_equity")],
+        "归母净利润/((期初归母权益+期末归母权益)/2)×100",
+        "%",
+        lambda a: a[0] / ((a[1] + a[2]) / 2) * 100,
+        positive=(1, 2),
+        limitations=("本期未年化；不等于披露的加权平均ROE，期内增资回购分红会导致两者不同。",),
+    )
+    run(
+        "roa_simple_average",
+        "简单平均资产净回报率",
+        [F("consolidated_net_profit"), B("total_assets"), E("total_assets")],
+        "合并净利润/((期初资产+期末资产)/2)×100",
+        "%",
+        lambda a: a[0] / ((a[1] + a[2]) / 2) * 100,
+        positive=(1, 2),
+        limitations=("含少数股东合并净利润匹配合并资产；本期未年化。",),
+    )
+    run(
+        "cash_net_profit",
+        "经营现金流/合并净利润",
+        [F("operating_cash_flow"), F("consolidated_net_profit")],
+        "经营活动现金流净额/合并净利润",
+        "倍",
+        lambda a: a[0] / a[1],
+        positive=(1,),
+        limitations=(
+            "现金与利润的范围匹配；单期倍数受营运资金、一次性收付款和季节性影响，不能单独证明利润质量。",
+        ),
+    )
+    run(
+        "cash_after_capex",
+        "经营现金流减购建长期资产现金",
+        [F("operating_cash_flow"), F("cash_capex")],
+        "经营活动现金流净额-购建固定资产无形资产和其他长期资产支付现金",
+        "元",
+        lambda a: a[0] - a[1],
+        nonnegative=(1,),
+        limitations=(
+            "现金流参考口径；未区分维护性与增长性资本开支，不等同可直接估值的FCFF或股东可分配现金。",
+        ),
+    )
+    run(
+        "nonrecurring_parent_profit",
+        "归母非经常损益净贡献",
+        [F("parent_profit"), F("parent_profit_ex_nonrecurring")],
+        "归母净利润-扣非归母净利润",
+        "元",
+        lambda a: a[0] - a[1],
+        limitations=(
+            "差额按已披露定义计算；需读取非经常损益明细及税后少数股东影响，不能自动认定全部不可持续。",
+        ),
+    )
+    run(
+        "recurring_parent_profit_share",
+        "扣非归母利润占比",
+        [F("parent_profit_ex_nonrecurring"), F("parent_profit")],
+        "扣非归母利润/归母利润×100",
+        "%",
+        lambda a: a[0] / a[1] * 100,
+        positive=(1,),
+    )
+    debt = [
+        E("short_term_borrowings"),
+        E("long_term_borrowings"),
+        E("bonds_payable"),
+        E("lease_liabilities"),
+        E("current_interest_bearing_debt"),
+    ]
+    run(
+        "interest_bearing_debt",
+        "已核实有息债务合计",
+        debt,
+        "短期借款+长期借款+应付债券+租赁负债+已核实一年内到期有息债务",
+        "元",
+        lambda a: sum(a, Decimal(0)),
+        limitations=(
+            "空格和未披露不能补零；一年内到期非流动负债总额不能直接等同有息债务；其他融资仍需附注确认。",
+        ),
+    )
+    run(
+        "net_cash",
+        "现金等价物减有息债务",
+        [F("cash_equivalents"), *debt],
+        "现金及现金等价物-已核实有息债务",
+        "元",
+        lambda a: a[0] - sum(a[1:], Decimal(0)),
+        limitations=("未以货币资金总额替代可用现金；受限资金、融资范围及期末现金等价物均需绑定。",),
+    )
+    run(
+        "payables_days_purchases",
+        "采购口径应付周转天数",
+        [B("trade_payables"), E("trade_payables"), F("purchases")],
+        f"应付账款平均余额/本期采购额×{days}",
+        "天",
+        lambda a: (a[0] + a[1]) / 2 / a[2] * days,
+        positive=(2,),
+    )
+    return tuple(output)
+
+
+def note_coverage(document: Document) -> tuple[NoteCoverage, ...]:
+    patterns = (
+        ("审计意见与持续经营", r"审计意见|持续经营重大不确定"),
+        ("会计政策与重述", r"会计政策变更|前期差错|追溯调整|重述"),
+        ("减值与资产质量", r"信用减值|存货跌价|商誉减值"),
+        ("受限资金与债务到期", r"受限资金|使用受限|到期期限|流动性风险"),
+        ("关联交易与或有事项", r"关联交易|关联方交易|或有事项|对外担保"),
+        ("非经常损益明细", r"非经常性损益项目|非经常性损益金额"),
+    )
+    output = []
+    for topic, pattern in patterns:
+        matches = [(p.number, p.text) for p in document.pages if re.search(pattern, p.text)]
+        samples = []
+        for _, text in matches[:3]:
+            match = re.search(pattern, text)
+            samples.append(text[max(0, match.start() - 50) : match.end() + 170])
+        output.append(
+            NoteCoverage(
+                topic=topic,
+                status="located" if matches else "needs_evidence",
+                physical_pages=tuple(n for n, _ in matches),
+                source_sha256=document.sha256,
+                samples=tuple(samples),
+            )
+        )
+    return tuple(output)
+
+
+def analyze_dimension_evidence(
+    evidence: PdfEvidence,
+    filing_id: str,
+    *,
+    bound_values=(),
+    document=None,
+    attempted_pages=(),
+    omitted_candidate_pages=(),
+) -> FinancialDimensions:
+    values, refusals = derive_values(evidence, filing_id)
+    additions = []
+    for v in bound_values:
+        # Keep unresolved observations unresolved; convert only fully bound frozen proof values.
+        from ._financial_values import BoundValue
+
+        if isinstance(v, BoundValue) and v.pdf_sha256 == evidence.pdf_sha256 and v.filing_id == filing_id:
+            additions.append(
+                DimensionValue(
+                    filing_id=filing_id,
+                    observation_id=v.observation_id,
+                    pdf_sha256=v.pdf_sha256,
+                    metric=v.metric,
+                    raw_value=v.raw_value,
+                    original_decimal=v.original_decimal,
+                    amount_cny=v.amount_cny,
+                    scale=v.scale,
+                    scope="consolidated" if v.scope == "consolidated" else "parent",
+                    statement="bound_bundle",
+                    adjustment=v.adjustment,
+                    start=v.interval.start,
+                    end=v.interval.end,
+                    temporal="duration",
+                    row=v.row,
+                    evidence=v.evidence,
+                )
+            )
+    values = (*values, *additions)
+    return FinancialDimensions(
+        filing_id=filing_id,
+        pdf_sha256=evidence.pdf_sha256,
+        rules_sha256=rules_digest(),
+        values=values,
+        dimensions=dimension_results(values, filing_id),
+        notes=note_coverage(document) if document else (),
+        attempted_pages=attempted_pages or tuple(p.physical_page for p in evidence.pages),
+        omitted_candidate_pages=omitted_candidate_pages,
+        refusals=refusals,
+    )
+
+
+def prepare_dimensions(
+    pdf_path: Path, reading_directory: Path, *, filing_id: str, expected_sha256: str, bound_values=()
+):
+    document, receipt = load_reading_record(reading_directory)
+    if receipt.source_sha256 != expected_sha256 or document.sha256 != expected_sha256:
+        raise ValueError("完整阅读包与财报来源不一致")
+    starts = []
+    for page in document.pages:
+        text = _compact(page.text)
+        if re.search(r"(?:合并|母公司)(?:资产负债表|利润表|现金流量表)20\d{2}年", text):
+            starts.append(page.number)
+    # Consolidated statements first, complete four-page windows, explicit omitted candidates.
+    starts.sort(key=lambda n: ("合并" not in document.pages[n - 1].text, n))
+    selected = set()
+    candidates = {n for p in starts for n in range(p, min(p + 4, len(document.pages) + 1))}
+    for p in starts:
+        window = set(range(p, min(p + 4, len(document.pages) + 1)))
+        if len(selected | window) <= 16:
+            selected.update(window)
+    if not selected:
+        if any(
+            re.search(r"合并(?:及|和)公司(?:资产负债表|利润表|现金流量表)", _compact(p.text))
+            for p in document.pages
+        ):
+            from .financial_dimensions_words import prepare_word_dimensions
+
+            word_values, word_refusals, word_pages = prepare_word_dimensions(
+                pdf_path, document, filing_id, expected_sha256
+            )
+            values = tuple(DimensionValue.model_validate(v) for v in word_values)
+            return FinancialDimensions(
+                filing_id=filing_id,
+                pdf_sha256=expected_sha256,
+                rules_sha256=rules_digest(),
+                values=values,
+                dimensions=dimension_results(values, filing_id),
+                notes=note_coverage(document),
+                attempted_pages=tuple(word_pages),
+                refusals=tuple(str(r) for r in word_refusals),
+            )
+        return FinancialDimensions(
+            filing_id=filing_id,
+            pdf_sha256=expected_sha256,
+            rules_sha256=rules_digest(),
+            dimensions=dimension_results((), filing_id),
+            notes=note_coverage(document),
+            refusals=(
+                (
+                    "发现合并及公司多栏无框线主表，需要列范围和单位专门绑定；本次未推断其金额。"
+                    if any("合并及公司资产负债表" in _compact(p.text) for p in document.pages)
+                    else "完整阅读未找到具有明确期间的原生主表标题，未推断金额。"
+                ),
+            ),
+        )
+    evidence = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=tuple(sorted(selected)))
+    return analyze_dimension_evidence(
+        evidence,
+        filing_id,
+        bound_values=bound_values,
+        document=document,
+        attempted_pages=tuple(sorted(selected)),
+        omitted_candidate_pages=tuple(sorted(candidates - selected)),
+    )

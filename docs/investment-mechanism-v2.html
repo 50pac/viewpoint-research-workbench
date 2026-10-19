@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>预测、估值与条件研究判断机制</title>
+<style>body{max-width:960px;margin:40px auto;padding:0 24px;font:16px/1.9 sans-serif;color:#18354b}h1,h2{line-height:1.4}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccd6dd;padding:10px;text-align:left}small{color:#536575}</style>
+<h1>预测、估值与条件研究判断机制</h1><p>修订日期：2026年10月18日。此说明描述产品的计算与输入约束，没有训练基础模型参数，没有接入实时价格、市场共识或自动交易。</p>
+<h2>把理解、预测、估值与判断连接起来</h2>
+<p>参考CFA股票估值流程，产品将经营来源、明示假设、逐年预测、条件估值、价格与下行情景、研究判断分别保存。行业需求、竞争与策略是预测依据的一部分；来源可定位、公式正确，并不自动证明未来假设成立。<a href="https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/equity-valuation-applications-and-processes">CFA Institute：Equity Valuation: Applications and Processes</a>。</p>
+<h2>全年基期与业务驱动</h2>
+<p>IFRS Foundation对中期报告的说明明确区分短于完整会计年度的期间。本产品采用更具体的输入门槛：只自动选人民币合并营业收入、明确1月1日至12月31日、具有原件与原格证据的全年基期。H1、前三季度、单季度及缺起日的金额不乘倍数补成全年。非日历会计年度尚需另行支持。<a href="https://www.ifrs.org/issued-standards/list-of-standards/ias-34-interim-financial-reporting/">IFRS Foundation：IAS 34</a>。</p>
+<table><tr><th>路径</th><th>计算</th><th>用户需要说明</th></tr>
+<tr><td>合并增长驱动</td><td>逐年收入＝上一年收入×（1＋该年增长）；归母利润＝收入×该年归母净利率；EPS＝归母利润÷该年稀释加权股数。</td><td>需求、竞争、成本和股本变化。各年可以分别修改，不能把总净利率当归母净利率。</td></tr>
+<tr><td>业务分部量价驱动</td><td>分部收入＝上年分部收入×（1＋数量增长）×（1＋单价与组合增长）；合计得到逐年合并收入。</td><td>数量和单价/组合的解释、全年基期、抵销后口径。各情景分部基期之和必须与合并全年基期一致。</td></tr>
+<tr><td>引用目标年EPS</td><td>明确财政年的EPS×独立论证PE。</td><td>单家券商预测、用户情景和市场共识分别标注；目标盈利年必须与研究期限匹配。</td></tr>
+<tr><td>FCFF折现</td><td>税后经营利润＋折旧摊销－资本开支－经营营运资本增量；按实际日期折现，再完成企业价值至股权价值桥。</td><td>逐年现金流假设、WACC、稳定增长、稳定ROIC、净债务、少数股权及其他索偿权。缺项不补零。</td></tr></table>
+<p>DCF沿用再投资与稳定增长相互匹配、企业价值与股权价值分开计算等约束；这是对NYU Damodaran公开DCF说明的工程应用，不是对任何证券合理折现率的认证。<a href="https://pages.stern.nyu.edu/~adamodar/New_Home_Page/valquestions/valquestions.htm">NYU Stern：25 Questions on DCF Valuation</a>。</p>
+<h2>让判断可检验</h2>
+<p>三种情景并列输出，未提供明确概率就不计算概率加权。用户策略参数控制基准空间、悲观下行和收益空间/下行比；产品反推同时满足这些条件的研究价格上限，并显示约束来自哪里。价格过旧、PE来自现价循环反推等情况只给估值结果。阈值不是投资规律，条件价格不是交易指令。</p>
+<p>用户可以给出明确指标、期间、单位和阈值的证伪规则。有同口径观测值、日期及来源时，规则被触发会把研究倾向改为“重做预测与判断”；没有观测值时保留待观察，不伪造监测结果。市场预期差只有在提供同年、同EPS口径、有日期及来源的共识后才计算；在假定PE下反推EPS不等于共识。</p>
+<h2>历史重开与证据边界</h2>
+<p>估值案例以内容散列独立保存，可在网页跨会话重开，核对文件和计算记录散列。历史结果按原日期、输入与规则展示；来源丢失或变化时明确提示。新材料已准备台账只提供保存过的原格与声明日期，原格核验不会升级为首次公开日的独立认证；研究截止日前不可获得的材料不进入基期候选。</p>
+<p><small>方法还参考已安装Public Equity Investing的three-statement-model-builder与scenario-sensitivity-generator工作流。当前产品实现逐年盈利/现金流和业务情景预测，未声称已建立完整三张报表联动模型，亦未独立完成行业尽调。</small></p>

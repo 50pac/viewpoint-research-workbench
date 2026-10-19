@@ -1,0 +1,310 @@
+"""Private snapshot packaging checks using isolated, synthetic fixture roots.
+
+No production archive, account file, model or remote repository is touched.
+Credential-shaped strings are assembled only inside temporary test fixtures.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import zipfile
+from pathlib import Path
+
+import pytest
+from test_handoff_build import load_script
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    return load_script("package_github_snapshot"), load_script("restore_runtime_snapshot")
+
+
+def _write(root, relative, content=b"fixture content"):
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    return target
+
+
+def _project(tmp_path):
+    root = tmp_path / "isolated-project"
+    root.mkdir()
+    (root / "tmp").mkdir()
+    content = {
+        "README.md": b"# Explicit synthetic fixture",
+        "app.py": b"# synthetic entry",
+        "pyproject.toml": b'[project]\nname="synthetic-fixture"',
+        "requirements.lock": b"# synthetic requirements",
+        "financial-workspace.json": b'{"schema":"synthetic-only"}',
+        "Start.ps1": b"# synthetic PowerShell launcher",
+        "Start-Background.cmd": b"@echo synthetic launcher",
+        "Stop-Background.cmd": b"@echo synthetic stop",
+        ".streamlit/config.toml": b'[server]\nfileWatcherType="none"',
+        "src/viewpoint_archive/research_synthesis.py": b"# complete source module",
+        "src/viewpoint_archive/research_table_facts.py": b"# annual table module",
+        "src/viewpoint_archive/financial_interpretation.py": b"# financial module",
+        "src/viewpoint_archive/comprehensive_interpretation.py": b"# comprehensive module",
+        "scripts/workbench_service.py": b"# supervised background service",
+        "scripts/start_background.py": b"# complete background entry",
+        "scripts/restore_runtime_snapshot.py": b"# synthetic restore source",
+        "tests/test_fixture.py": b"# all tests are retained",
+        "docs/collaboration.md": b"# source collaboration",
+        "data/sample_manifest.json": b'{"fixture":"source catalogue"}',
+        "data/pairing_checks.json": b"[]",
+        "data/archive/sources/original.pdf": b"%PDF-synthetic-original",
+        "data/archive/frozen-result.json": b'{"fixture":"immutable result"}',
+        "outputs/reading/report.pdf": b"%PDF-synthetic-result",
+        ".audit/durable-check/receipt.json": b'{"synthetic":true}',
+        "project-materials/plan.txt": b"synthetic project materials",
+    }
+    for name, data in content.items():
+        _write(root, name, data)
+    output = root / "outputs/github-release-20261019/foo.zip"
+    output.parent.mkdir(parents=True)
+    return root, output, content
+
+
+def _manifest(package, output):
+    with zipfile.ZipFile(output) as archive:
+        return json.loads(archive.read(package.MANIFEST))
+
+
+def test_complete_two_channel_manifest_sha_crc_and_source_entry_coverage(tmp_path, tools):
+    package, _ = tools
+    root, output, content = _project(tmp_path)
+    selected, excluded = package.inventory(root)
+    assert {name for name, _, _ in selected} == set(content)
+    assert any(row["path"] == "outputs/github-release-20261019/" for row in excluded)
+    receipt = package.build(root, output, context=False)
+    manifest = _manifest(package, output)
+    entries = {record["path"]: record for record in manifest["files"]}
+    assert receipt["zip_crc"] == "passed" and receipt["file_set"] == "passed"
+    assert receipt["files"] == len(content) == len(entries)
+    assert receipt["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    with zipfile.ZipFile(output) as archive:
+        assert archive.testzip() is None
+        assert set(archive.namelist()) == set(content) | {package.MANIFEST}
+        for name, expected in content.items():
+            data = archive.read(name)
+            assert data == expected
+            assert entries[name]["bytes"] == len(data)
+            assert entries[name]["sha256"] == hashlib.sha256(data).hexdigest()
+    for name in ("src/viewpoint_archive/research_table_facts.py", ".streamlit/config.toml",
+                 "scripts/start_background.py", "scripts/workbench_service.py", "Start-Background.cmd",
+                 "Stop-Background.cmd", "Start.ps1", "tests/test_fixture.py", "project-materials/plan.txt",
+                 "data/sample_manifest.json", "data/pairing_checks.json"):
+        assert entries[name]["channel"] == "git"
+    for name in ("data/archive/sources/original.pdf", "data/archive/frozen-result.json",
+                 "outputs/reading/report.pdf", ".audit/durable-check/receipt.json"):
+        assert entries[name]["channel"] == "runtime"
+    assert receipt["git_files"] + receipt["runtime_files"] == receipt["files"]
+    assert (output.parent / package.MANIFEST).read_bytes() == json.dumps(
+        manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    assert (output.parent / "SHA256SUMS.txt").read_text(encoding="utf-8").split()[0] == receipt["sha256"]
+
+
+def test_sqlite_without_runs_table_backed_up_with_all_records_and_blob_values(tmp_path, tools):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    source = root / "data/independent.sqlite3"
+    with sqlite3.connect(source) as db:
+        db.execute('CREATE TABLE "original records" (id INTEGER PRIMARY KEY, note TEXT, payload BLOB)')
+        db.executemany('INSERT INTO "original records" VALUES (?,?,?)',
+                       [(2, "中文历史", b"\x00\xff"), (1, None, b"fixture")])
+        db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID")
+        db.execute("INSERT INTO settings VALUES ('mode','synthetic-only')")
+        expected = package.database_fingerprint(db)
+    original_bytes = source.read_bytes()
+    receipt = package.build(root, output)
+    manifest = _manifest(package, output)
+    assert receipt["sqlite_backups"] == 1
+    assert manifest["sqlite_backups"]["data/independent.sqlite3"] == expected
+    restored = tmp_path / "backed-up.sqlite3"
+    with zipfile.ZipFile(output) as archive:
+        restored.write_bytes(archive.read("data/independent.sqlite3"))
+    with sqlite3.connect(restored) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert package.database_fingerprint(db) == expected
+        assert db.execute('SELECT id,note,payload FROM "original records" ORDER BY id').fetchall() == [
+            (1, None, b"fixture"), (2, "中文历史", b"\x00\xff")]
+    assert source.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("outcome", ("success", "active-job", "copy-validation-failure"))
+def test_sqlite_handles_close_and_temporary_backup_cleans_on_every_exit(tmp_path, tools, monkeypatch, outcome):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    source = root / "data/handle-check.sqlite3"
+    original_connect = sqlite3.connect
+    with original_connect(source) as db:
+        db.execute("CREATE TABLE runs (id TEXT, status TEXT)")
+        db.execute("INSERT INTO runs VALUES (?,?)", ("fixture", "running" if outcome == "active-job" else "completed"))
+    db.close()
+    connections = []
+
+    def tracked_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(package.sqlite3, "connect", tracked_connect)
+    if outcome == "copy-validation-failure":
+        fingerprint = package.database_fingerprint
+        calls = 0
+
+        def fail_copied_fingerprint(connection):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise ValueError("forced copied database verification failure")
+            return fingerprint(connection)
+
+        monkeypatch.setattr(package, "database_fingerprint", fail_copied_fingerprint)
+    if outcome == "success":
+        assert package.build(root, output)["sqlite_backups"] == 1
+        assert len(connections) == 3  # Original, temporary copy and the final source recheck.
+    else:
+        message = "active analysis/import" if outcome == "active-job" else "forced copied database"
+        with pytest.raises(ValueError, match=message):
+            package.build(root, output)
+        assert not output.exists()
+        assert len(connections) == (1 if outcome == "active-job" else 2)
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+    assert list((root / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("table,status", [("runs", "queued"), ("runs", "running"),
+    ("material_jobs", "queued"), ("material_jobs", "running"), ("import_jobs", "parsing"),
+    ("uploads", "saving"), ("material_tasks", "uploading")])
+def test_active_analysis_or_import_jobs_block_complete_publication(tmp_path, tools, table, status):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    source = root / "data/active.sqlite3"
+    with sqlite3.connect(source) as db:
+        db.execute(f'CREATE TABLE "{table}" (id TEXT, status TEXT)')
+        db.execute(f'INSERT INTO "{table}" VALUES (?,?)', ("synthetic-active-job", status))
+    with pytest.raises(ValueError, match="active analysis/import"):
+        package.build(root, output)
+    assert not output.exists()
+    with sqlite3.connect(source) as db:
+        assert db.execute(f'SELECT status FROM "{table}"').fetchone()[0] == status
+
+
+@pytest.mark.parametrize("kind", ("provider", "private-key", "jwt", "nested-docx"))
+def test_credential_shapes_block_without_printing_or_recording_values(tmp_path, tools, capsys, kind):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    if kind in {"provider", "nested-docx"}:
+        secret = "sk-" + "A" * 30
+    elif kind == "private-key":
+        secret = "-----BEGIN " + "PRIVATE KEY-----"
+    else:
+        secret = "eyJ" + "A" * 24 + "." + "B" * 20 + "." + "C" * 20
+    if kind == "nested-docx":
+        source = root / "data/nested.docx"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("word/document.xml", "synthetic sensitive value: " + secret)
+    else:
+        # Split a matching token across the 1 MiB streaming chunk boundary.
+        prefix = b"x" * (1024*1024-4) if kind == "provider" else b"synthetic fixture: "
+        _write(root, "data/sensitive-fixture.txt", prefix + secret.encode())
+    with pytest.raises(ValueError, match="Credential-like") as error:
+        package.build(root, output)
+    blocker = (output.parent / "credential-review-blocker.json").read_text(encoding="utf-8")
+    capture = capsys.readouterr()
+    assert secret not in blocker and secret not in str(error.value)
+    assert secret not in capture.out and secret not in capture.err
+    assert json.loads(blocker)["rules"]
+    assert not output.exists() and not (output.parent / "build-receipt.json").exists()
+
+
+def test_environment_account_cache_service_and_prior_packages_excluded_with_reasons(tmp_path, tools):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    excluded_paths = [".venv/fixture.py", "tmp/scratch.txt", "tests/pytest-fixture/work.txt",
+        ".audit/service/supervisor.json", ".audit/ui-fixture/cache.json", ".git/config", ".codex/auth.json",
+        ".env", ".env.local", "data/auth.json", "data/secrets.toml", "data/service.pid", "service.lock",
+        "data/unused.sqlite3-wal", "tmp-local-settings.json", "outputs/观点变迁档案_完整开发交接_previous.zip"]
+    for path in excluded_paths:
+        _write(root, path, b"synthetic excluded fixture")
+    _write(root, ".env.example", b"EXAMPLE_OPTION=replace-locally")
+    selected, excluded = package.inventory(root)
+    selected_names = {name for name, _, _ in selected}
+    assert ".env.example" in selected_names
+    assert not set(excluded_paths) & selected_names
+    for path in excluded_paths:
+        assert any(path == row["path"] or path.startswith(row["path"]) for row in excluded), path
+    assert all(row["reason"] for row in excluded)
+    package.build(root, output)
+    manifest = _manifest(package, output)
+    assert manifest["excluded"] == excluded
+
+
+def test_service_and_pytest_fixture_databases_excluded_but_durable_history_preserved(tmp_path, tools):
+    package, _ = tools
+    root, output, content = _project(tmp_path)
+    fixtures = [
+        ".audit/service-final-temp-20261018/test_active_runs_reads_persist0/project with spaces/relative archive/archive.sqlite3",
+        ".audit/service-regression-temp-20261018/test_active_analysis0/archive.sqlite3",
+        ".audit/service-test-temp-final-20261018/test_active_analysis0/archive.sqlite3",
+        ".audit/financial-padding-pytest-20261018-a/test_large_file0/fixture.pdf",
+        ".audit/another-regression/test_active_analysis0/archive.sqlite3",
+    ]
+    # Invalid SQLite bytes ensure a missed exclusion fails instead of looking like a valid snapshot.
+    for relative in fixtures:
+        _write(root, relative, b"rebuildable synthetic fixture, not a real SQLite archive")
+    durable = [
+        ".audit/service-repair-20261018/acceptance.json",
+        ".audit/service-final-20261018/receipt.json",
+        ".audit/five-mode-comparisons-20261018/workspace-79864e4f/archive/result.json",
+        ".audit/three-mode-trial-20261018/workspace-f1108b63/archive/result.json",
+        ".audit/another-regression/durable-receipt.json",
+        "data/test_active_analysis0/original.json",
+    ]
+    for relative in durable:
+        _write(root, relative)
+    selected, excluded = package.inventory(root)
+    assert {relative for relative, _, _ in selected} == set(content) | set(durable)
+    for relative in fixtures:
+        assert any(relative.startswith(row["path"]) and row["reason"] for row in excluded)
+    package.build(root, output)
+    assert {entry["path"] for entry in _manifest(package, output)["files"]} == set(content) | set(durable)
+
+
+def test_built_snapshot_verifies_and_restores_runtime_without_touching_git_sources(tmp_path, tools):
+    package, restore = tools
+    root, output, content = _project(tmp_path)
+    package.build(root, output)
+    target = tmp_path / "new-clone"
+    target.mkdir()
+    local_code = _write(target, "app.py", b"local clone source version")
+    before = local_code.stat().st_mtime_ns
+    verification = restore.restore_snapshot(output, target, verify_only=True)
+    assert verification["verify_only"] and verification["runtime_restored"] == 0
+    assert set(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()) == {"app.py"}
+    receipt = restore.restore_snapshot(output, target)
+    runtime = [row for row in _manifest(package, output)["files"] if row["channel"] == "runtime"]
+    assert receipt["runtime_restored"] == len(runtime) == verification["runtime_to_restore"]
+    for entry in runtime:
+        assert (target / entry["path"]).read_bytes() == content[entry["path"]]
+    assert local_code.read_bytes() == b"local clone source version" and local_code.stat().st_mtime_ns == before
+    assert not (target / "src").exists() and not (target / ".streamlit").exists()
+    repeated = restore.restore_snapshot(output, target)
+    assert repeated["runtime_restored"] == 0 and repeated["runtime_reused"] == len(runtime)
+    (target / runtime[0]["path"]).write_bytes(b"independent newer local result")
+    with pytest.raises(restore.SnapshotRestoreError, match="拒绝覆盖"):
+        restore.restore_snapshot(output, target)
+
+
+def test_existing_output_is_never_replaced(tmp_path, tools):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    package.build(root, output)
+    before = output.read_bytes()
+    with pytest.raises(ValueError, match="overwrite"):
+        package.build(root, output)
+    assert output.read_bytes() == before

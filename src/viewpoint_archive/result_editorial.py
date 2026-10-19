@@ -1,0 +1,257 @@
+"""Read-only editorial projection of saved research results.
+
+The brief selects complete saved conclusions, never changes classifications,
+and keeps exact qualifiers, dates, institutions and evidence relationships.
+Low-information working notes remain available in the complete result.
+"""
+from __future__ import annotations
+
+import ast
+import re
+from collections import Counter, OrderedDict
+from collections.abc import Mapping
+
+from .evidence_display import format_claim, format_evidence, format_formula, format_period
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_GENERIC = re.compile(
+    r"^(?:(?:本项|该项|当前|暂时|目前|仍|尚|需|需要|请|应|须|有待|尚待|无法|未能|未|缺少|缺乏|没有|待|进一步|结合|以|详见|已保存).{0,95}"
+    r"(?:核查|核验|核对|确认|判断|验证|补充|原文|上下文|附注|证据|资料|底稿|定位|范围|节选|分析|比较)[。；！!]?|"
+    r"(?:证据不足|原文待核|未形成结论|口径待核|资料不足|暂无可比数据|无可用数据|待人工核验)[。；！!]?)$"
+)
+_SUBSTANTIVE = re.compile(r"\d|增长|下降|提升|改善|恶化|回落|收缩|扩张|上调|下调|维持|分红|回购|目标价|评级|减值|担保|诉讼|关联交易|持续经营|亏损|转盈|承压|背离|一致|冲突|分歧")
+_CATEGORY_LABELS = {
+    "verified_fact": "已核实财务关系", "confirmed_change": "已确认变化",
+    "possible": "可能判断／待核", "needs_evidence": "证据待补", "insufficient": "证据不足",
+    "consistent": "共同认识", "consensus": "共同认识", "disagreement": "机构分歧",
+    "conflict": "机构分歧", "not_comparable": "口径不一", "unique_view": "独家观点",
+}
+_PRIORITIES = {"有冲突": 10, "机构分歧": 10, "已确认变化": 8, "已核实事实": 7,
+               "已核实财务关系": 7, "共同认识": 7, "一致": 6, "独家观点": 5,
+               "机构共同认识": 7, "独家关注": 5, "可能变化／待核": 3,
+               "可能判断／待核": 3, "未变化对照": 2}
+
+
+def natural_text(value, *, source_quote=False):
+    """Translate only documented display terms; literal source quotes stay intact.
+
+    A replacement glyph is reported explicitly rather than silently repaired.
+    Structured values are rendered through the existing evidence dictionary,
+    never with Python braces or internal object identifiers.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (Mapping, list, tuple)):
+        return format_claim(value)
+    raw = str(value)
+    if source_quote:
+        return raw
+    text = _CONTROL.sub("", _ANSI.sub("", raw)).strip()
+    if text.startswith(("{", "[")) and text.endswith(("}", "]")):
+        try:
+            parsed = ast.literal_eval(text)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            parsed = None
+        if isinstance(parsed, (dict, list, tuple)):
+            return format_claim(parsed)
+    text = format_formula(text)
+    text = re.sub(r"(?<![A-Za-z0-9])\d{4}(?:FY|9M|Q[1-4]|H[12])(?![A-Za-z0-9])", lambda match: format_period(match[0]), text)
+    return text.replace("\ufffd", "〔无法识别字符〕")
+
+
+def _saved_text(row):
+    """Use a whole stored conclusion/line, without cutting a sentence to fit."""
+    value = row.get("_primary_text") or row.get("display_conclusion") or row.get("conclusion") or row.get("结论与原文") or ""
+    value = natural_text(value)
+    # Source paragraphs following the saved conclusion remain in the detailed
+    # result. A long first line is not cut into an apparently definitive claim.
+    first = value.split("\n", 1)[0].strip()
+    return first if len(first) <= 650 else ""
+
+
+def _working_note(text):
+    if not text:
+        return True
+    if re.match(r"^(?:全文检索已完成|这是不同观察期间的事实更新|数值比较未成立|未能形成同口径|本次仅识别)", text):
+        # These are processing/comparability statements, not findings about a
+        # company's performance. Quantified observations stay in full rows.
+        return True
+    if _GENERIC.fullmatch(text):
+        # A concrete amount, interval or explicitly stated development must not
+        # be hidden simply because the sentence also asks for verification.
+        return not _SUBSTANTIVE.search(text)
+    return False
+
+
+def _row_view(row):
+    category = row.get("category") or row.get("结论分类") or "待核"
+    category = _CATEGORY_LABELS.get(category, natural_text(category))
+    evidence = row.get("evidence_refs") or row.get("证据定位") or row.get("evidence") or row.get("citations") or []
+    if isinstance(evidence, str):
+        evidence = list(dict.fromkeys(line.strip() for line in evidence.splitlines() if line.strip()))
+    return {
+        "ref": str(row.get("ref") or row.get("id") or ""),
+        "highlight_identity": str(row.get("_highlight_identity") or ""),
+        "title": natural_text(row.get("topic") or row.get("title") or row.get("主题") or "分析结论"),
+        "text": _saved_text(row), "category": category,
+        "period": natural_text(row.get("period") or row.get("期间") or ""),
+        "module": natural_text(row.get("module") or row.get("模块") or "分析结果"),
+        "scope": "\n".join(dict.fromkeys(natural_text(row.get("scope") or row.get("适用范围与缺口") or "").splitlines())),
+        "evidence": evidence,
+    }
+
+
+def _identity(row):
+    # The complete text/evidence is part of identity. Similar numbers across
+    # institutions or periods must never be conflated as the same fact.
+    import json
+    return tuple(str(row.get(key) or "") for key in ("模块", "module", "结论分类", "category", "主题", "topic", "title", "period", "期间", "结论与原文", "conclusion", "scope", "适用范围与缺口", "institution", "机构", "document_id", "source_sha256")) + (
+        json.dumps(row.get("证据定位") or row.get("evidence_refs") or row.get("evidence") or row.get("citations") or [], ensure_ascii=False, sort_keys=True, default=str),)
+
+
+def _complete_items(values):
+    return [value for value in values if isinstance(value, Mapping)] if isinstance(values, list) else []
+
+
+def _capability_sections(snapshot):
+    meaning = []
+    financial = snapshot.get("financial_interpretation") or {}
+    for row in _complete_items(financial.get("conclusions")):
+        if not row.get("business_meaning"):
+            continue
+        item = _row_view(row)
+        # Full saved financial inference, not a new causal/valuation claim.
+        item["text"] = natural_text(row.get("conclusion")) + "\n经营含义：" + natural_text(row["business_meaning"])
+        item["evidence"] = [format_evidence(snapshot, value) or natural_text(value)
+                            for value in row.get("evidence", [])]
+        meaning.append(item)
+    synthesis = snapshot.get("research_synthesis") or {}
+    groups = []
+    comprehensive = []
+    for row in _complete_items((snapshot.get("comprehensive_interpretation") or {}).get("conclusions")):
+        item = _row_view(row)
+        if row.get("category") == "verified_fact":
+            item["category"] = "已核实综合判断"
+        if row.get("business_meaning"):
+            item["text"] = natural_text(row.get("conclusion")) + "\n经营含义：" + natural_text(row["business_meaning"])
+        item["evidence"] = [format_evidence(snapshot, value) or natural_text(value)
+                            for value in row.get("evidence", [])]
+        item["follow_up"] = [natural_text(value) for value in row.get("verification_variables", [])]
+        comprehensive.append(item)
+    if comprehensive:
+        groups.append({"title": "综合判断与证据边界", "items": comprehensive})
+    for key, title in (("consensus", "共同认识"), ("disagreements", "机构分歧"),
+                       ("not_comparable", "口径不一 暂不直接比较"), ("unique_views", "独家观点")):
+        if synthesis.get("mode") in {"single", "temporal_comparison"}:
+            continue
+        values = []
+        for row in _complete_items(synthesis.get(key)):
+            item = _row_view(row)
+            item["category"] = {"consensus": "共同认识", "disagreements": "机构分歧",
+                                 "not_comparable": "口径不一", "unique_views": "独家观点"}[key]
+            institutions = list(dict.fromkeys(str(value) for value in row.get("institutions", []) if value))
+            if institutions:
+                item["scope"] = "涉及机构：" + "、".join(institutions) + ("；" + item["scope"] if item["scope"] else "")
+            item["evidence"] = []
+            item["perspectives"] = []
+            for observation in _complete_items(row.get("observations")):
+                quote = observation.get("quote") or {}
+                location = format_evidence(snapshot, quote)
+                if location and location not in item["evidence"]:
+                    item["evidence"].append(location)
+                item["perspectives"].append({"institution": natural_text(observation.get("institution") or "机构未注明"),
+                    "published_at": str(observation.get("published_at") or ""),
+                    "statement": natural_text(observation.get("statement"), source_quote=True),
+                    "quote": natural_text(quote.get("text"), source_quote=True) if isinstance(quote, Mapping) else "",
+                    "location": location})
+            item["follow_up"] = [natural_text(value) for value in row.get("verification_variables", [])]
+            item["unverified_explanations"] = [natural_text(value) for value in row.get("inferred_causes", [])]
+            # One institution's time-series revision is not inter-institution
+            # dissent. Leave its original comparison in the core result.
+            if key == "disagreements" and (synthesis.get("mode") == "temporal_comparison" or len(institutions) < 2):
+                continue
+            values.append(item)
+        if values:
+            groups.append({"title": title, "items": values})
+    return meaning, groups
+
+
+def build_result_editorial(snapshot, rows=None):
+    """Return an inspectable brief with links back to every selected source row."""
+    if rows is None:
+        from .report_exports import report_rows
+        rows = report_rows(snapshot, presentation=True)
+    unique, duplicates = OrderedDict(), 0
+    for row in rows:
+        key = _identity(row)
+        if key in unique:
+            duplicates += 1
+        else:
+            unique[key] = row
+    candidates, working = [], []
+    gap_groups = OrderedDict()
+    for index, row in enumerate(unique.values()):
+        view = _row_view(row)
+        if _working_note(view["text"]) or view["module"] == "范围与未完成事项":
+            full_text = str(row.get("conclusion") or row.get("结论与原文") or "").strip()
+            view["hide_in_reading"] = full_text == str(row.get("_primary_text") or full_text).strip() and not re.search(r"\d", full_text)
+            working.append(view)
+            label = view["title"] if view["title"] != "分析结论" else view["module"]
+            gap_groups.setdefault(label, []).append(view)
+            continue
+        # The brief promotes evidence-backed meaning and actual developments,
+        # rather than the longest quotation or the largest number of rows.
+        score = _PRIORITIES.get(view["category"], 1)
+        score += bool(view["evidence"]) * 2 + bool(re.search(r"\d", view["text"]))
+        score += bool(re.search(r"分红|回购|目标价|现金流|偿债|盈利质量|减值|分歧", view["title"] + view["text"])) * 2
+        view["_score"], view["_order"] = score, index
+        candidates.append(view)
+    candidates.sort(key=lambda row: (-row["_score"], row["_order"]))
+    # Two passes keep a note-dense financial module from displacing every
+    # research and cross-validation conclusion from a combined brief.
+    selected, used, selected_facts = [], set(), set()
+    for diverse in (True, False):
+        for row in candidates:
+            identity = (row["module"], row["category"])
+            fact_key = row.get("highlight_identity")
+            if row in selected or fact_key and fact_key in selected_facts or (diverse and (identity in used or row["_score"] < 7 or row["category"] == "未变化对照")):
+                continue
+            selected.append(row)
+            used.add(identity)
+            if fact_key:
+                selected_facts.add(fact_key)
+            if len(selected) == 6:
+                break
+        if len(selected) == 6:
+            break
+    for row in candidates:
+        row.pop("_score", None)
+        row.pop("_order", None)
+    questions = []
+    for label, values in gap_groups.items():
+        first = next((value["text"] for value in values if value["text"]), "尚未形成可核验的结论。")
+        questions.append({"title": label, "text": first, "count": len(values),
+                          "refs": [value["ref"] for value in values if value["ref"]]})
+    for field in ("financial_interpretation", "comprehensive_interpretation"):
+        for gap in _complete_items((snapshot.get(field) or {}).get("gaps")):
+            text = natural_text(gap.get("reason") or gap.get("missing_evidence"))
+            if text and not any(question["text"] == text for question in questions):
+                questions.append({"title": natural_text(gap.get("title") or "分析依据待补"), "text": text, "count": 1, "refs": []})
+    counts = Counter(row["category"] for row in candidates)
+    meaning, research_groups = _capability_sections(snapshot)
+    return {"highlights": selected, "conclusions": candidates,
+            "working_notes": working, "questions": questions,
+            "counts": dict(counts), "original_count": len(rows), "duplicate_count": duplicates,
+            "conclusion_count": len(candidates), "working_note_count": len(working),
+            "financial_meaning": meaning, "research_groups": research_groups,
+            "scope": "摘要摘取本次已保存的完整结论，不改变核验状态。所有分类、原文、证据和复核记录仍保留在完整分析底稿及导出文件中。"}
+
+
+def reading_result_rows(model, rows):
+    """Reading exports group empty working notes; full exports keep every row."""
+    editorial = model.get("editorial") or {}
+    if model.get("include_full_excerpts") is not False or not editorial:
+        return list(rows)
+    working = {row.get("ref") for row in editorial.get("working_notes", []) if row.get("ref") and row.get("hide_in_reading", True)}
+    return [row for row in rows if row.get("ref") not in working]

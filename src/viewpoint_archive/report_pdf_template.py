@@ -1,0 +1,550 @@
+"""A reusable, source-preserving presentation layer for research PDF reports.
+
+The input is a presentation model, not a mutable analysis snapshot. This module
+performs no analysis, file lookup, network request, or result classification.
+"""
+from __future__ import annotations
+
+import html
+import io
+import json
+import os
+import re
+import threading
+from pathlib import Path
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    BaseDocTemplate,
+    CondPageBreak,
+    Frame,
+    LongTable,
+    PageBreak,
+    PageTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
+from reportlab.platypus.tableofcontents import TableOfContents
+
+from .result_editorial import reading_result_rows
+
+_RENDER_LOCK = threading.RLock()
+_FONT_NAMES: tuple[str, str] | None = None
+_WIDTH = A4[0] - 36 * mm
+_NAVY = colors.HexColor("#152B45")
+_TEAL = colors.HexColor("#087F79")
+_GRAY = colors.HexColor("#536578")
+_LIGHT = colors.HexColor("#F3F6F9")
+_LINE = colors.HexColor("#DCE4EB")
+_AMBER = colors.HexColor("#93631C")
+_DASHES = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-"})
+
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        result = value
+    elif isinstance(value, (list, tuple)):
+        result = "；".join(_text(item) for item in value)
+    elif isinstance(value, dict):
+        result = json.dumps(value, ensure_ascii=False, default=str)
+    else:
+        result = str(value)
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", result).translate(_DASHES)
+
+
+def _font_names() -> tuple[str, str]:
+    """Register embedded TrueType fonts from bytes once, with a portable fallback."""
+    global _FONT_NAMES
+    with _RENDER_LOCK:
+        if _FONT_NAMES is not None:
+            return _FONT_NAMES
+        windows = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+        pairs = [
+            (windows / "msyh.ttc", windows / "msyhbd.ttc"),
+            (windows / "msyh.ttf", windows / "msyhbd.ttf"),
+            (Path("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"), None),
+            (Path("/usr/share/fonts/truetype/arphic/uming.ttc"), None),
+            (Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"), None),
+        ]
+        for regular_path, bold_path in pairs:
+            if not regular_path.is_file():
+                continue
+            try:
+                regular = TTFont("WorkbenchReport", io.BytesIO(regular_path.read_bytes()), subfontIndex=0)
+                bold = (TTFont("WorkbenchReportBold", io.BytesIO(bold_path.read_bytes()), subfontIndex=0)
+                        if bold_path and bold_path.is_file() else None)
+                pdfmetrics.registerFont(regular)
+                if bold is not None:
+                    pdfmetrics.registerFont(bold)
+                normal_name, bold_name = regular.fontName, bold.fontName if bold else regular.fontName
+                pdfmetrics.registerFontFamily(normal_name, normal=normal_name, bold=bold_name,
+                                              italic=normal_name, boldItalic=bold_name)
+                _FONT_NAMES = (normal_name, bold_name)
+                return _FONT_NAMES
+            except Exception:
+                # Some platforms ship CFF-based TTCs which ReportLab cannot embed.
+                continue
+        fallback = "STSong-Light"
+        if fallback not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(UnicodeCIDFont(fallback))
+        pdfmetrics.registerFontFamily(fallback, normal=fallback, bold=fallback,
+                                      italic=fallback, boldItalic=fallback)
+        _FONT_NAMES = (fallback, fallback)
+        return _FONT_NAMES
+
+
+def _styles():
+    normal, bold = _font_names()
+    common = {"fontName": normal, "textColor": _NAVY, "wordWrap": "CJK", "splitLongWords": 1,
+              "allowWidows": 1, "allowOrphans": 1}
+    return {
+        "body": ParagraphStyle("report-body", fontSize=9, leading=15, spaceAfter=6, **common),
+        "small": ParagraphStyle("report-small", fontSize=7.8, leading=12.2, spaceAfter=4,
+                                **{**common, "textColor": _GRAY}),
+        "cell": ParagraphStyle("report-cell", fontSize=8.1, leading=13.1, **common),
+        "tiny": ParagraphStyle("report-tiny", fontSize=7, leading=10.5,
+                               **{**common, "textColor": _GRAY}),
+        "head": ParagraphStyle("report-head", fontSize=8.1, leading=13,
+                               **{**common, "fontName": bold, "textColor": colors.white}),
+        "h1": ParagraphStyle("report-h1", fontSize=18, leading=26, spaceAfter=11,
+                             keepWithNext=True, **{**common, "fontName": bold}),
+        "h2": ParagraphStyle("report-h2", fontSize=11.5, leading=18, spaceBefore=10, spaceAfter=7,
+                             keepWithNext=True, **{**common, "fontName": bold, "textColor": _TEAL}),
+        "cover": ParagraphStyle("report-cover", fontSize=28, leading=39, spaceAfter=9,
+                                **{**common, "fontName": bold}),
+        "subtitle": ParagraphStyle("report-subtitle", fontSize=15, leading=23, spaceAfter=12,
+                                   **{**common, "textColor": _TEAL}),
+        "metric": ParagraphStyle("report-metric", fontSize=27, leading=35, alignment=TA_CENTER,
+                                 **{**common, "fontName": bold, "textColor": _TEAL}),
+        "metric-label": ParagraphStyle("report-metric-label", fontSize=8.8, leading=15,
+                                       alignment=TA_CENTER, **common),
+        "toc": ParagraphStyle("report-toc", fontSize=9.5, leading=16, spaceBefore=3, **common),
+    }
+
+
+def _p(value, styles, style="body"):
+    # Never interpret model/source strings as Paragraph XML or active links.
+    return Paragraph(html.escape(_text(value), quote=False).replace("\n", "<br/>"), styles[style])
+
+
+class _PageTable(LongTable):
+    """Keep continuation fragments on the next page, with one header per page."""
+
+    def split(self, availWidth, availHeight):
+        parts = super().split(availWidth, availHeight)
+        # ReportLab may fit a second tiny fragment into the same frame after
+        # splitting at a row boundary, which repeats the header near the foot.
+        return [parts[0], PageBreak(), *parts[1:]] if len(parts) > 1 else parts
+
+
+def _table(headers, rows, widths, styles, *, style="cell", padding=5.5):
+    cells = [[_p(value, styles, "head") for value in headers]]
+    cells.extend([[_p(value, styles, style) for value in row] for row in rows])
+    table = _PageTable(cells, colWidths=[_WIDTH * part for part in widths], repeatRows=1,
+                       splitByRow=1, splitInRow=1, hAlign="LEFT")
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), _NAVY),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, _LIGHT]),
+        ("LINEBELOW", (0, 0), (-1, 0), .7, _TEAL),
+        ("LINEBELOW", (0, 1), (-1, -1), .35, _LINE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), padding),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), padding),
+    ]))
+    return table
+
+
+def _note(value, styles, *, amber=False):
+    table = _table(["阅读提示"], [[value]], [1], styles, style="small", padding=8)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), _AMBER if amber else _TEAL),
+        ("BACKGROUND", (0, 1), (-1, -1), _LIGHT),
+    ]))
+    return table
+
+
+class _Report(BaseDocTemplate):
+    def __init__(self, stream, model, styles):
+        super().__init__(stream, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
+                         topMargin=20 * mm, bottomMargin=19 * mm,
+                         title=_text(model.get("title") or "投研分析报告"),
+                         author="投研工作台", subject=_text(model.get("subtitle")))
+        self.model = model
+        self.styles = styles
+        self.addPageTemplates(PageTemplate("report", [Frame(self.leftMargin, self.bottomMargin,
+            self.width, self.height, leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)],
+            onPage=self._decoration))
+
+    def _decoration(self, canvas, document):
+        normal, _ = _font_names()
+        canvas.saveState()
+        if document.page > 1:
+            canvas.setStrokeColor(_LINE)
+            canvas.line(self.leftMargin, A4[1] - 14.5 * mm, A4[0] - self.rightMargin, A4[1] - 14.5 * mm)
+            canvas.setFont(normal, 7.2)
+            canvas.setFillColor(_GRAY)
+            canvas.drawString(self.leftMargin, A4[1] - 12 * mm, "观点变迁 · 投研工作台")
+            canvas.drawRightString(A4[0] - self.rightMargin, A4[1] - 12 * mm,
+                                  _text(self.model.get("status_label") or "分析记录"))
+        canvas.setStrokeColor(_LINE)
+        canvas.line(self.leftMargin, 15 * mm, A4[0] - self.rightMargin, 15 * mm)
+        canvas.setFont(normal, 7)
+        canvas.setFillColor(_GRAY)
+        identifier = _text(self.model.get("run_id"))[:12]
+        version = _text(self.model.get("version", ""))
+        canvas.drawString(self.leftMargin, 10.5 * mm, f"{identifier}  /  结果版本 {version}")
+        canvas.drawRightString(A4[0] - self.rightMargin, 10.5 * mm, f"第 {document.page} 页")
+        canvas.restoreState()
+
+    def afterFlowable(self, flowable):
+        key = getattr(flowable, "section_key", None)
+        if key:
+            self.canv.bookmarkPage(key)
+            self.canv.addOutlineEntry(flowable.getPlainText(), key, 0, False)
+            if key not in {"report-summary", "report-navigation"}:
+                self.notify("TOCEntry", (0, flowable.getPlainText(), self.page, key))
+
+
+def _short_refs(refs):
+    values = list(dict.fromkeys(_text(value) for value in (refs or []) if _text(value)))
+    return "、".join(values[:3]) + (f"\n另 {len(values) - 3} 项见附录" if len(values) > 3 else "") or "未登记完整证据"
+
+
+def _row_table(rows, styles, context_title=""):
+    values = []
+    categories = {_text(row.get("category")) for row in rows}
+    modules = {_text(row.get("module")) for row in rows}
+    category_in_title = len(categories) == 1 and next(iter(categories)) in context_title
+    for row in rows:
+        topic = _text(row.get("topic")) or "未标注主题"
+        # A section already names its shared module/category. Repeating these
+        # labels on every row wastes the space needed by the actual conclusion.
+        keys = ("module", "period") if len(modules) > 1 else ("period",)
+        subline = " · ".join(_text(row.get(key)) for key in keys if _text(row.get(key)))
+        if subline:
+            topic += "\n" + subline
+        conclusion = _text(row.get("display_conclusion") or row.get("conclusion")) or "本记录未登记结论正文。"
+        if not category_in_title and row.get("category"):
+            conclusion = _text(row["category"]) + "\n" + conclusion
+        values.append([row.get("ref", ""), topic, conclusion, _short_refs(row.get("evidence_refs"))])
+    return _table(["编号", "主题与期间", "结论与口径", "证据号"], values,
+                  [.075, .205, .57, .15], styles, padding=5)
+
+
+def _chart_metrics(summary):
+    known = [
+        ("catalogued_charts", "目录图表"), ("charts_observed", "观察图表"),
+        ("charts_read", "已读取"), ("charts_partially_supported", "局部原格支撑"),
+        ("charts_latest_endpoint_supported", "最新端点支撑"),
+        ("unique_read_points", "已读数值点"), ("certified_read_points", "已核读点"),
+    ]
+    return [{"label": label, "count": summary[key]} for key, label in known if key in summary]
+
+
+def _metrics(items, styles):
+    result = []
+    for start in range(0, len(items), 4):
+        chunk = items[start:start + 4]
+        table = Table([[_p(item.get("count", "未记录"), styles, "metric") for item in chunk],
+                       [_p(item.get("label", ""), styles, "metric-label") for item in chunk]],
+                      colWidths=[_WIDTH / len(chunk)] * len(chunk), hAlign="LEFT")
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), _LIGHT), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, 0), 10), ("BOTTOMPADDING", (0, 1), (-1, 1), 11),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ]))
+        result.extend([table, Spacer(1, 3 * mm)])
+    return result
+
+
+def _materials(items, styles):
+    """Compact cover cards for the actual selected materials, in supplied order."""
+    result = []
+    shown = items[:4]
+    for start in range(0, len(shown), 2):
+        chunk = shown[start:start + 2]
+        headers = [" · ".join(_text(item.get(key)) for key in ("label", "ref") if _text(item.get(key)))
+                   or "选定资料" for item in chunk]
+        bodies = []
+        for item in chunk:
+            parts = [_text(item.get("title")) or "未标注标题"]
+            metadata = "  |  ".join(_text(item.get(key)) for key in ("published_at", "institution")
+                                    if _text(item.get(key)))
+            if metadata:
+                parts.append(metadata)
+            bodies.append("\n".join(parts))
+        result.extend([_table(headers, [bodies], [1 / len(chunk)] * len(chunk), styles,
+                              style="small", padding=5), Spacer(1, 2.5 * mm)])
+    if len(items) > 4:
+        result.append(_p(f"另 {len(items) - 4} 份选定资料见附录 A 原件目录。", styles, "tiny"))
+    return result
+
+
+def _build_story(model, styles):
+    story = []
+    rows_all = [row for section in model.get("sections", []) for row in section.get("rows", [])]
+    rows_all.extend(model.get("topics", []))
+
+    def section(title, key, intro="", *, new_page=True, reserve=None):
+        if new_page:
+            story.append(CondPageBreak(reserve) if reserve is not None else PageBreak())
+        else:
+            story.append(Spacer(1, 4 * mm))
+        heading = _p(title, styles, "h1" if new_page else "h2")
+        heading.section_key = key
+        story.append(heading)
+        if intro:
+            story.append(_p(intro, styles, "small"))
+
+    def subheading(title, *, table_follows=False):
+        if table_follows:
+            story.append(CondPageBreak(29 * mm))
+        story.append(_p(title, styles, "h2"))
+        if table_follows:
+            # Stop keepWithNext at a negligible spacer instead of attaching an
+            # entire multi-page table to its heading and losing current space.
+            story.append(Spacer(1, .1))
+
+    story.extend([Spacer(1, 7 * mm), _p("EVIDENCE-BASED RESEARCH", styles, "small"), Spacer(1, 3 * mm)])
+    heading = _p(model.get("company") or "投研分析", styles, "cover")
+    heading.section_key = "report-summary"
+    story.extend([heading, _p(model.get("title") or "分析结果报告", styles, "subtitle")])
+    if model.get("subtitle"):
+        story.append(_p(model["subtitle"], styles, "body"))
+    story.append(_p("任务状态：" + _text(model.get("status_label") or "未记录"), styles, "small"))
+    if model.get("partial"):
+        story.append(_note("本次为阶段结果。已完成结论与未完成范围同时保留，请结合附录中的缺口和失败说明阅读。",
+                           styles, amber=True))
+    story.append(Spacer(1, 4 * mm))
+    if model.get("materials"):
+        story.extend(_materials(model["materials"], styles))
+    if model.get("counts"):
+        story.extend(_metrics(model["counts"], styles))
+        story.append(_p("分类条目可能描述同一变化；不同期间、财务事实与研报预测修订应分别阅读。数量不代表独立投资机会。",
+                        styles, "small"))
+    subheading("研究摘要")
+    summary = model.get("summary") or []
+    if summary:
+        for index, item in enumerate(summary, 1):
+            title = _text(item.get("title")) or "摘要结论"
+            reference = _text(item.get("ref"))
+            heading_text = f"{index:02d}  {title}" + (f"  [{reference}]" if reference else "")
+            if model.get("materials") and item.get("category"):
+                heading_text += "  |  " + _text(item["category"])
+            story.append(_p(heading_text, styles, "h2"))
+            if not model.get("materials") and item.get("category"):
+                story.append(_p(item["category"], styles, "small"))
+            story.append(_p(item.get("text") or "本记录未登记摘要正文。", styles))
+    else:
+        story.append(_p("当前记录尚无可展示的结论摘要；已保留资料范围、任务状态和现有证据。", styles))
+
+    section("阅读导航与分析口径", "report-navigation")
+    toc = TableOfContents()
+    toc.levelStyles = [styles["toc"]]
+    story.extend([toc, Spacer(1, 7 * mm)])
+    subheading("本次分析")
+    for line in model.get("metadata", []):
+        text = _text(line)
+        if re.match(r"^(?:目标公司|状态|结论分类)\s*[:：]", text):
+            continue
+        if text.startswith("本报告呈现选定资料的分析结论"):
+            continue
+        story.append(_p(line, styles, "small"))
+    subheading("如何阅读")
+    story.append(_p("正文按原记录分类呈现，证据使用短编号，完整位置及适用范围集中于附录。来源为表格、Word或文本时，沿用工作表、单元格、段落或行号定位；PDF页码以物理页为准。", styles, "small"))
+    story.append(_p("计划、拟议、区间与预测的限定词保留。历史数据核对成立、研报表述变化和未来判断获支持是不同层次，须结合每项的期间与证据范围阅读。", styles, "small"))
+
+    editorial = model.get("editorial") or {}
+    groups = list(editorial.get("research_groups") or [])
+    if editorial.get("financial_meaning"):
+        groups.append({"title": "财务关系与经营含义", "items": editorial["financial_meaning"]})
+    questions = editorial.get("questions") or []
+    if groups or questions:
+        section("综合认识与复核重点" if groups else "优先复核事项", "report-editorial",
+                new_page=bool(groups), reserve=70 * mm if groups else None)
+        for group in groups:
+            subheading(group.get("title") or "分析含义")
+            for item in (group.get("items") or [])[:4]:
+                story.append(_p(item.get("title") or "分析结论", styles, "h2"))
+                story.append(_p(item.get("text") or "", styles))
+                if item.get("scope"):
+                    story.append(_p(item["scope"], styles, "small"))
+                for variable in item.get("follow_up") or []:
+                    story.append(_p("后续验证：" + _text(variable), styles, "small"))
+                for explanation in item.get("unverified_explanations") or []:
+                    story.append(_p("可能原因（待验证）：" + _text(explanation), styles, "small"))
+            remaining = len(group.get("items") or []) - 4
+            if remaining > 0:
+                story.append(_p(f"同类其余 {remaining} 条结论见后续分类结果。", styles, "small"))
+        if questions:
+            if groups:
+                subheading("优先复核事项")
+            story.append(_p("纯资料缺口合并列示。含金额、期间或明确变化的待核判断仍逐条保留。", styles, "small"))
+            for question in questions[:6]:
+                story.append(_p(_text(question.get("title")) + "：" + _text(question.get("text")), styles, "small"))
+            if len(questions) > 6:
+                story.append(_p(f"另有 {len(questions)-6} 类资料缺口，完整范围见附录和完整附录版。", styles, "small"))
+
+    last_category = None
+    for index, data in enumerate(model.get("sections", []), 1):
+        title = _text(data.get("title")) or "分析结论"
+        rows = reading_result_rows(model, data.get("rows") or [])
+        if not rows and model.get("include_full_excerpts") is False and editorial:
+            continue
+        categories = {_text(row.get("category")) for row in rows}
+        category = next(iter(categories)) if len(categories) == 1 else None
+        section(f"{index:02d}  {title} · {len(rows)}项", f"report-section-{index}", data.get("intro", ""),
+                new_page=not category or category != last_category,
+                reserve=70 * mm if index > 1 else None)
+        last_category = category
+        if rows:
+            story.append(_row_table(rows, styles, title))
+        else:
+            story.append(_p("本分类本次没有登记结论。", styles, "small"))
+
+    topics = reading_result_rows(model, model.get("topics") or [])
+    if topics:
+        section(model.get("topics_title") or "重要主题与限定词", "report-topics",
+                "本清单与分类结果可能重叠，单独展示覆盖情况，不与分类数量相加。")
+        story.append(_row_table(topics, styles))
+
+    charts = model.get("charts") or {}
+    section("图表核验覆盖", "report-charts",
+            "已读图、局部原格支撑、最新端点支撑与全图核验分别表述。未登记的指标显示未记录。")
+    metrics = _chart_metrics(charts.get("summary") or {})
+    if metrics:
+        story.extend(_metrics(metrics, styles))
+    if charts.get("scope_note"):
+        story.extend([Spacer(1, 3 * mm), _note(charts["scope_note"], styles, amber=True)])
+    chart_rows = charts.get("rows") or []
+    if chart_rows:
+        # Keep every supplied field. Long/numerous columns become vertical cards.
+        keys = list(dict.fromkeys(key for row in chart_rows for key in row))
+        if "图表" in keys and "最新端点支撑" in keys:
+            chart_values = []
+            status_keys = ("已读取", "局部原格支撑", "最新端点支撑", "已读图点", "全图准确认证")
+            reserved = {"图表", "最新期间", "未覆盖范围", "证据定位", *status_keys}
+            for row in chart_rows:
+                title = _text(row.get("图表"))
+                if row.get("最新期间"):
+                    title += "\n最新期间：" + _text(row["最新期间"])
+                support = "\n".join(f"{key}：{_text(row[key])}" for key in status_keys if key in row)
+                remaining = _text(row.get("未覆盖范围"))
+                extras = "\n".join(f"{key}：{_text(value)}" for key, value in row.items() if key not in reserved)
+                if extras:
+                    remaining += ("\n" if remaining else "") + extras
+                chart_values.append([title, support, remaining, row.get("证据定位", "未登记")])
+            story.append(_table(["图表与期间", "核验层次", "未覆盖范围", "证据位置"], chart_values,
+                                [.23, .24, .33, .20], styles, style="small", padding=5))
+        elif len(keys) <= 6:
+            weights = [2.3 if any(word in _text(key) for word in ("标题", "图表", "说明", "位置")) else 1 for key in keys]
+            total = sum(weights)
+            story.append(_table(keys, [[row.get(key, "") for key in keys] for row in chart_rows],
+                                [weight / total for weight in weights], styles, style="small"))
+        else:
+            for index, row in enumerate(chart_rows, 1):
+                subheading(f"图表记录 {index:02d}")
+                story.append(_table(["字段", "登记内容"], list(row.items()), [.23, .77], styles, style="small"))
+    else:
+        story.append(_p("本记录没有可展示的图表核验明细；未将无记录解释为零差异或全部通过。", styles, "small"))
+
+    section("附录 A  原件目录与未完成事项", "report-sources",
+            "原件、来源登记及识别缺口按本次存档呈现；上传或下载成功不代表全文已准确识别。")
+    if not model.get("sources"):
+        story.append(_p("本记录未登记完整来源目录。", styles, "small"))
+    for source in model.get("sources", []):
+        subheading(_text(source.get("ref")) + "  " + (_text(source.get("title")) or "未标注标题"))
+        meta = "  |  ".join(label + "：" + _text(source.get(key)) for key, label in (
+            ("company", "公司"), ("institution", "发布机构"), ("published_at", "登记发布日期")) if _text(source.get(key)))
+        if meta:
+            story.append(_p(meta, styles, "small"))
+        for key, label in (("format", "原件格式"), ("date_note", "日期依据"), ("acquired_at", "获取时间"),
+                           ("source_url", "原网址"), ("gaps", "识别缺口")):
+            if source.get(key):
+                story.append(_p(label + "：" + _text(source[key]), styles, "tiny" if key != "gaps" else "small"))
+        if source.get("sha256") or source.get("aliases"):
+            story.append(_p("原件文件指纹及内部存档标识保留在完整证据包中。", styles, "tiny"))
+    notices = list(dict.fromkeys(_text(value) for value in model.get("notices", []) if _text(value)))
+    if notices:
+        subheading("未完成事项与范围说明")
+        for value in notices:
+            story.append(_p("• " + value, styles, "small"))
+
+    section("附录 B  证据索引与适用范围", "report-evidence",
+            "所有证据编号、原生位置及结论关系集中列示。未登记证据的条目不补写位置。")
+    evidence = model.get("evidence") or []
+    if evidence:
+        story.append(_table(["证据号", "来源、位置与原格"],
+                            [[item.get("ref", ""), item.get("text", "")] for item in evidence],
+                            [.13, .87], styles, style="small", padding=4))
+    else:
+        story.append(_p("本记录未登记独立证据索引。", styles, "small"))
+    linked = [row for row in rows_all if row.get("ref") and row.get("evidence_refs")]
+    if linked:
+        subheading("结论与证据对照", table_follows=True)
+        story.append(_table(["结论号", "完整证据号"],
+                            [[row["ref"], "、".join(_text(ref) for ref in row["evidence_refs"])] for row in linked],
+                            [.13, .87], styles, style="small", padding=4))
+    scopes = list(model.get("scopes") or [])
+    # Defensive completeness: scopes provided on rows must survive even when a
+    # legacy model did not build the separate deduplicated scope index.
+    seen = {(_text(ref), _text(item.get("text"))) for item in scopes for ref in item.get("refs", [])}
+    for row in rows_all:
+        scope = _text(row.get("scope"))
+        identity = (_text(row.get("ref")), scope)
+        if scope and identity not in seen:
+            scopes.append({"refs": [row.get("ref", "")], "text": scope})
+            seen.add(identity)
+    if scopes:
+        subheading("适用范围、公式与缺口", table_follows=True)
+        story.append(_table(["结论号", "原记录的范围说明"],
+                            [["、".join(_text(ref) for ref in item.get("refs", [])), item.get("text", "")]
+                             for item in scopes], [.24, .76], styles, style="small", padding=4))
+    excerpts = model.get("excerpts") or []
+    if excerpts:
+        include_full = model.get("include_full_excerpts") is not False
+        section("附录 C  长原文与完整节选", "report-excerpts",
+                ("正文引用的长原文在此完整保留。相同节选仅列一份，并保留其关联结论编号；分页不删减限定词、金额和期间。"
+                 if include_full else "阅读版收起长原文；可在工作台选择完整附录版，或下载JSON/原件核查。以下保留全部节选编号、关联结论和原文字符数。"))
+        if include_full:
+            for item in excerpts:
+                subheading(_text(item.get("ref")) or "原文节选")
+                if item.get("refs"):
+                    story.append(_p("关联结论：" + "、".join(_text(ref) for ref in item["refs"]), styles, "tiny"))
+                # Full-width paragraphs split naturally over multiple pages.
+                story.append(_p(item.get("text", ""), styles, "small"))
+        else:
+            story.append(_table(["节选号", "关联结论", "原文字符数"],
+                                [[item.get("ref", ""), "、".join(_text(ref) for ref in item.get("refs", [])),
+                                  len(str(item.get("text") or ""))] for item in excerpts],
+                                [.13, .70, .17], styles, style="small", padding=4))
+    story.extend([Spacer(1, 4 * mm), _p("任务：" + _text(model.get("run_id")) + "\n结果版本："
+        + _text(model.get("version")) + "\n报告模板：" + _text(model.get("template_version")), styles, "tiny")])
+    return story
+
+
+def render_pdf(model) -> bytes:
+    """Render a complete presentation model, retaining full evidence and scopes.
+
+    The render lock also protects ReportLab's shared font registry/subset state
+    when several users request a report at the same time.
+    """
+    with _RENDER_LOCK:
+        styles = _styles()
+        stream = io.BytesIO()
+        document = _Report(stream, model, styles)
+        document.multiBuild(_build_story(model, styles))
+        return stream.getvalue()

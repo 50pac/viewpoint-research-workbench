@@ -1,0 +1,14 @@
+{
+  "schema_version": "financial-workspace-v1",
+  "financial_root": "data/longitudinal-20261015/financial",
+  "evidence_root": "data/publication-history-20261016",
+  "facts": {
+    "path": "outputs/financial-continuations-20261016/facts-ddc62e56441996c7e6bddd3d3564a09d7e0b9768a4b7cf66f7c3d5c71cc32f94.json",
+    "sha256": "ddc62e56441996c7e6bddd3d3564a09d7e0b9768a4b7cf66f7c3d5c71cc32f94"
+  },
+  "ledger": {
+    "path": "outputs/publication-history-20261016/publication-c58de39dd8e2d41ed6f4e7839f60f5830b478d8f6e23c833048b87034e192516.json",
+    "sha256": "c58de39dd8e2d41ed6f4e7839f60f5830b478d8f6e23c833048b87034e192516"
+  },
+  "receipts_dir": "outputs/financial-review-20261016"
+}

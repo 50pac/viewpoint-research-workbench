@@ -1,0 +1,393 @@
+"""Portable, source-bound reports for every workflow, without optional Office dependencies."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+import zipfile
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from xml.sax.saxutils import escape
+
+from .chart_coverage import build_chart_coverage
+from .evidence_display import format_calculation, format_evidence, format_formula, format_issue
+from .exports import STATUS_LABELS
+from .report_presentation import REPORT_TEMPLATE_VERSION as REPORT_TEMPLATE_VERSION
+from .report_presentation import report_company
+from .workflow_exports import _result_title, result_sections
+
+FORMATS = {
+    "PDF 报告": ("pdf", "application/pdf"),
+    "Word 可编辑报告": ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    "Excel 分析台账": ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    "CSV 结论清单": ("csv", "text/csv"),
+    "HTML 网页报告": ("html", "text/html"),
+    "JSON 完整证据包": ("json", "application/json"),
+}
+HEADERS = ("模块", "结论分类", "主题", "结论与原文", "期间", "证据定位", "适用范围与缺口")
+_LABELS = {"confirmed_change": "已确认变化", "possible_change": "可能变化／待核", "unchanged": "未变化对照",
+           "verified_fact": "已核实事实", "possible_judgment": "可能判断／待核", "consistent": "一致",
+           "conflict": "有冲突", "insufficient": "证据不足", "reported_change": "研报表述变化",
+           "reported_unchanged": "研报表述未变化", "identified_unpaired": "已识别未配对",
+           "not_mentioned": "未见明确原文", "compared": "已形成严格对照", "calculated": "已计算核验",
+           "computed": "已计算", "missing": "证据缺失", "insufficient_data": "数据不足", "supported": "证据支持",
+           "needs_evidence": "待补证据", "needs_context": "上下文待核", "reported_absence": "原文披露未发生／不适用",
+           "reported_adverse": "原文披露不利事项", "reported_fact": "原文事项陈述"}
+_TOPICS = {"dividends": "分红规划", "buybacks": "股份回购", "valuation": "评级与估值", "guidance": "盈利预测与经营指引", "risks": "风险提示"}
+_QUALIFIERS = {"point": "明确数值", "range": "区间", "lower_bound": "下限", "upper_bound": "上限",
+               "approximate": "约数", "conditional": "附条件", "proposed": "拟议计划", "planned_or_forecast": "规划或预测",
+               "reported": "原文披露", "actual": "实际发生", "conditional_or_negated": "条件或否定", "cancelled_or_negated": "取消或否定"}
+
+
+def _text(value):
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "；".join(_text(item) for item in value)
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _formula_text(value):
+    return format_formula(value)
+
+
+def _point_text(point):
+    """Use complete frozen quotations instead of a truncated model excerpt."""
+    quote = point.get("verified_quote") or point.get("quote") or {}
+    return _text(quote.get("text") or point.get("statement") or point.get("value"))
+
+
+def _qualified_statement(point):
+    statement = _text(point.get("statement"))
+    quotation = _point_text(point)
+    qualifiers = re.findall(r"不低于|不少于|不超过|不高于|不大于|至少|至多|约为|大约|左右|如果|若|假设|预计|预期|有望|可能|拟|尚未|未能|不代表", quotation)
+    return quotation if any(term not in statement for term in qualifiers) else statement or quotation
+
+
+def content_digest(snapshot):
+    return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def report_filename(snapshot, extension, *, profile="full"):
+    name = report_company(snapshot)
+    name = re.sub(r'[\\/:*?"<>|\r\n]', "_", name)[:60]
+    suffix = "_阅读版" if profile == "reading" and extension in {"pdf", "html", "docx"} else ""
+    return f"{name}_{_result_title(snapshot)}_{snapshot.get('id', 'result')[:8]}_v{snapshot.get('result_version', 1)}{suffix}.{extension}"
+
+
+def _citations(snapshot, value):
+    """Keep native locators and cells, never relabel non-PDF material as a page."""
+    return format_evidence(snapshot, value)
+
+
+def report_rows(snapshot, *, presentation=False):
+    rows = []
+
+    def add(module, category, topic, conclusion, period="", proof=None, scope="", *, kind="", primary="", highlight_identity=""):
+        row = dict(zip(HEADERS, map(_text, (module, _LABELS.get(category, category), topic, conclusion,
+                                           period, _citations(snapshot, proof or {}), scope)), strict=True))
+        if presentation:
+            row.update(_kind=kind, _primary_text=_text(primary), _highlight_identity=highlight_identity)
+        rows.append(row)
+
+    financial = snapshot.get("financial_result") or {}
+    for row in financial.get("conclusions", []):
+        intervals = [value.get("interval") or {} for value in row.get("values", [])]
+        periods = list(dict.fromkeys(f"{period.get('start', '')} 至 {period.get('end', '')}" for period in intervals if period))
+        formulas = list(dict.fromkeys(_formula_text(calculation.get("formula")) for calculation in row.get("calculations", []) if calculation.get("formula")))
+        scope = "\n".join(filter(None, (row.get("scope"), row.get("business_meaning"), _text(row.get("limitations")),
+                                      "公式：" + "；".join(formulas) if formulas else "")))
+        add("财报分析", row.get("category", "possible_change"), row.get("title") or row.get("metric", "财务指标"),
+            row.get("conclusion", ""), row.get("current_period") or row.get("period") or "；".join(periods), row, scope)
+    for report in financial.get("reports", []):
+        dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
+        for row in dimensions.get("dimensions", []):
+            add("财务维度", row.get("status", ""), row.get("name", ""), row.get("conclusion", ""),
+                row.get("period"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")))
+        for row in (report.get("notes") or {}).get("findings", []):
+            add("附注分析", row.get("status", ""), row.get("name") or row.get("topic_label") or row.get("topic", "附注"),
+                row.get("conclusion", "") + "\n" + row.get("reported_statement", ""), row.get("period"), row, row.get("scope"),
+                kind="note", primary=row.get("conclusion", ""))
+    for row in (snapshot.get("financial_interpretation") or {}).get("conclusions", []):
+        calculations = [format_formula(item.get("formula")) + " = " + str(item.get("display_value") or item.get("result", ""))
+                        for item in row.get("calculations", [])]
+        scope = "\n".join(filter(None, (row.get("business_meaning"), _text(row.get("limitations")), "；".join(calculations))))
+        add("财务关系研判", "已确认变化" if row.get("category") == "confirmed_change" else "已核实财务关系",
+            row.get("title", "财务关系"), row.get("conclusion", ""), row.get("period"), row, scope,
+            kind="financial_interpretation", primary=row.get("conclusion", ""))
+    collection = snapshot.get("research_collection_result") or {}
+    single = snapshot.get("single_report_result") or collection
+    if single:
+        for row in single.get("findings", []):
+            point = row.get("new") or row.get("viewpoint") or row
+            quote = point.get("verified_quote") or point.get("quote") or {}
+            add("多篇研报单篇核验" if collection else "单篇研报", row.get("category", "possible_judgment"), point.get("topic", "观点"),
+                point.get("statement", "") + "\n原文：" + quote.get("text", ""),
+                (point.get("claim") or {}).get("period"), point, row.get("scope") or row.get("explanation", ""),
+                primary=_qualified_statement(point))
+    elif snapshot.get("findings") or snapshot.get("chart_review") or snapshot.get("forecast_comparisons") or (snapshot.get("financial_analysis") or {}).get("conclusions"):
+        from .conclusion_groups import group_results
+        lookup = {f["id"]: f for f in snapshot.get("findings", [])}
+        financial_ids = {row.get("id") for row in financial.get("conclusions", []) if row.get("id")}
+        financial_texts = {(row.get("title"), row.get("conclusion")) for row in financial.get("conclusions", [])}
+        for category, entries in group_results(snapshot).items():
+            for entry in entries:
+                row = lookup.get(entry["id"], {}) if entry["type"] == "finding" else entry.get("row") or {}
+                if entry["type"] == "financial" and (row.get("id") in financial_ids or (row.get("title"), row.get("conclusion")) in financial_texts):
+                    # The workflow result and its compatibility bundle point at
+                    # the same immutable financial facts, not two conclusions.
+                    continue
+                conclusion = row.get("conclusion") or row.get("explanation") or row.get("reading", "")
+                if isinstance(conclusion, dict):
+                    conclusion = "\n".join(_text(conclusion.get(k)) for k in ("comparison", "historical_basis", "business_meaning") if conclusion.get(k))
+                primary = conclusion
+                for side, label in (("old", "旧研报"), ("new", "新研报")):
+                    point = row.get(side) or {}
+                    if point:
+                        conclusion += "\n" + label + "原文：" + _point_text(point)
+                formulas = list(dict.fromkeys(_formula_text(c.get("formula")) for c in row.get("calculations", []) if c.get("formula")))
+                scope = "\n".join(filter(None, ((entry.get("classification") or {}).get("scope", ""), row.get("scope"),
+                    row.get("business_meaning"), _text(row.get("limitations")), "公式：" + "；".join(formulas) if formulas else "")))
+                add("研报对比", category, row.get("title") or (row.get("new") or row.get("old") or {}).get("topic") or entry.get("topic") or entry["type"],
+                    conclusion, row.get("current_period") or row.get("period") or row.get("year"), row, scope,
+                    kind=entry["type"], primary=primary)
+    synthesis = snapshot.get("research_synthesis") or {}
+    if synthesis.get("mode") != "cross_institution":
+        synthesis = {}  # Single/same-broker source views are already listed above.
+    for key, category in (("consensus", "机构共同认识"), ("disagreements", "机构分歧"),
+                          ("not_comparable", "口径或时点待对齐"), ("unique_views", "独家关注")):
+        for row in synthesis.get(key, []):
+            primary = row.get("conclusion", "")
+            originals = []
+            for source in row.get("observations") or row.get("sources") or []:
+                quote = source.get("quote") or {}
+                text = quote.get("text", "") if isinstance(quote, dict) else str(quote)
+                if text:
+                    originals.append(f"{source.get('institution') or '机构未登记'} · {source.get('published_at') or '日期未登记'}原文：{text}")
+            variables = row.get("verification_variables") or []
+            causes = row.get("inferred_causes") or []
+            scope = "\n".join(filter(None, (_text(row.get("scope")),
+                "区分观点需要跟踪：" + _text(variables) if variables else "",
+                "可能原因（待验证）：" + _text(causes) if causes else "")))
+            add("机构观点综合", category, row.get("title") or row.get("topic") or "机构观点",
+                "\n".join([primary, *dict.fromkeys(originals)]), row.get("period"), row, scope,
+                kind="institution_synthesis", primary=primary,
+                highlight_identity="institution-source:" + row["id"] if row.get("id") else "")
+    finding_topics = {item.get("id"): (item.get("new") or item.get("old") or item.get("viewpoint") or {}).get("topic") or item.get("title")
+                      for item in [*snapshot.get("findings", []), *single.get("findings", [])]}
+    for row in (snapshot.get("cross_validation") or {}).get("rows", []):
+        topic = row.get("topic") or finding_topics.get(row.get("finding_id")) or "研报观点核验"
+        add("综合交叉验证", row.get("status", "insufficient"), topic,
+            row.get("conclusion", "") + "\n" + row.get("business_meaning", ""), row.get("report_cutoff"), row,
+            _text(row.get("remaining", [])))
+    for row in (snapshot.get("comprehensive_interpretation") or {}).get("conclusions", []):
+        add("综合证据研判", row.get("category_label") or row.get("category") or "综合研判",
+            row.get("title", "综合结论"), row.get("conclusion", ""), row.get("period"), row,
+            "\n".join(filter(None, (row.get("business_meaning"), _text(row.get("limitations")),
+                "后续验证：" + _text(row.get("verification_variables")) if row.get("verification_variables") else ""))),
+            kind="comprehensive_interpretation", primary=row.get("conclusion", ""),
+            highlight_identity="institution-source:" + row["id"].removeprefix("comprehensive-reports-")
+                if row.get("status") == "reported_difference" and str(row.get("id", "")).startswith("comprehensive-reports-") else "")
+    for topic in (snapshot.get("critical_topic_review") or {}).get("topics", []):
+        comparisons = topic.get("comparisons") or []
+        observations = []
+        for side, label in (("old", "旧研报"), ("new", "新研报")):
+            for observation in (topic.get("observations") or {}).get(side, []):
+                quote = observation.get("quote") or {}
+                if quote.get("text"):
+                    observations.append(label + "已识别原文：" + quote["text"])
+        details = [c.get("conclusion", "") for c in comparisons] or [topic.get("note", "未形成严格比较。")]
+        primary = "\n".join(details)
+        details.extend(dict.fromkeys(observations))
+        add("重要主题", topic.get("status", ""), topic.get("label", ""),
+            "\n".join(details),
+            proof=topic, scope=topic.get("scope") or (snapshot.get("critical_topic_review") or {}).get("scope", ""), primary=primary)
+    topic_seen = set()
+    for topic, observations in (single.get("important_topics") or {}).items():
+        for row in observations if isinstance(observations, list) else []:
+            identity = (topic, _text(row.get("quote")), row.get("period"), row.get("relation"), row.get("modality"), row.get("scope"))
+            if identity in topic_seen:
+                continue
+            topic_seen.add(identity)
+            add("重要主题原文", "已识别原文", _TOPICS.get(topic, topic), (row.get("quote") or {}).get("text", ""), row.get("period"), row,
+                "限定：" + _QUALIFIERS.get(row.get("relation"), _text(row.get("relation"))) + "；状态："
+                + _QUALIFIERS.get(row.get("modality"), _text(row.get("modality"))) + "；" + _text(row.get("scope")),
+                primary=_text(row.get("exact_term")) or "已识别本主题原文及限定语；完整内容见附录。")
+    for index, review in enumerate(snapshot.get("cell_reviews") or [], 1):
+        add("原格复核修订", "已保存复核", "原格复核 " + str(index), review.get("reason", "") + "\n" + format_calculation(review.get("outcome", {}), snapshot),
+            proof=review, scope="本次历史复核记录，不替换原任务结论。")
+    for error in dict.fromkeys(_text(value) for value in [*snapshot.get("errors", []), *snapshot.get("limitations", []), *financial.get("issues", [])]):
+        add("范围与未完成事项", "待补充", "缺口", format_issue(error))
+    return rows
+
+
+def chart_rows(snapshot):
+    review = snapshot.get("chart_review") or {}
+    if not review:
+        return [], None
+    coverage = build_chart_coverage(review)
+    rows = [{"图表": c.get("title"), "最新期间": c.get("latest_period"),
+             "已读取": "是" if c.get("readable") else "否", "局部原格支撑": "是" if c.get("partially_supported") else "否",
+             "最新端点支撑": "是" if c.get("latest_endpoint_supported") else "否",
+             "已读图点": sum(p.get("read", False) for p in c.get("points", [])),
+             "证据定位": _citations(snapshot, c.get("source", {})),
+             "未覆盖范围": _text(c.get("unsupported_scope")) or "未列明残余范围，全图未认证", "全图准确认证": "未认证"} for c in coverage.get("charts", [])]
+    for item in coverage.get("inventory", {}).get("omitted", []):
+        rows.append({"图表": "、".join(item.get("titles") or []), "已读取": "否", "未覆盖范围": item.get("reason", "本轮未读"),
+                     "证据定位": _citations(snapshot, item), "全图准确认证": "未认证"})
+    return rows, coverage
+
+
+def source_rows(snapshot):
+    return [{"资料标识": key, "资料标题": row.get("title", ""), "公司": row.get("company", ""),
+             "发布机构": row.get("institution", ""), "发布日期": row.get("published_at", ""),
+             "文件格式": row.get("format", "pdf"), "来源网址": row.get("source_url") or "本地原件",
+             "获取时间": row.get("acquired_at", ""), "文件指纹": row.get("sha256", ""),
+             "识别缺口": _text(row.get("gaps") or [])} for key, row in (snapshot.get("sources") or {}).items()]
+
+
+def report_sections(snapshot):
+    """Narrative sections plus the evidence details omitted by older summary exporters."""
+    sections = result_sections(snapshot)
+    rows = report_rows(snapshot)
+    for module, title in (("重要主题", "重要主题必检"), ("重要主题原文", "重要主题与限定词")):
+        values = [f"{r['主题']} · {r['结论分类']}\n{r['结论与原文']}\n{r['证据定位']}\n{r['适用范围与缺口']}"
+                  for r in rows if r["模块"] == module]
+        if values:
+            sections.append((title, values))
+    chart_table, coverage = chart_rows(snapshot)
+    if coverage:
+        s = coverage["summary"]
+        sections.append(("图表核验覆盖", [f"目录图表 {s.get('catalogued_charts', s.get('charts_observed', 0))} 幅；"
+            f"已读取 {s.get('charts_read', 0)} 幅；最新端点已有支撑 {s.get('charts_latest_endpoint_supported', 0)} 幅；"
+            f"已读数值点 {s.get('unique_read_points', 0)} 个；已核读点 {s.get('certified_read_points', 0)} 个。",
+            coverage["scope_note"], *["；".join(f"{k}：{_text(v)}" for k, v in r.items()) for r in chart_table]]))
+    evidence = [f"{r['模块']} · {r['主题']}\n{r['证据定位']}\n{r['适用范围与缺口']}" for r in rows if r["证据定位"]]
+    if evidence:
+        sections.append(("结论证据定位与适用范围", evidence))
+    gaps = [f"{r['资料标题']}：{r['识别缺口']}" for r in source_rows(snapshot) if r["识别缺口"] not in {"", "[]"}]
+    if gaps:
+        sections.append(("原件解析缺口", gaps))
+    if not sections:
+        sections.append(("本次分析范围", ["本记录尚无可导出的结论；请查看任务状态和未完成事项。完成上传不等于完成分析。 "]))
+    return sections
+
+
+def metadata_lines(snapshot):
+    name = report_company(snapshot)
+    cutoff = (snapshot.get("analysis_spec") or {}).get("cutoff") or snapshot.get("cutoff", "未设置")
+    counts = Counter(r["结论分类"] for r in report_rows(snapshot) if r["模块"] in {"财报分析", "研报对比", "单篇研报", "综合交叉验证"})
+    lines = [f"目标公司：{name}", f"状态：{STATUS_LABELS.get(snapshot.get('status'), snapshot.get('status', '未知'))} · 结果版本：{snapshot.get('result_version', 1)}",
+            f"分析任务：{snapshot.get('id', '')} · 历史截止日：{cutoff}",
+            "本报告呈现选定资料的分析结论、证据位置与未决范围；分类条目可能描述同一变化，不能作为独立投资机会数量。",
+            "结论分类：" + "；".join(f"{label} {count}项" for label, count in counts.items())]
+    created_at = snapshot.get("created_at")
+    if created_at:
+        try:
+            created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+            display = (created.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S") + "（北京时间）"
+                       if created.tzinfo else str(created_at) + "（原记录未注明时区）")
+        except ValueError:
+            display = str(created_at)
+        lines.insert(3, "任务创建时间：" + display)
+    if snapshot.get("parent"):
+        lines.append("父任务：" + _text(snapshot["parent"]))
+    if snapshot.get("revision_reason"):
+        lines.append("本次修订原因：" + _text(snapshot["revision_reason"]))
+    return lines
+
+
+def _visual_model(snapshot, profile):
+    from .report_presentation import build_report_model
+    if profile not in {"reading", "full"}:
+        raise ValueError("不支持的报告篇幅")
+    model = build_report_model(snapshot)
+    model["include_full_excerpts"] = profile == "full"
+    return model
+
+
+def export_report_html(snapshot, *, print_button=True, profile="full"):
+    from .report_document_templates import render_html
+    return render_html(_visual_model(snapshot, profile), print_button=print_button)
+
+
+def export_report_pdf(snapshot, *, profile="full"):
+    from .report_pdf_template import render_pdf
+    return render_pdf(_visual_model(snapshot, profile))
+
+
+def _xmltext(text):
+    return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", _text(text)))
+
+
+def _zip(parts):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data.encode("utf-8") if isinstance(data, str) else data)
+    return stream.getvalue()
+
+
+def export_report_docx(snapshot, *, profile="full"):
+    from .report_document_templates import render_docx
+    return render_docx(_visual_model(snapshot, profile))
+
+
+def _spreadsheet_value(value):
+    # Spreadsheet downloads must never evaluate text originating in source materials.
+    value = _text(value)
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r")) else value
+
+
+def export_report_csv(snapshot):
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=HEADERS)
+    writer.writeheader()
+    for row in report_rows(snapshot):
+        writer.writerow({key: _spreadsheet_value(row[key]) for key in HEADERS})
+    return output.getvalue().encode("utf-8-sig")
+
+
+def export_report_xlsx(snapshot):
+    rows = report_rows(snapshot)
+    charts, _ = chart_rows(snapshot)
+    sheets = [("报告概览", [{"项目": str(i+1), "内容": line} for i, line in enumerate(metadata_lines(snapshot))]),
+              ("分析结论", rows), ("重要主题", [r for r in rows if r["模块"].startswith("重要主题")]),
+              ("图表覆盖", charts), ("资料来源", source_rows(snapshot)),
+              ("证据与缺口", [r for r in rows if r["证据定位"] or r["适用范围与缺口"] or r["模块"] == "范围与未完成事项"])]
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    parts = {}
+    for index, (_, data) in enumerate(sheets, 1):
+        headers = list(dict.fromkeys(key for row in data for key in row)) or ["说明"]
+        matrix = [headers] + [[row.get(key, "") for key in headers] for row in data]
+        if not data:
+            matrix.append(["本次分析没有此类记录；不表示已经完成该项核验。"])
+        xmlrows = []
+        for row_index, values in enumerate(matrix, 1):
+            cells = ''.join(f'<c r="{chr(65+col)}{row_index}" t="inlineStr" s="{1 if row_index == 1 else 0}"><is><t xml:space="preserve">{_xmltext(value)}</t></is></c>' for col, value in enumerate(values))
+            xmlrows.append(f'<row r="{row_index}">{cells}</row>')
+        cols = ''.join(f'<col min="{i}" max="{i}" width="{52 if any(word in h for word in ("结论", "内容", "范围", "缺口", "定位")) else 25}" customWidth="1"/>' for i, h in enumerate(headers, 1))
+        parts[f"xl/worksheets/sheet{index}.xml"] = f'<worksheet xmlns="{ns}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>{cols}</cols><sheetData>{"".join(xmlrows)}</sheetData><autoFilter ref="A1:{chr(64+len(headers))}{len(matrix)}"/></worksheet>'
+    parts["xl/styles.xml"] = f'<styleSheet xmlns="{ns}"><fonts count="2"><font><sz val="11"/><name val="Microsoft YaHei"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF173D65"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+    parts["xl/workbook.xml"] = f'<workbook xmlns="{ns}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + ''.join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i, (name, _) in enumerate(sheets, 1)) + '</sheets></workbook>'
+    rels = ''.join(f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets)+1))
+    parts["xl/_rels/workbook.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + rels + '<Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
+    parts["_rels/.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+    overrides = ''.join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(1, len(sheets)+1))
+    parts["[Content_Types].xml"] = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' + overrides + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'
+    return _zip(parts)
+
+
+def export_report(snapshot, extension, *, profile="full"):
+    exporters = {"pdf": export_report_pdf, "docx": export_report_docx, "xlsx": export_report_xlsx,
+                 "csv": export_report_csv, "html": export_report_html,
+                 "json": lambda s: json.dumps(s, ensure_ascii=False, indent=2, default=str).encode("utf-8")}
+    if extension not in exporters:
+        raise ValueError("不支持的报告格式")
+    if profile not in {"reading", "full"}:
+        raise ValueError("不支持的报告篇幅")
+    if extension in {"pdf", "html", "docx"} and profile != "full":
+        return exporters[extension](snapshot, profile=profile)
+    return exporters[extension](snapshot)

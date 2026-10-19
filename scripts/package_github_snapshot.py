@@ -1,0 +1,245 @@
+"""Build a complete, credential-free private GitHub handoff with exact inventory."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import zipfile
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from package_handoff import SECRET_PATTERNS, skip_directory, skip_file
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = "snapshot-manifest.json"
+GIT_DIRS = {"src", "scripts", "tests", "docs", ".github", ".streamlit", "project-materials"}
+GIT_DATA = {"data/sample_manifest.json", "data/pairing_checks.json"}
+ACCOUNT_FILES = {"auth.json", "credentials.json", "credentials", "cookies.txt", "cookies.json", "secrets.toml"}
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
+def channel(relative):
+    parts = Path(relative).parts
+    if parts[0] in GIT_DIRS or str(relative).replace("\\", "/") in GIT_DATA or len(parts) == 1:
+        return "git"
+    return "runtime"
+
+
+def directory_exclusion(relative):
+    name = relative.name
+    posix = relative.as_posix()
+    if posix in {".audit/service", "outputs/github-release-20261019"}:
+        return "machine service state or this publication's generated output"
+    if relative.parts[0] == ".audit" and name.startswith(("result-center-ui-", "ui-", "trial-pref-")):
+        return "temporary isolated UI preference store"
+    if relative.parts[0] == ".audit" and (
+        name.startswith("service-") and "-temp-" in name
+        or "-pytest-" in name
+        or re.fullmatch(r"test_.+\d+", name)
+    ):
+        return "rebuildable pytest/service test fixture; durable audit reports are retained"
+    return skip_directory(relative)
+
+
+def file_exclusion(relative):
+    name = relative.name.lower()
+    if name == ".env.example":
+        return None
+    if name in ACCOUNT_FILES or name.endswith((".key", ".p12", ".pfx")):
+        return "account credentials or private key container; configure independently on each device"
+    if len(relative.parts) == 1 and name.startswith(("tmp-", "tmp_")):
+        return "temporary local configuration"
+    return skip_file(relative)
+
+
+def inventory(root, *, include_context=False):
+    selected, excluded = [], []
+    roots = [(root, Path())]
+    if include_context:
+        outer = root.parent.parent
+        roots += [(outer / name, Path("project-context") / name) for name in
+                  ("audit_evidence_20261017", "output", "现状审计工作稿", "项目计划书工作稿") if (outer / name).is_dir()]
+    for source_root, prefix in roots:
+        for base, directories, files in os.walk(source_root, onerror=lambda error: (_ for _ in ()).throw(error)):
+            base = Path(base)
+            retained = []
+            for name in sorted(directories):
+                path = base / name
+                relative = prefix / path.relative_to(source_root)
+                reason = directory_exclusion(relative)
+                if path.is_symlink() or path.is_junction():
+                    reason = "linked directory not followed"
+                if reason:
+                    excluded.append({"path": relative.as_posix() + "/", "reason": reason})
+                else:
+                    retained.append(name)
+            directories[:] = retained
+            for name in sorted(files):
+                path = base / name
+                relative = prefix / path.relative_to(source_root)
+                reason = file_exclusion(relative)
+                if path.is_symlink():
+                    reason = "linked file not followed"
+                if reason:
+                    excluded.append({"path": relative.as_posix(), "reason": reason})
+                else:
+                    selected.append((relative.as_posix(), path.resolve(), "runtime" if prefix.parts else channel(relative)))
+    paths = [row[0] for row in selected]
+    if len({path.casefold() for path in paths}) != len(paths):
+        raise ValueError("Snapshot contains case-insensitive path collisions")
+    return sorted(selected), sorted(excluded, key=lambda row: row["path"])
+
+
+def stream_secret_rules(stream):
+    tail, found = b"", set()
+    while block := stream.read(1024 * 1024):
+        data = tail + block
+        found.update(name for name, pattern in SECRET_PATTERNS.items() if pattern.search(data))
+        tail = data[-4096:]
+    return sorted(found)
+
+
+def secret_findings(path):
+    with path.open("rb") as stream:
+        findings = [{"rule": rule} for rule in stream_secret_rules(stream)]
+    if path.suffix.lower() in {".zip", ".docx", ".xlsx"}:
+        with zipfile.ZipFile(path) as archive:
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+                if Path(entry.filename).name.lower() in ACCOUNT_FILES:
+                    findings.append({"member": entry.filename, "rule": "account_filename"})
+                with archive.open(entry) as stream:
+                    findings.extend({"member": entry.filename, "rule": rule} for rule in stream_secret_rules(stream))
+    return findings
+
+
+def database_fingerprint(connection):
+    result = {}
+    for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
+        quoted = '"' + table.replace('"', '""') + '"'
+        columns = connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+        order = ",".join('"' + column[1].replace('"', '""') + '"' for column in columns)
+        value, count = hashlib.sha256(), 0
+        for row in connection.execute(f"SELECT * FROM {quoted} ORDER BY {order}"):
+            encoded = json.dumps(row, ensure_ascii=False, default=lambda item: {"bytes": item.hex()}).encode("utf-8")
+            value.update(len(encoded).to_bytes(8, "big"))
+            value.update(encoded)
+            count += 1
+        result[table] = {"rows": count, "logical_sha256": value.hexdigest()}
+    return result
+
+
+def backup_database(source, target):
+    # Connection.__exit__ ends a transaction but does not close its Windows file handle.
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=30)) as original:
+        tables = {row[0] for row in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in sorted(tables & {"runs", "material_jobs", "jobs", "uploads", "import_jobs", "material_tasks"}):
+            quoted = '"' + table + '"'
+            if "status" in {row[1] for row in original.execute(f"PRAGMA table_info({quoted})")}:
+                active = original.execute(f"SELECT count(*) FROM {quoted} WHERE status IN ('queued','running','saving','parsing','uploading')").fetchone()[0]
+                if active:
+                    raise ValueError("Wait for active analysis/import jobs before creating a snapshot: " + str(source))
+        before = database_fingerprint(original)
+        with closing(sqlite3.connect(target)) as copied:
+            original.backup(copied)
+            copied.execute("PRAGMA journal_mode=DELETE")
+            if copied.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("SQLite snapshot integrity check failed")
+            if database_fingerprint(copied) != before or database_fingerprint(original) != before:
+                raise ValueError("SQLite logical records changed during backup")
+    return before
+
+
+def build(root, output, *, context=False):
+    root, output = root.resolve(), output.resolve()
+    if output.exists() or output.with_suffix(".zip.partial").exists():
+        raise ValueError("Refusing to overwrite a prior snapshot")
+    selected, excluded = inventory(root, include_context=context)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    partial = output.with_suffix(".zip.partial")
+    entries, database_receipts = [], {}
+    with tempfile.TemporaryDirectory(prefix="github-snapshot-", dir=root / "tmp") as temporary:
+        temporary = Path(temporary)
+        prepared = []
+        for index, (relative, source, kind) in enumerate(selected):
+            path = source
+            if source.suffix.lower() in {".sqlite3", ".db"}:
+                path = temporary / f"database-{index}.sqlite3"
+                database_receipts[relative] = backup_database(source, path)
+            findings = secret_findings(path)
+            if findings:
+                report = {"path": relative, "rules": findings, "note": "Matched values are never printed or published."}
+                (output.parent / "credential-review-blocker.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                raise ValueError("Credential-like content requires review; snapshot not published: " + relative)
+            fingerprint = digest(path)
+            entries.append({"path": relative, "bytes": path.stat().st_size, "sha256": fingerprint, "channel": kind})
+            prepared.append((relative, source, path, fingerprint))
+            if (index + 1) % 500 == 0:
+                print(json.dumps({"prepared": index + 1, "total": len(selected)}), flush=True)
+        manifest = {"schema_version": "github-private-project-snapshot-v1", "created_at": datetime.now(timezone.utc).isoformat(),
+            "repository": "50pac/viewpoint-research-workbench", "files": entries, "excluded": excluded,
+            "sqlite_backups": database_receipts, "source_control": "git files are versioned; runtime files are restored from this private snapshot",
+            "credential_scan": "private key/provider token/JWT patterns; never share per-device login credentials",
+            "history": "No source originals or archived results are rewritten. Database physical bytes may differ after a verified SQLite backup."}
+        encoded_manifest = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+        with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
+            for index, (relative, source, path, expected) in enumerate(prepared):
+                archive.write(path, relative)
+                if digest(path) != expected or path == source and digest(source) != expected:
+                    raise ValueError("File changed during packaging: " + relative)
+                if (index + 1) % 1000 == 0:
+                    print(json.dumps({"archived": index + 1, "total": len(prepared)}), flush=True)
+            archive.writestr(MANIFEST, encoded_manifest)
+        with zipfile.ZipFile(partial) as archive:
+            if archive.testzip() is not None or set(archive.namelist()) != {entry["path"] for entry in entries} | {MANIFEST}:
+                raise ValueError("ZIP CRC or exact file-set verification failed")
+        # A second inventory makes a late-added source or evidence file visible.
+        after, _ = inventory(root, include_context=context)
+        if [(r, str(s), c) for r, s, c in after] != [(r, str(s), c) for r, s, c in selected]:
+            raise ValueError("Project file set changed during snapshot; rerun after work settles")
+        for relative, source, path, expected in prepared:
+            if path == source:
+                if digest(source) != expected:
+                    raise ValueError("Source content changed after being archived: " + relative)
+            else:
+                with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as connection:
+                    if database_fingerprint(connection) != database_receipts[relative]:
+                        raise ValueError("Database changed after its verified backup: " + relative)
+        if partial.stat().st_size >= 2 * 1024**3:
+            raise ValueError("Snapshot exceeds GitHub Release asset limit; split into complete versioned volumes")
+        partial.rename(output)
+    (output.parent / MANIFEST).write_bytes(encoded_manifest)
+    sha = digest(output)
+    (output.parent / "SHA256SUMS.txt").write_text(f"{sha}  {output.name}\n", encoding="utf-8")
+    receipt = {"zip": str(output), "bytes": output.stat().st_size, "sha256": sha, "files": len(entries),
+        "git_files": sum(e["channel"] == "git" for e in entries), "runtime_files": sum(e["channel"] == "runtime" for e in entries),
+        "sqlite_backups": len(database_receipts), "uncompressed_bytes": sum(e["bytes"] for e in entries),
+        "secret_pattern_findings": 0, "zip_crc": "passed", "file_set": "passed"}
+    (output.parent / "build-receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+    return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--include-project-context", action="store_true")
+    args = parser.parse_args()
+    (ROOT / "tmp").mkdir(exist_ok=True)
+    print(json.dumps(build(ROOT, args.output, context=args.include_project_context), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

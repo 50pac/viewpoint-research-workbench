@@ -1,0 +1,921 @@
+[
+  {
+    "name": "altair",
+    "version": "6.3.0",
+    "source": "https://pypi.org/project/altair/6.3.0/",
+    "license": "Copyright (c) 2015-2025, Vega-Altair Developers\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\n* Redistributions of source code must retain the above copyright notice, this\n  list of conditions and the following disclaimer.\n\n* Redistributions in binary form must reproduce the above copyright notice,\n  this list of conditions and the following disclaimer in the documentation\n  and/or other materials provided with the distribution.\n\n* Neither the name of vega-altair nor the names of its\n  contributors may be used to endorse or promote products derived from\n  this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\"\nAND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\nIMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\nFOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\nDAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\nSERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\nCAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\nOR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\nOF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n",
+    "installed_license_files": [
+      "altair-6.3.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://altair-viz.github.io",
+      "Source, https://github.com/vega/altair"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "annotated-types",
+    "version": "0.8.0",
+    "source": "https://pypi.org/project/annotated-types/0.8.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "annotated_types-0.8.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/annotated-types/annotated-types",
+      "Source, https://github.com/annotated-types/annotated-types",
+      "Changelog, https://github.com/annotated-types/annotated-types/releases"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "anyio",
+    "version": "4.15.1",
+    "source": "https://pypi.org/project/anyio/4.15.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "anyio-4.15.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://anyio.readthedocs.io/en/latest/",
+      "Changelog, https://anyio.readthedocs.io/en/stable/versionhistory.html",
+      "Source code, https://github.com/agronholm/anyio",
+      "Issue tracker, https://github.com/agronholm/anyio/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "attrs",
+    "version": "26.1.0",
+    "source": "https://pypi.org/project/attrs/26.1.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "attrs-26.1.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://www.attrs.org/",
+      "Changelog, https://www.attrs.org/en/stable/changelog.html",
+      "GitHub, https://github.com/python-attrs/attrs",
+      "Funding, https://github.com/sponsors/hynek",
+      "Tidelift, https://tidelift.com/subscription/pkg/pypi-attrs?utm_source=pypi-attrs&utm_medium=pypi"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "certifi",
+    "version": "2026.7.22",
+    "source": "https://pypi.org/project/certifi/2026.7.22/",
+    "license": "MPL-2.0",
+    "installed_license_files": [
+      "certifi-2026.7.22.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Source, https://github.com/certifi/python-certifi"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "cffi",
+    "version": "2.1.1",
+    "source": "https://pypi.org/project/cffi/2.1.1/",
+    "license": "MIT-0",
+    "installed_license_files": [
+      "cffi-2.1.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://cffi.readthedocs.io/",
+      "Changelog, https://cffi.readthedocs.io/en/latest/whatsnew.html",
+      "Download, https://github.com/python-cffi/cffi/releases",
+      "Contact, https://groups.google.com/forum/#!forum/python-cffi",
+      "Source Code, https://github.com/python-cffi/cffi",
+      "Issue Tracker, https://github.com/python-cffi/cffi/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "charset-normalizer",
+    "version": "3.5.2",
+    "source": "https://pypi.org/project/charset-normalizer/3.5.2/",
+    "license": "MIT",
+    "installed_license_files": [
+      "charset_normalizer-3.5.2.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Changelog, https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+      "Documentation, https://charset-normalizer.readthedocs.io/",
+      "Code, https://github.com/jawah/charset_normalizer",
+      "Issue tracker, https://github.com/jawah/charset_normalizer/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "click",
+    "version": "8.5.0",
+    "source": "https://pypi.org/project/click/8.5.0/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "click-8.5.0.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Changes, https://click.palletsprojects.com/page/changes/",
+      "Chat, https://discord.gg/pallets",
+      "Documentation, https://click.palletsprojects.com/",
+      "Donate, https://palletsprojects.com/donate",
+      "Source, https://github.com/pallets/click/"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "colorama",
+    "version": "0.4.6",
+    "source": "https://pypi.org/project/colorama/0.4.6/",
+    "license": "License :: OSI Approved :: BSD License",
+    "installed_license_files": [
+      "colorama-0.4.6.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/tartley/colorama"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "cryptography",
+    "version": "50.0.2",
+    "source": "https://pypi.org/project/cryptography/50.0.2/",
+    "license": "Apache-2.0 OR BSD-3-Clause",
+    "installed_license_files": [
+      "cryptography-50.0.2.dist-info/licenses/LICENSE",
+      "cryptography-50.0.2.dist-info/licenses/LICENSE.APACHE",
+      "cryptography-50.0.2.dist-info/licenses/LICENSE.BSD"
+    ],
+    "project_urls": [
+      "changelog, https://cryptography.io/en/latest/changelog/",
+      "documentation, https://cryptography.io/",
+      "homepage, https://github.com/pyca/cryptography",
+      "issues, https://github.com/pyca/cryptography/issues",
+      "source, https://github.com/pyca/cryptography/"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "h11",
+    "version": "0.16.0",
+    "source": "https://pypi.org/project/h11/0.16.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "h11-0.16.0.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "httpcore",
+    "version": "1.0.9",
+    "source": "https://pypi.org/project/httpcore/1.0.9/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "httpcore-1.0.9.dist-info/licenses/LICENSE.md"
+    ],
+    "project_urls": [
+      "Documentation, https://www.encode.io/httpcore",
+      "Homepage, https://www.encode.io/httpcore/",
+      "Source, https://github.com/encode/httpcore"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "httptools",
+    "version": "0.9.0",
+    "source": "https://pypi.org/project/httptools/0.9.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "httptools-0.9.0.dist-info/licenses/LICENSE",
+      "httptools-0.9.0.dist-info/licenses/vendor/http-parser/LICENSE-MIT",
+      "httptools-0.9.0.dist-info/licenses/vendor/llhttp/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/MagicStack/httptools"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "httpx",
+    "version": "0.28.1",
+    "source": "https://pypi.org/project/httpx/0.28.1/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "httpx-0.28.1.dist-info/licenses/LICENSE.md"
+    ],
+    "project_urls": [
+      "Changelog, https://github.com/encode/httpx/blob/master/CHANGELOG.md",
+      "Documentation, https://www.python-httpx.org",
+      "Homepage, https://github.com/encode/httpx",
+      "Source, https://github.com/encode/httpx"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "idna",
+    "version": "3.20",
+    "source": "https://pypi.org/project/idna/3.20/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "idna-3.20.dist-info/licenses/LICENSE.md"
+    ],
+    "project_urls": [
+      "Changelog, https://github.com/kjd/idna/blob/master/HISTORY.md",
+      "Issue tracker, https://github.com/kjd/idna/issues",
+      "Source, https://github.com/kjd/idna"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "iniconfig",
+    "version": "2.3.1",
+    "source": "https://pypi.org/project/iniconfig/2.3.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "iniconfig-2.3.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/pytest-dev/iniconfig"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "itsdangerous",
+    "version": "2.2.0",
+    "source": "https://pypi.org/project/itsdangerous/2.2.0/",
+    "license": "License :: OSI Approved :: BSD License",
+    "installed_license_files": [
+      "itsdangerous-2.2.0.dist-info/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Changes, https://itsdangerous.palletsprojects.com/changes/",
+      "Chat, https://discord.gg/pallets",
+      "Documentation, https://itsdangerous.palletsprojects.com/",
+      "Donate, https://palletsprojects.com/donate",
+      "Source, https://github.com/pallets/itsdangerous/"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "jieba",
+    "version": "0.42.1",
+    "source": "https://pypi.org/project/jieba/0.42.1/",
+    "license": "MIT",
+    "installed_license_files": [],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "Jinja2",
+    "version": "3.1.6",
+    "source": "https://pypi.org/project/Jinja2/3.1.6/",
+    "license": "License :: OSI Approved :: BSD License",
+    "installed_license_files": [
+      "jinja2-3.1.6.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Changes, https://jinja.palletsprojects.com/changes/",
+      "Chat, https://discord.gg/pallets",
+      "Documentation, https://jinja.palletsprojects.com/",
+      "Donate, https://palletsprojects.com/donate",
+      "Source, https://github.com/pallets/jinja/"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "jsonschema",
+    "version": "4.26.0",
+    "source": "https://pypi.org/project/jsonschema/4.26.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "jsonschema-4.26.0.dist-info/licenses/COPYING"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/python-jsonschema/jsonschema",
+      "Documentation, https://python-jsonschema.readthedocs.io/",
+      "Issues, https://github.com/python-jsonschema/jsonschema/issues/",
+      "Funding, https://github.com/sponsors/Julian",
+      "Tidelift, https://tidelift.com/subscription/pkg/pypi-jsonschema?utm_source=pypi-jsonschema&utm_medium=referral&utm_campaign=pypi-link",
+      "Changelog, https://github.com/python-jsonschema/jsonschema/blob/main/CHANGELOG.rst",
+      "Source, https://github.com/python-jsonschema/jsonschema"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "jsonschema-specifications",
+    "version": "2025.9.1",
+    "source": "https://pypi.org/project/jsonschema-specifications/2025.9.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "jsonschema_specifications-2025.9.1.dist-info/licenses/COPYING"
+    ],
+    "project_urls": [
+      "Documentation, https://jsonschema-specifications.readthedocs.io/",
+      "Homepage, https://github.com/python-jsonschema/jsonschema-specifications",
+      "Issues, https://github.com/python-jsonschema/jsonschema-specifications/issues/",
+      "Funding, https://github.com/sponsors/Julian",
+      "Tidelift, https://tidelift.com/subscription/pkg/pypi-jsonschema-specifications?utm_source=pypi-jsonschema-specifications&utm_medium=referral&utm_campaign=pypi-link",
+      "Source, https://github.com/python-jsonschema/jsonschema-specifications"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "MarkupSafe",
+    "version": "3.0.4",
+    "source": "https://pypi.org/project/MarkupSafe/3.0.4/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "markupsafe-3.0.4.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Donate, https://palletsprojects.com/donate",
+      "Documentation, https://markupsafe.palletsprojects.com/",
+      "Changes, https://markupsafe.palletsprojects.com/page/changes/",
+      "Source, https://github.com/pallets/markupsafe/",
+      "Chat, https://discord.gg/pallets"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "narwhals",
+    "version": "2.27.1",
+    "source": "https://pypi.org/project/narwhals/2.27.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "narwhals-2.27.1.dist-info/licenses/LICENSE.md"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/narwhals-dev/narwhals",
+      "Documentation, https://narwhals-dev.github.io/narwhals/",
+      "Repository, https://github.com/narwhals-dev/narwhals",
+      "Bug Tracker, https://github.com/narwhals-dev/narwhals/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "numpy",
+    "version": "2.5.4",
+    "source": "https://pypi.org/project/numpy/2.5.4/",
+    "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+    "installed_license_files": [
+      "numpy-2.5.4.dist-info/licenses/LICENSE.txt",
+      "numpy-2.5.4.dist-info/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt",
+      "numpy-2.5.4.dist-info/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING",
+      "numpy-2.5.4.dist-info/licenses/numpy/_core/src/highway/LICENSE",
+      "numpy-2.5.4.dist-info/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt",
+      "numpy-2.5.4.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/_core/src/umath/svml/LICENSE",
+      "numpy-2.5.4.dist-info/licenses/numpy/fft/pocketfft/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/linalg/lapack_lite/LICENSE.txt",
+      "numpy-2.5.4.dist-info/licenses/numpy/ma/LICENSE",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/src/distributions/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/src/mt19937/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/src/pcg64/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/src/philox/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md",
+      "numpy-2.5.4.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md"
+    ],
+    "project_urls": [
+      "homepage, https://numpy.org",
+      "documentation, https://numpy.org/doc/",
+      "source, https://github.com/numpy/numpy",
+      "download, https://pypi.org/project/numpy/#files",
+      "tracker, https://github.com/numpy/numpy/issues",
+      "release notes, https://numpy.org/doc/stable/release"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "packaging",
+    "version": "26.3",
+    "source": "https://pypi.org/project/packaging/26.3/",
+    "license": "Apache-2.0 OR BSD-2-Clause",
+    "installed_license_files": [
+      "packaging-26.3.dist-info/licenses/LICENSE",
+      "packaging-26.3.dist-info/licenses/LICENSE.APACHE",
+      "packaging-26.3.dist-info/licenses/LICENSE.BSD"
+    ],
+    "project_urls": [
+      "Documentation, https://packaging.pypa.io/",
+      "Source, https://github.com/pypa/packaging"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pandas",
+    "version": "3.0.6",
+    "source": "https://pypi.org/project/pandas/3.0.6/",
+    "license": "BSD 3-Clause License\n\n Copyright (c) 2008-2011, AQR Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team\n All rights reserved.\n\n Copyright (c) 2011-2026, Open source contributors.\n\n Redistribution and use in source and binary forms, with or without\n modification, are permitted provided that the following conditions are met:\n\n * Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n\n * Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n\n * Neither the name of the copyright holder nor the names of its\n   contributors may be used to endorse or promote products derived from\n   this software without specific prior written permission.\n\n THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\"\n AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\n IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\n DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\n FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\n DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\n SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\n CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\n OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\n OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n",
+    "installed_license_files": [
+      "pandas-3.0.6.dist-info/LICENSE"
+    ],
+    "project_urls": [
+      "homepage, https://pandas.pydata.org",
+      "documentation, https://pandas.pydata.org/docs/",
+      "repository, https://github.com/pandas-dev/pandas"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pdfminer.six",
+    "version": "20260107",
+    "source": "https://pypi.org/project/pdfminer.six/20260107/",
+    "license": "MIT",
+    "installed_license_files": [
+      "pdfminer_six-20260107.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/pdfminer/pdfminer.six"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pdfplumber",
+    "version": "0.11.10",
+    "source": "https://pypi.org/project/pdfplumber/0.11.10/",
+    "license": "License :: OSI Approved :: MIT License",
+    "installed_license_files": [
+      "pdfplumber-0.11.10.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pillow",
+    "version": "12.3.0",
+    "source": "https://pypi.org/project/pillow/12.3.0/",
+    "license": "MIT-CMU",
+    "installed_license_files": [
+      "pillow-12.3.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Release notes, https://pillow.readthedocs.io/en/stable/releasenotes/index.html",
+      "Changelog, https://github.com/python-pillow/Pillow/releases",
+      "Documentation, https://pillow.readthedocs.io",
+      "Funding, https://tidelift.com/subscription/pkg/pypi-pillow?utm_source=pypi-pillow&utm_medium=pypi",
+      "Homepage, https://python-pillow.github.io",
+      "Mastodon, https://fosstodon.org/@pillow",
+      "Source, https://github.com/python-pillow/Pillow"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pluggy",
+    "version": "1.6.0",
+    "source": "https://pypi.org/project/pluggy/1.6.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "pluggy-1.6.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "protobuf",
+    "version": "7.36.2",
+    "source": "https://pypi.org/project/protobuf/7.36.2/",
+    "license": "3-Clause BSD License",
+    "installed_license_files": [
+      "protobuf-7.36.2.dist-info/LICENSE"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pyarrow",
+    "version": "25.0.1",
+    "source": "https://pypi.org/project/pyarrow/25.0.1/",
+    "license": "Apache-2.0",
+    "installed_license_files": [
+      "pyarrow-25.0.1.dist-info/licenses/LICENSE.txt",
+      "pyarrow-25.0.1.dist-info/licenses/NOTICE.txt"
+    ],
+    "project_urls": [
+      "Homepage, https://arrow.apache.org/",
+      "Documentation, https://arrow.apache.org/docs/python",
+      "Repository, https://github.com/apache/arrow",
+      "Issues, https://github.com/apache/arrow/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pycparser",
+    "version": "3.11",
+    "source": "https://pypi.org/project/pycparser/3.11/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "pycparser-3.11.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/eliben/pycparser"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pydantic",
+    "version": "2.14.1",
+    "source": "https://pypi.org/project/pydantic/2.14.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "pydantic-2.14.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/pydantic/pydantic",
+      "Documentation, https://pydantic.dev/docs/validation/latest/get-started/",
+      "Funding, https://github.com/sponsors/samuelcolvin",
+      "Source, https://github.com/pydantic/pydantic",
+      "Changelog, https://pydantic.dev/docs/validation/latest/get-started/changelog/"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pydantic_core",
+    "version": "2.50.1",
+    "source": "https://pypi.org/project/pydantic_core/2.50.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "pydantic_core-2.50.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Funding, https://github.com/sponsors/samuelcolvin",
+      "Homepage, https://github.com/pydantic",
+      "Source, https://github.com/pydantic/pydantic/tree/main/pydantic-core"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pydeck",
+    "version": "0.9.3",
+    "source": "https://pypi.org/project/pydeck/0.9.3/",
+    "license": "Apache License 2.0",
+    "installed_license_files": [
+      "pydeck-0.9.3.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "Pygments",
+    "version": "2.21.0",
+    "source": "https://pypi.org/project/Pygments/2.21.0/",
+    "license": "BSD-2-Clause",
+    "installed_license_files": [
+      "pygments-2.21.0.dist-info/licenses/AUTHORS",
+      "pygments-2.21.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://pygments.org",
+      "Documentation, https://pygments.org/docs",
+      "Source, https://github.com/pygments/pygments",
+      "Bug Tracker, https://github.com/pygments/pygments/issues",
+      "Changelog, https://github.com/pygments/pygments/blob/master/CHANGES"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pypdfium2",
+    "version": "5.14.0",
+    "source": "https://pypi.org/project/pypdfium2/5.14.0/",
+    "license": "BSD-3-Clause, Apache-2.0, dependency licenses",
+    "installed_license_files": [
+      "pypdfium2-5.14.0.dist-info/licenses/LICENSES/Apache-2.0.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/LICENSES/BSD-3-Clause.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/LICENSES/CC-BY-4.0.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/abseil.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/agg23.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/fast_float.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/freetype.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/icu.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/lcms.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/libjpeg_turbo.ijg",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/libjpeg_turbo.md",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/libopenjpeg.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/libpng.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/llvm-libc.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/pdfium-binaries.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/pdfium.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/simdutf.txt",
+      "pypdfium2-5.14.0.dist-info/licenses/data/windows_x64/BUILD_LICENSES/zlib.txt"
+    ],
+    "project_urls": [
+      "Source, https://github.com/pypdfium2-team/pypdfium2",
+      "Tracker, https://github.com/pypdfium2-team/pypdfium2/issues",
+      "Documentation, https://pypdfium2.readthedocs.io",
+      "Changelog, https://pypdfium2.readthedocs.io/en/stable/changelog.html"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "pytest",
+    "version": "9.1.1",
+    "source": "https://pypi.org/project/pytest/9.1.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "pytest-9.1.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Changelog, https://docs.pytest.org/en/stable/changelog.html",
+      "Contact, https://docs.pytest.org/en/stable/contact.html",
+      "Funding, https://docs.pytest.org/en/stable/sponsor.html",
+      "Homepage, https://docs.pytest.org/en/latest/",
+      "Source, https://github.com/pytest-dev/pytest",
+      "Tracker, https://github.com/pytest-dev/pytest/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "python-dateutil",
+    "version": "2.9.0.post0",
+    "source": "https://pypi.org/project/python-dateutil/2.9.0.post0/",
+    "license": "Dual License",
+    "installed_license_files": [
+      "python_dateutil-2.9.0.post0.dist-info/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://dateutil.readthedocs.io/en/stable/",
+      "Source, https://github.com/dateutil/dateutil"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "python-multipart",
+    "version": "0.0.32",
+    "source": "https://pypi.org/project/python-multipart/0.0.32/",
+    "license": "Apache-2.0",
+    "installed_license_files": [
+      "python_multipart-0.0.32.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/Kludex/python-multipart",
+      "Documentation, https://kludex.github.io/python-multipart/",
+      "Changelog, https://github.com/Kludex/python-multipart/blob/master/CHANGELOG.md",
+      "Source, https://github.com/Kludex/python-multipart"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "rank-bm25",
+    "version": "0.2.2",
+    "source": "https://pypi.org/project/rank-bm25/0.2.2/",
+    "license": "Apache2.0",
+    "installed_license_files": [
+      "rank_bm25-0.2.2.dist-info/LICENSE"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "referencing",
+    "version": "0.37.0",
+    "source": "https://pypi.org/project/referencing/0.37.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "referencing-0.37.0.dist-info/licenses/COPYING"
+    ],
+    "project_urls": [
+      "Documentation, https://referencing.readthedocs.io/",
+      "Homepage, https://github.com/python-jsonschema/referencing",
+      "Issues, https://github.com/python-jsonschema/referencing/issues/",
+      "Funding, https://github.com/sponsors/Julian",
+      "Tidelift, https://tidelift.com/subscription/pkg/pypi-referencing?utm_source=pypi-referencing&utm_medium=referral&utm_campaign=pypi-link",
+      "Changelog, https://referencing.readthedocs.io/en/stable/changes/",
+      "Source, https://github.com/python-jsonschema/referencing"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "reportlab",
+    "version": "5.0.1",
+    "source": "https://pypi.org/project/reportlab/5.0.1/",
+    "license": "BSD license (see license.txt for details), Copyright (c) 2000-2025, ReportLab Inc.",
+    "installed_license_files": [
+      "reportlab-5.0.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "requests",
+    "version": "2.34.2",
+    "source": "https://pypi.org/project/requests/2.34.2/",
+    "license": "Apache-2.0",
+    "installed_license_files": [
+      "requests-2.34.2.dist-info/licenses/LICENSE",
+      "requests-2.34.2.dist-info/licenses/NOTICE"
+    ],
+    "project_urls": [
+      "Documentation, https://requests.readthedocs.io",
+      "Source, https://github.com/psf/requests"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "rpds-py",
+    "version": "2026.9.1",
+    "source": "https://pypi.org/project/rpds-py/2026.9.1/",
+    "license": "MIT",
+    "installed_license_files": [
+      "rpds_py-2026.9.1.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://rpds.readthedocs.io/",
+      "Funding, https://github.com/sponsors/Julian",
+      "Homepage, https://github.com/crate-py/rpds",
+      "Issues, https://github.com/crate-py/rpds/issues/",
+      "Source, https://github.com/crate-py/rpds",
+      "Tidelift, https://tidelift.com/subscription/pkg/pypi-rpds-py?utm_source=pypi-rpds-py&utm_medium=referral&utm_campaign=pypi-link",
+      "Upstream, https://github.com/orium/rpds"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "ruff",
+    "version": "0.17.0",
+    "source": "https://pypi.org/project/ruff/0.17.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "ruff-0.17.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Changelog, https://github.com/astral-sh/ruff/blob/main/CHANGELOG.md",
+      "Documentation, https://docs.astral.sh/ruff/",
+      "Repository, https://github.com/astral-sh/ruff"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "six",
+    "version": "1.17.0",
+    "source": "https://pypi.org/project/six/1.17.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "six-1.17.0.dist-info/LICENSE"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "starlette",
+    "version": "1.8.0",
+    "source": "https://pypi.org/project/starlette/1.8.0/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "starlette-1.8.0.dist-info/licenses/LICENSE.md"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/Kludex/starlette",
+      "Documentation, https://starlette.dev/",
+      "Changelog, https://starlette.dev/release-notes/",
+      "Funding, https://github.com/sponsors/Kludex",
+      "Source, https://github.com/Kludex/starlette"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "streamlit",
+    "version": "1.65.0",
+    "source": "https://pypi.org/project/streamlit/1.65.0/",
+    "license": "Apache-2.0",
+    "installed_license_files": [],
+    "project_urls": [
+      "Homepage, https://streamlit.io",
+      "Documentation, https://docs.streamlit.io/",
+      "Source Code, https://github.com/streamlit/streamlit",
+      "Bug Tracker, https://github.com/streamlit/streamlit/issues",
+      "Release Notes, https://docs.streamlit.io/develop/quick-reference/changelog",
+      "Community, https://discuss.streamlit.io/"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "toml",
+    "version": "0.10.2",
+    "source": "https://pypi.org/project/toml/0.10.2/",
+    "license": "MIT",
+    "installed_license_files": [
+      "toml-0.10.2.dist-info/LICENSE"
+    ],
+    "project_urls": [],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "typing-inspection",
+    "version": "0.4.4",
+    "source": "https://pypi.org/project/typing-inspection/0.4.4/",
+    "license": "MIT",
+    "installed_license_files": [
+      "typing_inspection-0.4.4.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/pydantic/typing-inspection",
+      "Documentation, https://pydantic.github.io/typing-inspection/dev/",
+      "Source, https://github.com/pydantic/typing-inspection",
+      "Changelog, https://github.com/pydantic/typing-inspection/blob/main/HISTORY.md"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "typing_extensions",
+    "version": "4.16.0",
+    "source": "https://pypi.org/project/typing_extensions/4.16.0/",
+    "license": "PSF-2.0",
+    "installed_license_files": [
+      "typing_extensions-4.16.0.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Bug Tracker, https://github.com/python/typing_extensions/issues",
+      "Changes, https://github.com/python/typing_extensions/blob/main/CHANGELOG.md",
+      "Documentation, https://typing-extensions.readthedocs.io/",
+      "Home, https://github.com/python/typing_extensions",
+      "Q & A, https://github.com/python/typing/discussions",
+      "Repository, https://github.com/python/typing_extensions"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "tzdata",
+    "version": "2026.5",
+    "source": "https://pypi.org/project/tzdata/2026.5/",
+    "license": "Apache-2.0",
+    "installed_license_files": [
+      "tzdata-2026.5.dist-info/licenses/LICENSE",
+      "tzdata-2026.5.dist-info/licenses/licenses/LICENSE_APACHE"
+    ],
+    "project_urls": [
+      "Bug Reports, https://github.com/python/tzdata/issues",
+      "Source, https://github.com/python/tzdata",
+      "Documentation, https://tzdata.python.org"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "urllib3",
+    "version": "2.8.0",
+    "source": "https://pypi.org/project/urllib3/2.8.0/",
+    "license": "MIT",
+    "installed_license_files": [
+      "urllib3-2.8.0.dist-info/licenses/LICENSE.txt"
+    ],
+    "project_urls": [
+      "Changelog, https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+      "Documentation, https://urllib3.readthedocs.io",
+      "Code, https://github.com/urllib3/urllib3",
+      "Issue tracker, https://github.com/urllib3/urllib3/issues",
+      "Security policy, https://urllib3.readthedocs.io/en/latest/security.html"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "uvicorn",
+    "version": "0.54.0",
+    "source": "https://pypi.org/project/uvicorn/0.54.0/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "uvicorn-0.54.0.dist-info/licenses/LICENSE.md"
+    ],
+    "project_urls": [
+      "Changelog, https://uvicorn.dev/release-notes",
+      "Funding, https://github.com/sponsors/Kludex",
+      "Homepage, https://uvicorn.dev/",
+      "Source, https://github.com/Kludex/uvicorn"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "watchdog",
+    "version": "6.0.0",
+    "source": "https://pypi.org/project/watchdog/6.0.0/",
+    "license": "Apache-2.0",
+    "installed_license_files": [
+      "watchdog-6.0.0.dist-info/LICENSE"
+    ],
+    "project_urls": [
+      "Documentation, https://python-watchdog.readthedocs.io/en/stable/",
+      "Source, https://github.com/gorakhargosh/watchdog/",
+      "Issues, https://github.com/gorakhargosh/watchdog/issues",
+      "Changelog, https://github.com/gorakhargosh/watchdog/blob/master/changelog.rst"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  },
+  {
+    "name": "websockets",
+    "version": "17.2",
+    "source": "https://pypi.org/project/websockets/17.2/",
+    "license": "BSD-3-Clause",
+    "installed_license_files": [
+      "websockets-17.2.dist-info/licenses/LICENSE"
+    ],
+    "project_urls": [
+      "Homepage, https://github.com/python-websockets/websockets",
+      "Changelog, https://websockets.readthedocs.io/en/stable/project/changelog.html",
+      "Documentation, https://websockets.readthedocs.io/",
+      "Funding, https://tidelift.com/subscription/pkg/pypi-websockets?utm_source=pypi-websockets&utm_medium=referral&utm_campaign=readme",
+      "Tracker, https://github.com/python-websockets/websockets/issues"
+    ],
+    "usage": "Python dependency; exact installation set is requirements.lock"
+  }
+]

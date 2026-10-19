@@ -1,0 +1,880 @@
+"""Three analysis workflows over one append-only archive and one worker queue.
+
+The selected source versions belong to the request. Intermediate financial and
+research work never creates a second public task or a mutable current result.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import time
+import uuid
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from .provider import CodexProvider, ModelFailure
+
+MODES = {"financial", "research", "comprehensive"}
+MAX_RESEARCH_REPORTS = 6
+
+
+def model_attempt_limit(spec):
+    """Bound a collection's workload while sharing the cap with its revisions."""
+    reports = spec.get("report_document_ids") or []
+    return min(24, max(8, len(reports) * 4)) if spec.get("research_submode") == "synthesis" else 8
+
+
+def comparison_category(row):
+    if row.get("status") != "calculated":
+        return "possible_change"
+    try:
+        difference = Decimal(str(row.get("difference_cny")))
+    except (InvalidOperation, ValueError):
+        return "possible_change"
+    if not difference.is_finite():
+        return "possible_change"
+    return "confirmed_change" if difference != 0 else "unchanged"
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _hash(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize_spec(archive, supplied):
+    spec = copy.deepcopy(supplied)
+    mode = spec.get("mode")
+    if mode not in MODES:
+        raise ValueError("请选择财报分析、研报分析或综合分析")
+    request = str(spec.get("request_id", ""))
+    if not request or len(request) > 128:
+        raise ValueError("无效请求编号")
+    company = spec.get("company")
+    if isinstance(company, str):
+        company = {"name": company, "code": "", "exchange": ""}
+    if not isinstance(company, dict) or not str(company.get("name", "")).strip():
+        raise ValueError("请先选定目标公司")
+    company = {key: str(company.get(key, "")).strip() for key in ("name", "short_name", "code", "exchange")}
+    aliases = {company["name"], company["short_name"]} - {""}
+    if company["code"] and not re.fullmatch(r"\d{6}", company["code"]):
+        raise ValueError("A股证券代码应为六位数字")
+    cutoff = date.fromisoformat(str(spec.get("cutoff", date.today())))
+    financial = list(spec.get("financial_document_ids", []))
+    reports = list(spec.get("report_document_ids", []))
+    supporting = list(spec.get("supporting_document_ids", []))
+    if mode == "financial" and (not 1 <= len(financial) <= 2 or reports):
+        raise ValueError("财报分析需要一份主财报，可增加一份对比财报")
+    if mode == "research" and (not 1 <= len(reports) <= MAX_RESEARCH_REPORTS or financial):
+        raise ValueError("研报分析需要一至六份同公司研报，可来自不同机构")
+    if mode == "comprehensive" and (not 1 <= len(financial) <= 2 or not 1 <= len(reports) <= MAX_RESEARCH_REPORTS):
+        raise ValueError("综合分析需要一份或两份财报，以及一至六份同公司研报")
+    selected = financial + reports + supporting
+    if len(set(selected)) != len(selected):
+        raise ValueError("同次分析不能重复选择同一份材料")
+    docs = {d.id: d for d in archive.documents(ids=selected)}
+    for identifier in selected:
+        if identifier not in docs:
+            raise ValueError("所选材料不存在或尚未解析完成")
+        doc = docs[identifier]
+        if doc.meta.company not in aliases:
+            raise ValueError("所选材料与目标公司不一致，请核实公司全称与证券代码")
+        if doc.meta.published_at is None or doc.meta.date_conflict:
+            raise ValueError("所选材料须有已确认且无冲突的公开日期")
+        if doc.meta.published_at > cutoff:
+            raise ValueError("所选材料公开日晚于分析截止日")
+        expected = "disclosure" if identifier in financial else "report"
+        if identifier not in supporting and doc.meta.kind != expected:
+            raise ValueError("所选财报与研报类型不匹配")
+    reports.sort(key=lambda identifier: (docs[identifier].meta.published_at, docs[identifier].meta.institution, identifier))
+    if len(reports) > 1:
+        if any(not docs[key].meta.institution.strip() for key in reports):
+            raise ValueError("多篇研报分析须先登记每份原文的发布机构")
+        if len({docs[key].sha256 for key in reports}) != len(reports):
+            raise ValueError("选中了同一原文的不同登记版本，不能将重复文件当作独立研报")
+    temporal_pair = len(reports) == 2 and docs[reports[0]].meta.institution == docs[reports[1]].meta.institution and (
+        docs[reports[0]].meta.published_at < docs[reports[1]].meta.published_at)
+    submode = "comparison" if temporal_pair else "synthesis" if len(reports) > 1 else "single" if reports else None
+    parent = spec.get("parent")
+    if parent:
+        original = archive.read(parent)
+        if original.get("status") in {"queued", "running"}:
+            raise ValueError("请等待原任务结束后再重新核对")
+        if original.get("mode") != mode or original.get("company") != company:
+            raise ValueError("修订须属于同公司、同分析模式")
+        reason = str(spec.get("revision_reason", "")).strip()
+        if not 1 <= len(reason) <= 4000:
+            raise ValueError("请填写 1–4000 字的复核原因")
+        if spec.get("finding_id"):
+            if not any(row["id"] == spec["finding_id"] for row in original["findings"]):
+                raise ValueError("复核对象不存在")
+            if not 1 <= len(str(spec.get("correction", "")).strip()) <= 4000:
+                raise ValueError("请填写 1–4000 字的具体复核意见")
+    else:
+        reason = ""
+    return {"workflow_version": 2, "mode": mode, "company": company, "cutoff": str(cutoff),
+            "financial_document_ids": financial, "report_document_ids": reports,
+            "supporting_document_ids": supporting,
+            "research_submode": submode,
+            "request_id": request, "parent": parent, "revision_reason": reason,
+            "finding_id": spec.get("finding_id"), "correction": spec.get("correction", ""),
+            "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
+                "parser": docs[key].parser} for key in selected}}
+
+
+def submit_analysis(archive, spec):
+    from .research_review import analysis_revision
+    spec = normalize_spec(archive, spec)
+    with archive._guard, archive._db() as db:
+        if archive._closed:
+            raise RuntimeError("服务已关闭")
+        previous = db.execute("SELECT id,spec FROM runs WHERE request_id=?", (spec["request_id"],)).fetchone()
+        if previous:
+            if previous[1] != _json(spec):
+                raise ValueError("同一请求编号对应了不同输入")
+            return previous[0]
+        identifier = uuid.uuid4().hex
+        budget_root = identifier
+        if spec.get("finding_id"):
+            budget_root = db.execute("SELECT budget_root FROM runs WHERE id=?", (spec["parent"],)).fetchone()[0]
+        reports = spec["report_document_ids"]
+        selected = spec["financial_document_ids"] + reports + spec["supporting_document_ids"]
+        version = archive.read(spec["parent"]).get("result_version", 1) + 1 if spec["parent"] else 1
+        snapshot = {"id": identifier, "status": "queued", "stage": "等待分析", "mode": spec["mode"],
+            "company": spec["company"], "cutoff": spec["cutoff"], "analysis_spec": spec,
+            "research_submode": spec["research_submode"], "result_version": version,
+            "parent": spec["parent"], "revision_reason": spec["revision_reason"],
+            "old_document_id": reports[0] if spec["research_submode"] == "comparison" else None,
+            "new_document_id": reports[-1] if reports and spec["research_submode"] != "synthesis" else None,
+            "findings": [], "errors": [], "coverage": {}, "budget_used": 0,
+            "model_new_attempts": 0, "model_cache_hits": 0, "model_cache_tasks": [],
+            "budget_limit": model_attempt_limit(spec),
+            "created_at": _now(), "model": archive.provider.model,
+            "timeout_seconds": archive.timeout * max(1, len(reports)),
+            "alignment_strategy": archive.alignment_strategy, "source_ids": selected,
+            "schema_version": 4, "viewpoint_contract": "atomic-v2", "pairing_rejections": [],
+            "source_checks": [], "limitations": [], "stages": {}, "supersedes": None,
+            "analysis_revision": analysis_revision()}
+        value = _json(snapshot)
+        db.execute("INSERT INTO runs(id,request_id,spec,budget_root,status) VALUES(?,?,?,?,?)",
+            (identifier, spec["request_id"], _json(spec), budget_root, "queued"))
+        db.execute("INSERT INTO snapshots(run_id,value,sha256) VALUES(?,?,?)",
+            (identifier, value, hashlib.sha256(value.encode()).hexdigest()))
+    archive._pool.submit(work, archive, identifier, spec)
+    return identifier
+
+
+def _infer_filing_id(document, company):
+    """Use an explicit identity/title period only; never infer an annual base from Q3."""
+    text = document.meta.title + "\n" + "\n".join(p.text for p in document.pages[:3])
+    explicit = re.findall(r"\b(\d{6}-20\d{2}(?:FY|H1|Q1|Q3))\b", text)
+    if len(set(explicit)) == 1:
+        return explicit[0]
+    code = company.get("code", "")
+    if not code:
+        codes = re.findall(r"(?:证券代码|股票代码)\s*[：:]?\s*(\d{6})", text)
+        if len(set(codes)) == 1:
+            code = codes[0]
+    if not code:
+        return None
+    pattern = r"(20\d{2})\s*年?\s*(年度报告|年报|半年度报告|半年报|第三季度报告|一至三季度报告|前三季度报告|第一季度报告|一季报|三季报)"
+    periods = {(match[0], {"年度报告": "FY", "年报": "FY", "半年度报告": "H1", "半年报": "H1",
+        "第三季度报告": "Q3", "一至三季度报告": "Q3", "前三季度报告": "Q3", "三季报": "Q3",
+        "第一季度报告": "Q1", "一季报": "Q1"}[match[1]]) for match in re.findall(pattern, text)}
+    # The declared document title outranks comparative years on following pages.
+    title_periods = re.findall(pattern, document.meta.title)
+    if title_periods:
+        periods = {item for item in periods if item[0] == title_periods[0][0]}
+    return f"{code}-{next(iter(periods))[0]}{next(iter(periods))[1]}" if len(periods) == 1 else None
+
+
+def _financial_document(archive, document, spec, checkpoint):
+    from .financial_notes import analyze_notes
+    from .materials import source_path
+    checkpoint()
+    path = source_path(archive, document)
+    result = {"document_id": document.id, "filing_id": None, "analysis": {}, "dimensions": {},
+        "notes": analyze_notes(document), "reading": {}, "receipt": {}, "issues": [],
+        "source_sha256": document.sha256}
+    reading = archive.reading_record(document.id)
+    if reading is not None:
+        result["reading"] = reading.model_dump(mode="json")
+    else:
+        result["reading"] = {"blocks": len(document.pages), "readable_blocks": sum(p.status == "text" for p in document.pages),
+            "gaps": [p.number for p in document.pages if p.status != "text"], "format": path.suffix.lstrip(".")}
+    if path.suffix.lower() != ".pdf":
+        result["issues"].append("已读取可识别正文与附注；该格式的财务期间、单位和主表原格自动绑定尚未覆盖，未编造比率。")
+        return result
+    if archive.financial_config is None:
+        result["issues"].append("财务工作区未配置，已保留全文、附注和来源；主表计算未执行。")
+        return result
+    from .financial_workspace import FinancialWorkspace, Pick, Selection
+    workspace = FinancialWorkspace.open(archive.financial_config)
+    candidates = [m for m in workspace.ledger.bundle.materials if m.company == document.meta.company
+        and m.source.pdf_sha256 == document.sha256]
+    filing_id = candidates[0].source.filing_id if len(candidates) == 1 else _infer_filing_id(document, spec["company"])
+    result["filing_id"] = filing_id
+    from .filing_intake import list_intakes, prepare_intake, register_filing
+    from .prepared_ledger import load_latest_preparation
+    matches = [r for r in list_intakes(archive.financial_config) if r.source_sha256 == document.sha256
+        and r.metadata == document.meta and r.filing_id == filing_id]
+    record = matches[0] if matches else register_filing(archive.financial_config, path, document.meta,
+        filing_id=filing_id, document_id=document.id)
+    result["intake_id"] = record.id
+    checkpoint()
+    try:
+        loaded = load_latest_preparation(archive.financial_config, record.id)
+    except ValueError:
+        loaded = None
+    try:
+        preparation = loaded[0] if loaded else prepare_intake(archive.financial_config, record.id,
+            progress=lambda *args, **kwargs: checkpoint())
+    except ModelFailure:
+        raise
+    except (OSError, ValueError, KeyError) as error:
+        result["issues"].append("原格准备未完整完成，全文与附注已保留：" + str(error))
+        return result
+    result["preparation"] = preparation.model_dump(mode="json")
+    result["dimensions"] = preparation.dimension_report or {}
+    # The separate intake reading can have a different document ID. Keep note
+    # quotes bound to the exact archive version selected by this task.
+    result["coverage"] = preparation.coverage
+    if filing_id is None:
+        result["issues"].append("原文身份和报告期间尚未唯一定位，保留全文与附注；没有把中期数据当年度基期。")
+    if candidates:
+        try:
+            checkpoint()
+            view = workspace.review(Selection(company=document.meta.company, cutoff=date.fromisoformat(spec["cutoff"]),
+                prior=Pick(filing_id=filing_id), current=Pick(filing_id=filing_id)))
+            result["receipt"] = view.receipt.model_dump(mode="json")
+            result["analysis"] = workspace.analyze(view.token, filing_id).model_dump(mode="json")
+        except (OSError, ValueError, KeyError) as error:
+            result["historical_review_gap"] = "既有历史资格核验未完成：" + str(error)
+    if not result["analysis"] and result["dimensions"] and filing_id:
+        result["analysis"] = _analyze_prepared_dimensions(result, document)
+    return result
+
+
+def _analyze_prepared_dimensions(row, document):
+    """Reuse the existing same-row arithmetic engine for newly uploaded originals.
+
+    A validated DimensionValue already binds period, currency, scope, unit, row
+    and evidence. Only supported duration metrics are projected to BoundValue;
+    stock balances and unknown periods never become annual revenue inputs.
+    """
+    from ._financial_values import BoundValue
+    from .financial_analysis import METRICS, analyze_filing
+    from .financial_dimensions import DimensionValue, FinancialDimensions
+    values = []
+    fields = ("filing_id", "observation_id", "pdf_sha256", "metric", "raw_value", "original_decimal",
+              "amount_cny", "scale", "currency", "scope", "adjustment", "row", "evidence")
+    dimensions = FinancialDimensions.model_validate(row["dimensions"])
+    for raw in row["dimensions"]["values"]:
+        value = DimensionValue.model_validate(raw).model_dump(mode="json")
+        if value["metric"] not in METRICS or value["scope"] != "consolidated" or value["temporal"] != "duration":
+            continue
+        kind = "annual" if value["start"].endswith("01-01") and value["end"].endswith("12-31") else (
+            "half_year" if value["start"].endswith("01-01") and value["end"].endswith("06-30") else "explicit_month_interval")
+        values.append(BoundValue.model_validate({**{key: value[key] for key in fields}, "value_state": "numeric",
+            "interval": {"start": value["start"], "end": value["end"], "kind": kind}}))
+    review = {"kind": "selected_original_source_review", "source_sha256": document.sha256,
+        "document_id": document.id, "preparation": row["intake_id"], "reading": row["reading"],
+        "historical_eligibility": "not_verified", "historical_review_gap": row.get("historical_review_gap", ""),
+        "scope": "本次原件中的合并表同行金额核对，不宣称已经完成全量历史公告版本资格审计。"}
+    receipt_id = hashlib.sha256(_json(review).encode()).hexdigest()
+    return analyze_filing(tuple(values), row["filing_id"], receipt_id, review, dimensions).model_dump(mode="json")
+
+
+def financial_analysis(archive, snapshot, spec, docs, checkpoint):
+    result = snapshot.setdefault("financial_result", {"schema_version": "workflow-financial-v1", "reports": [],
+        "conclusions": [], "comparison": {}, "issues": []})
+    for identifier in spec["financial_document_ids"]:
+        checkpoint()
+        snapshot["stage"] = "财报阅读、原格核对、财务指标与附注分析：" + docs[identifier].meta.title
+        archive._save(snapshot)
+        try:
+            row = _financial_document(archive, docs[identifier], spec, checkpoint)
+            result["reports"].append(row)
+            result["issues"].extend(row["issues"])
+            from .research_financial_bridge import financial_cards
+            cards = financial_cards(row["analysis"]) if row["analysis"] else []
+            for dimension in row["dimensions"].get("dimensions", []):
+                cards.append({"id": f"dimension-{identifier}-{dimension['key']}", "title": dimension["name"],
+                    "category": "possible_change", "conclusion": dimension["conclusion"],
+                    "business_meaning": dimension.get("business_meaning", "按已绑定期间与原格评价财务关系，单期比率不等于跨期变化。"),
+                    "status": dimension["status"], "inputs": dimension.get("inputs", []),
+                    "formula": dimension.get("substituted_formula"), "gaps": dimension.get("gaps", []),
+                    "fact_type": "financial_level"})
+            for card in cards:
+                card.update(document_id=identifier, filing_id=row["filing_id"], cutoff=spec["cutoff"],
+                    pdf_sha256=docs[identifier].sha256)
+                if len(result["reports"]) > 1:
+                    card["id"] = identifier + ":" + card["id"]
+                card.setdefault("scope", "列示原格与同期间算术证明；经营原因及历史版本资格分别保留边界。")
+            result["conclusions"].extend(cards)
+        except ModelFailure:
+            raise
+        except Exception as error:
+            result["issues"].append(f"{docs[identifier].meta.title}：{type(error).__name__}: {error}")
+        archive._save(snapshot)
+    if len(result["reports"]) == 2 and all(r.get("intake_id") for r in result["reports"]):
+        from .prepared_ledger import compare_prepared_filings
+        a, b = sorted(result["reports"], key=lambda row: (row.get("filing_id") or "", docs[row["document_id"]].meta.published_at))
+        try:
+            result["comparison"] = compare_prepared_filings(archive.financial_config, a["intake_id"], b["intake_id"],
+                cutoff=date.fromisoformat(spec["cutoff"]))
+            for index, row in enumerate(result["comparison"]["comparisons"]):
+                result["conclusions"].append({"id": "selected-comparison-" + str(index), "title": row["metric"],
+                    "category": comparison_category(row),
+                    "conclusion": row["conclusion"], "business_meaning": row["economic_comparability"],
+                    "comparison": row, "fact_type": "selected_financial_comparison", "status": row["status"],
+                    "filing_id": b["filing_id"], "document_id": b["document_id"], "cutoff": spec["cutoff"],
+                    "pdf_sha256": docs[b["document_id"]].sha256, "scope": result["comparison"]["scope"],
+                    "values": [row[side] for side in ("old", "new") if row.get(side)],
+                    "calculations": [{"formula": row.get("formula"), "difference_cny": row.get("difference_cny"),
+                        "change_pct": row.get("change_pct")}], "limitations": [row["economic_comparability"]]})
+        except ValueError as error:
+            result["issues"].append("所选双财报无法直接比较：" + str(error))
+    snapshot["stages"]["financial"] = "partial" if result["issues"] else "completed"
+    snapshot["errors"].extend("财报分析：" + issue for issue in result["issues"])
+    # Use the same immutable financial proof and existing fact registry downstream.
+    from .research_financial_bridge import _encoded, _publish
+    bundle = {"schema_version": "research-financial-v1", "reports": [], "conclusions": result["conclusions"],
+        "issues": result["issues"], "status": snapshot["stages"]["financial"], "supplemental_reports": [], "quarterly_facts": []}
+    for row in result["reports"]:
+        analysis = copy.deepcopy(row["analysis"] or {"comparisons": []})
+        if row["dimensions"]:
+            analysis["dimensions"] = row["dimensions"]
+        document = docs[row["document_id"]]
+        bundle["reports"].append({"filing_document_id": document.id, "filing_id": row["filing_id"],
+            "pdf_sha256": document.sha256, "analysis": analysis, "extended": {}, "attachments": [],
+            "available_before": [identifier for identifier in spec["report_document_ids"]
+                if document.meta.published_at < docs[identifier].meta.published_at],
+            "cutoff": spec["cutoff"], "side": "selected"})
+    bundle["proof"] = _publish(archive.root, _encoded(bundle))
+    snapshot["financial_analysis"] = bundle
+
+
+def task_documents(snapshot, docs):
+    """Canonicalize an explicitly selected issuer identity in memory only.
+
+    Stored metadata/source versions are untouched; replay applies the same exact
+    full-name/short-name mapping. No substring or fuzzy company match is used.
+    """
+    company = snapshot.get("company") or {}
+    if not snapshot.get("analysis_spec") or not isinstance(company, dict):
+        return docs
+    aliases = {company.get("name"), company.get("short_name")} - {None, ""}
+    return {key: doc.model_copy(update={"meta": doc.meta.model_copy(update={"company": company["name"]})})
+            if doc.meta.company in aliases else doc for key, doc in docs.items()}
+
+
+def _eligible_documents(archive, spec, selected):
+    """Freeze evidence candidates on submission cutoff and per-report publication dates."""
+    reports = [selected[key] for key in spec["report_document_ids"]]
+    if not reports:
+        return selected
+    # Only explicitly selected originals participate. Later financial reports may
+    # be read on their own, but search/registry still exclude them per report date.
+    return dict(selected)
+
+
+def single_research(archive, snapshot, spec, docs, deadline):
+    from .critical_topics import _observe_v2
+    from .fact_registry import attach_fact_checks
+    from .shared_evidence import attach_shared_evidence
+    document = docs[spec["report_document_ids"][0]]
+    snapshot["stage"] = "单篇研报：抽取观点、依据及重要主题"
+    snapshot.setdefault("single_report_result", {"document_id": document.id, "findings": [],
+        "important_topics": _observe_v2(document), "groups": {"verified_fact": [], "possible_judgment": []},
+        "scope": "单篇解读仅区分已核实事实与可能判断；没有第二份报告，不生成观点前后变化。"})
+    archive._save(snapshot)
+    if spec.get("finding_id"):
+        return _revise_single(archive, snapshot, spec, docs, document, deadline)
+    points = archive._extract(document, snapshot, deadline)
+    snapshot["extractions"] = {document.id: points}
+    for index, point in enumerate(points):
+        snapshot["findings"].append({"id": f"f{index+1}", "kind": "single", "old": None, "new": point,
+            "quotes": [point["verified_quote"]], "number": {}, "questions": [], "evidence": [],
+            "explanation": point["statement"], "verification": "quoted", "review_status": "unreviewed"})
+    archive._save(snapshot)
+    archive._assess(snapshot["findings"], document, document, docs, snapshot, deadline)
+    if isinstance(archive.provider, CodexProvider):
+        archive._review_charts(document, document, snapshot, deadline, docs)
+    attach_fact_checks(snapshot, docs)
+    attach_shared_evidence(snapshot, docs)
+    finalize_single(snapshot)
+
+
+def _revise_single(archive, snapshot, spec, docs, document, deadline):
+    from .domain import Revision, verify_quote
+    from .fact_registry import attach_fact_checks
+    from .shared_evidence import attach_shared_evidence
+    parent = archive.replay(spec["parent"])
+    snapshot["findings"] = copy.deepcopy(parent["findings"])
+    snapshot["coverage"] = copy.deepcopy(parent["coverage"])
+    snapshot["chart_review"] = copy.deepcopy(parent.get("chart_review", {}))
+    snapshot["parent_errors"] = list(parent.get("errors", []))
+    snapshot["errors"] = [error for error in parent.get("errors", [])
+        if not error.startswith(spec["finding_id"] + " ") and not error.startswith(spec["finding_id"] + "/")]
+    snapshot["limitations"] = list(dict.fromkeys([*snapshot.get("limitations", []), *parent.get("limitations", []),
+        "本修订仅重新核验所选观点；其他材料的读取、图表及证据缺口继续保留，完整重试可另建分析。 "]))
+    selected = next(row for row in snapshot["findings"] if row["id"] == spec["finding_id"])
+    previous = copy.deepcopy(selected)
+    pages = {document.id: [{"page": p.number, "text": p.text, "location": p.location}
+        for p in document.pages if p.status == "text" and (p.number in snapshot["coverage"][document.id]["pages_sent"]
+            or p.number == previous["new"]["quote"]["page"])]}
+    revised = archive._call(snapshot, "revise", {"current": previous, "correction": spec["correction"],
+        "old_document_id": None, "new_document_id": document.id, "pages": pages, "coverage": snapshot["coverage"],
+        "analysis_mode": "single_report", "instruction": "仅复核单篇观点；old必须为null，不得制造前后变化。"}, Revision, deadline)
+    if revised.old is not None or revised.new is None or revised.new.quote.document_id != document.id:
+        raise ValueError("单篇纠正必须仅保留该篇研报的观点，不能制造旧研报或前后变化")
+    supplied = next((p["text"] for p in pages[document.id] if p["page"] == revised.new.quote.page), "")
+    if revised.new.quote.text not in supplied:
+        raise ValueError("纠正引文不在本次提供的原文中")
+    point = archive._ground(revised.new, document, snapshot)
+    value = point.model_dump(mode="json")
+    value["verified_quote"] = verify_quote(point.quote, docs).model_dump(mode="json")
+    selected.update(previous_version=previous, correction=spec["correction"], old=None, new=value, kind="single",
+        quotes=[value["verified_quote"]], evidence=[], questions=revised.questions, explanation=revised.explanation,
+        review_status="evidence_pending")
+    archive._assess([selected], document, document, docs, snapshot, deadline)
+    attach_fact_checks(snapshot, docs)
+    attach_shared_evidence(snapshot, docs)
+    selected["review_status"] = "reassessed"
+    finalize_single(snapshot)
+
+
+def finalize_single(snapshot):
+    result = snapshot.get("single_report_result")
+    if result is None:
+        return
+    _finalize_report_findings(snapshot, result, "单篇研报，无前后比较。")
+
+
+def _finalize_report_findings(snapshot, result, comparison_note):
+    result["groups"] = {"verified_fact": [], "possible_judgment": []}
+    result["findings"] = snapshot["findings"]
+    for finding in snapshot["findings"]:
+        point = finding.get("new") or {}
+        claim = point.get("claim", {})
+        evidence = finding["evidence"]
+        if not evidence:
+            evidence.append({"side": "new", "status": "insufficient", "explanation": "本条依据核查未完成。",
+                "citations": [], "follow_up": []})
+        supported = claim.get("kind") == "fact" and all(e["status"] == "supports" for e in evidence)
+        # A numeric component does not prove the forecast, cause, or remaining sentence.
+        if any(e.get("fact_reuse", {}).get("unproven_components") for e in evidence):
+            supported = False
+        finding["category"] = "verified_fact" if supported else "possible_judgment"
+        finding["conclusion"] = {"comparison": comparison_note, "statement": point.get("statement", ""),
+            "evidence": "已取得本条事实依据。" if supported else "保留原文判断及其尚未闭合的依据。"}
+        result["groups"][finding["category"]].append(finding["id"])
+
+
+def finalize_collection(snapshot):
+    result = snapshot.get("research_collection_result")
+    if result is not None:
+        _finalize_report_findings(snapshot, result, "多篇研报分别保留观点身份；机构间差异不称为前后变化。")
+
+
+def collection_research(archive, snapshot, spec, docs, deadline):
+    """Extract each original first, then assess with that report's own cutoff."""
+    from .critical_topics import _observe_v2
+    from .fact_registry import attach_fact_checks
+    from .shared_evidence import attach_shared_evidence
+    reports = [docs[key] for key in spec["report_document_ids"]]
+    result = snapshot.setdefault("research_collection_result", {"document_ids": spec["report_document_ids"],
+        "findings": [], "groups": {}, "important_topics": {}, "reports": [],
+        "scope": "按每篇研报的机构、发表日及原文分别分析，再综合同口径认识与分歧；所选机构不代表全市场。"})
+    result["reports"] = [{"document_id": document.id, "institution": document.meta.institution,
+        "title": document.meta.title, "published_at": str(document.meta.published_at)} for document in reports]
+    result["important_topics"] = {document.id: _observe_v2(document) for document in reports}
+    archive._save(snapshot)
+    if spec.get("finding_id"):
+        parent = archive.replay(spec["parent"])
+        selected = next(finding for finding in parent["findings"] if finding["id"] == spec["finding_id"])
+        source_id = (selected.get("new") or {}).get("verified_quote", {}).get("document_id") or (
+            (selected.get("new") or {}).get("quote") or {}).get("document_id")
+        if source_id not in spec["report_document_ids"]:
+            raise ValueError("纠正对象不属于本次所选研报")
+        snapshot["extractions"] = copy.deepcopy(parent.get("extractions", {}))
+        _revise_single(archive, snapshot, spec, docs, docs[source_id], deadline)
+        finalize_collection(snapshot)
+        return
+    snapshot.setdefault("extractions", {})
+    report_by_finding = {}
+    for report_index, document in enumerate(reports, 1):
+        archive._checkpoint(snapshot, deadline)
+        snapshot["stage"] = f"多篇研报：读取第{report_index}/{len(reports)}份 · {document.meta.institution}"
+        archive._save(snapshot)
+        try:
+            points = archive._extract(document, snapshot, deadline)
+        except ModelFailure as error:
+            if error.status == "cancelled" or time.monotonic() >= deadline:
+                raise
+            snapshot["errors"].append(f"{document.meta.institution}《{document.meta.title}》观点抽取未完成：{error}")
+            continue
+        except ValueError as error:
+            snapshot["errors"].append(f"{document.meta.institution}《{document.meta.title}》：{error}")
+            continue
+        snapshot["extractions"][document.id] = points
+        for point_index, point in enumerate(points, 1):
+            finding = {"id": f"r{report_index}-f{point_index}", "kind": "single", "old": None, "new": point,
+                "origin_document_id": document.id, "quotes": [point["verified_quote"]], "number": {},
+                "questions": [], "evidence": [], "explanation": point["statement"],
+                "verification": "quoted", "review_status": "unreviewed"}
+            snapshot["findings"].append(finding)
+            report_by_finding[finding["id"]] = document
+        archive._save(snapshot)
+    if not snapshot["findings"]:
+        raise ValueError("本次所选研报尚无通过原文校验的观点，已保留逐篇读取范围")
+    # Round-robin claims so an early report cannot consume every assessment slot.
+    groups = [[finding for finding in snapshot["findings"] if finding["origin_document_id"] == document.id] for document in reports]
+    assessment_order = [group[index] for index in range(max(map(len, groups), default=0)) for group in groups if len(group) > index]
+    if isinstance(archive.provider, CodexProvider):
+        ordered = sorted(reports, key=lambda document: document.meta.published_at, reverse=True)
+        archive._review_charts(ordered[0], ordered[0], snapshot, deadline, docs, report_documents=ordered)
+    archive._assess(assessment_order, reports[0], reports[0], docs, snapshot, deadline,
+        report_documents=report_by_finding)
+    attach_fact_checks(snapshot, docs)
+    attach_shared_evidence(snapshot, docs)
+    finalize_collection(snapshot)
+
+
+def enrich_analysis(snapshot, docs):
+    """Publish versioned, source-derived interpretations inside this new task."""
+    if snapshot.get("financial_result"):
+        from .financial_interpretation import build_financial_interpretation
+        snapshot["financial_interpretation"] = build_financial_interpretation(snapshot["financial_result"])
+    if (snapshot.get("analysis_spec") or {}).get("report_document_ids"):
+        from .research_synthesis import build_research_synthesis
+        snapshot["research_synthesis"] = build_research_synthesis(snapshot, docs)
+
+
+def cross_validation(snapshot, docs):
+    rows = []
+    for finding in snapshot.get("findings", []):
+        for assessment in finding.get("evidence", []):
+            side = assessment["side"]
+            point = finding.get(side)
+            if not point:
+                continue
+            claim = point.get("claim", {})
+            reused = assessment.get("fact_reuse", {})
+            status = {"supports": "consistent", "conflicts": "conflict"}.get(assessment["status"], "insufficient")
+            component_status = status
+            if status == "consistent" and reused.get("unproven_components"):
+                status = "insufficient"
+            if claim.get("kind") in {"forecast", "rating", "business_judgment", "risk"}:
+                # An actual amount can support an assumption, never future realization.
+                meaning = "评价的是既有事实对原文判断的支撑；预测实现、原因及投资收益不能由历史金额直接证明。"
+            else:
+                meaning = "一致仅限引文及已核对期间、口径与数值；经营原因仍需相应事实。"
+            report_id = ((point.get("verified_quote") or point.get("quote")) or {}).get("document_id")
+            report = docs.get(report_id)
+            rows.append({"finding_id": finding["id"], "side": side, "status": status,
+                "report_document_id": report_id, "institution": getattr(report.meta, "institution", "") if report else "",
+                "report_title": getattr(report.meta, "title", "") if report else "", "claim_kind": claim.get("kind"),
+                "claim_metric": claim.get("metric"), "claim_period": claim.get("period"),
+                "claim_measure": claim.get("measure"), "report_quote": point.get("verified_quote") or point.get("quote"),
+                "component_status": component_status,
+                "conclusion": assessment["explanation"], "business_meaning": meaning,
+                "statement": point.get("statement", ""), "fact_ids": reused.get("fact_ids", []),
+                "citations": assessment.get("citations", []), "remaining": reused.get("unproven_components", []),
+                "report_cutoff": str(report.meta.published_at) if report else "未记录"})
+    return {"schema_version": "workflow-cross-validation-v1", "rows": rows,
+        "counts": {status: sum(row["status"] == status for row in rows) for status in ("consistent", "conflict", "insufficient")},
+        "scope": "每条证据遵守该篇研报发表日前的历史边界；一致、冲突与未决按条列示，不将零冲突解释为全部准确。"}
+
+
+def work(archive, identifier, spec):
+    snapshot = archive.read(identifier)
+    started = time.monotonic()
+    # Freeze one task-wide deadline; later financial/research steps share its
+    # remaining time rather than starting a new allowance at every stage.
+    deadline = started + snapshot.get("timeout_seconds", archive.timeout)
+    docs = {}
+    def checkpoint():
+        return archive._checkpoint(snapshot, deadline)
+    try:
+        checkpoint()
+        all_docs = {d.id: d for d in archive.documents(ids=spec["source_versions"])}
+        selected = {key: all_docs[key] for key in spec["source_versions"]}
+        for key, document in selected.items():
+            if spec["source_versions"][key] != {"sha256": document.sha256, "text_sha256": document.text_sha256, "parser": document.parser}:
+                raise ValueError("所选材料版本与提交时不符")
+        docs = _eligible_documents(archive, spec, selected)
+        snapshot["source_ids"] = list(docs)
+        for document in docs.values():
+            archive._check_source(document, identifier)
+        snapshot["status"] = "running"
+        archive._save(snapshot)
+        if spec.get("finding_id"):
+            parent = archive.replay(spec["parent"])
+            for key in ("financial_result", "financial_analysis"):
+                if key in parent:
+                    snapshot[key] = copy.deepcopy(parent[key])
+            snapshot["stages"] = copy.deepcopy(parent.get("stages", {}))
+            archive._save(snapshot)
+        elif spec["financial_document_ids"]:
+            financial_analysis(archive, snapshot, spec, docs, checkpoint)
+            archive._save(snapshot)
+        if spec["report_document_ids"]:
+            docs = task_documents(snapshot, docs)
+            checkpoint()
+            if spec.get("research_submode") == "synthesis":
+                collection_research(archive, snapshot, spec, docs, deadline)
+                snapshot["stages"]["research"] = "partial" if snapshot["errors"] else "completed"
+            elif len(spec["report_document_ids"]) == 2:
+                stage_spec = {"old_id": spec["report_document_ids"][0], "new_id": spec["report_document_ids"][1],
+                    "workflow": True, "skip_financial": True, "evidence_ids": list(docs), "deadline": deadline}
+                if spec.get("finding_id"):
+                    stage_spec.update(parent=spec["parent"], finding_id=spec["finding_id"], correction=spec["correction"])
+                archive._work(identifier, stage_spec)
+                snapshot = archive.read(identifier)
+                snapshot["stages"]["research"] = snapshot.get("research_stage_status", snapshot["status"])
+                if snapshot["stages"]["research"] == "cancelled":
+                    raise ModelFailure("cancelled", "用户取消了任务")
+                snapshot["status"] = "running"
+                archive._save(snapshot)
+            else:
+                single_research(archive, snapshot, spec, docs, deadline)
+                snapshot["stages"]["research"] = "partial" if snapshot["errors"] else "completed"
+        enrich_analysis(snapshot, docs)
+        if spec["mode"] == "comprehensive":
+            snapshot["stage"] = "汇总财报事实与研报观点的交叉验证"
+            snapshot["cross_validation"] = cross_validation(snapshot, docs)
+            from .comprehensive_interpretation import build_comprehensive_interpretation
+            snapshot["comprehensive_interpretation"] = build_comprehensive_interpretation(snapshot, docs)
+            snapshot["stages"]["cross_validation"] = "completed"
+        snapshot["status"] = "partial" if snapshot["errors"] else "completed"
+        snapshot["stage"] = "本次分析完成，结果与复核已独立归档"
+    except ModelFailure as error:
+        snapshot["status"] = "cancelled" if error.status == "cancelled" else "partial" if (
+            snapshot.get("financial_result") or snapshot.get("findings") or snapshot.get("single_report_result")) else "failed"
+        snapshot["errors"].append(f"{error.status}: {error}")
+        snapshot["stage"] = "已保留完成部分，可从当前记录重新核对"
+    except Exception as error:
+        snapshot["status"] = "partial" if snapshot.get("financial_result") or snapshot.get("findings") else "failed"
+        snapshot["errors"].append(f"{type(error).__name__}: {error}")
+        snapshot["stage"] = "流程部分未完成，已有结果仍保留"
+    finally:
+        finalize_single(snapshot)
+        finalize_collection(snapshot)
+        try:
+            if (snapshot.get("financial_result") and not snapshot.get("financial_interpretation")) or (
+                    spec.get("report_document_ids") and not snapshot.get("research_synthesis") and docs):
+                enrich_analysis(snapshot, docs)
+        except Exception as error:
+            snapshot["errors"].append("综合关系整理未完成：" + str(error))
+            if snapshot["status"] == "completed":
+                snapshot["status"] = "partial"
+        from .chart_coverage import build_chart_coverage
+        snapshot["chart_coverage"] = build_chart_coverage(snapshot.get("chart_review", {}))
+        if spec["mode"] == "comprehensive" and not snapshot.get("cross_validation") and docs:
+            snapshot["cross_validation"] = cross_validation(snapshot, docs)
+        if spec["mode"] == "comprehensive" and not snapshot.get("comprehensive_interpretation"):
+            try:
+                from .comprehensive_interpretation import build_comprehensive_interpretation
+                snapshot["comprehensive_interpretation"] = build_comprehensive_interpretation(snapshot, docs)
+            except Exception as error:
+                snapshot["errors"].append("综合结论整理未完成：" + str(error))
+                if snapshot["status"] == "completed":
+                    snapshot["status"] = "partial"
+        if snapshot.get("financial_result") and not snapshot.get("result_groups"):
+            cards = snapshot["financial_result"]["conclusions"]
+            snapshot["result_groups"] = {key: [row for row in cards if row.get("category") == key]
+                for key in ("confirmed_change", "possible_change", "unchanged")}
+        snapshot.pop("investment_research", None)
+        snapshot["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        snapshot["finished_at"] = _now()
+        archive._save(snapshot)
+
+
+def _history_revision(archive, db):
+    # Snapshots and source identities are append-only. UI draft writes must not
+    # invalidate the expensive projection of multi-megabyte result payloads.
+    snapshots = db.execute("SELECT COUNT(*),MAX(seq) FROM snapshots").fetchone()
+    runs = tuple(db.execute("SELECT id,status FROM runs ORDER BY rowid DESC"))
+    documents = db.execute("SELECT COUNT(*),MAX(rowid) FROM documents").fetchone()
+    database = Path(archive.root) / "archive.sqlite3"
+    try:
+        stat = database.stat()
+        database_identity = (str(database.resolve()), stat.st_dev, stat.st_ino,
+                             getattr(stat, "st_birthtime_ns", None))
+    except OSError:
+        database_identity = str(database.resolve())
+    config = getattr(archive, "financial_config", None)
+    if config is not None:
+        try:
+            stat = Path(config).stat()
+            config = (str(Path(config).resolve()), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            config = None
+    return database_identity, snapshots, runs, documents, config
+
+
+def _history_summaries(archive):
+    with archive._db() as db:
+        revision = _history_revision(archive, db)
+        cached = getattr(archive, "_history_summaries_cache", None)
+        if cached is not None and cached[0] == revision:
+            return copy.deepcopy(cached[1])
+        fields = ("mode", "company", "created_at", "parent", "supersedes", "result_version", "research_submode",
+                  "old_document_id", "new_document_id", "stage", "revision_reason", "cutoff")
+        projections = ",".join(f"json_extract(s.value,'$.{field}')" for field in fields)
+        records = db.execute("SELECT r.id,r.status," + projections + ",json_extract(d.value,'$.meta.company') "
+            "FROM runs r JOIN snapshots s ON s.seq=(SELECT MAX(seq) FROM snapshots WHERE run_id=r.id) "
+            "LEFT JOIN documents d ON d.id=json_extract(s.value,'$.new_document_id') ORDER BY r.rowid DESC").fetchall()
+    summaries = []
+    for record in records:
+        row = {"id": record[0], "status": record[1], **dict(zip(fields, record[2:-1], strict=True))}
+        if row.get("company"):
+            row["company"] = json.loads(row["company"])
+        row["legacy_company"] = record[-1]
+        summaries.append(row)
+    summaries.extend(legacy_financial_runs(archive))
+    # A fresh check avoids retaining a projection if a background stage was
+    # saved while the slow query ran. The next read will retry against that stage.
+    with archive._db() as db:
+        if _history_revision(archive, db) == revision:
+            archive._history_summaries_cache = (revision, copy.deepcopy(summaries))
+    return summaries
+
+
+def analysis_runs(archive, *, company=None, mode=None):
+    rows = []
+    company_keys = ({company.get("code"), company.get("name"), company.get("short_name")} - {None, ""}
+        if isinstance(company, dict) else {company} if company else set())
+    for row in _history_summaries(archive):
+        if not row.get("mode"):
+            row.update(mode="research", research_submode="comparison", legacy=True, result_version=1,
+                company={"name": row.get("legacy_company") or "未知公司", "code": "", "exchange": ""})
+        row.pop("legacy_company", None)
+        names = {row["company"].get("name"), row["company"].get("short_name"), row["company"].get("code")} - {None, ""}
+        if (mode is None or row["mode"] == mode) and (not company_keys or company_keys & names):
+            rows.append(row)
+    return rows
+
+
+def legacy_financial_runs(archive):
+    """Index content-addressed old receipts without rewriting those artifacts."""
+    if archive.financial_config is None or not Path(archive.financial_config).is_file():
+        return []
+    config = json.loads(Path(archive.financial_config).read_text(encoding="utf-8"))
+    root = Path(archive.financial_config).resolve().parent
+    if not config.get("receipts_dir"):
+        return []
+    folder = (root / config["receipts_dir"]).resolve()
+    folder.relative_to(root)
+    with archive._db() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS legacy_analysis_index (id TEXT PRIMARY KEY,path TEXT NOT NULL,sha256 TEXT NOT NULL,value TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS workflow_index_state (key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        initialized = db.execute("SELECT value FROM workflow_index_state WHERE key='legacy_financial_initialized'").fetchone()
+        if initialized:
+            return _legacy_summaries(db)
+        indexed = {row[0] for row in db.execute("SELECT path FROM legacy_analysis_index")}
+    candidates = [*folder.glob("analysis-*.json"), *folder.glob("review-*.json")]
+    candidates.extend((root / "outputs" / "pdf-reading-v2").glob("*/record-*.json"))
+    for path in candidates:
+        if str(path) in indexed:
+            continue
+        try:
+            raw = path.read_bytes()
+            data = json.loads(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            if path.stem.startswith("analysis-") and path.stem[9:] != digest:
+                continue
+            kind = "analysis" if path.stem.startswith("analysis-") else "review" if path.stem.startswith("review-") else "reading"
+            source = data.get("source_review", {}) if kind == "analysis" else data
+            selection = source.get("selection", {})
+            company = selection.get("company", "")
+            filing_id = data.get("filing_id")
+            if kind == "reading":
+                from .domain import Document
+                from .pdf_reading import ReadingReceipt
+                if path.stem != "record-" + digest:
+                    continue
+                document = Document.model_validate(data["document"])
+                receipt = ReadingReceipt.model_validate(data["receipt"])
+                company = document.meta.company
+                row = {"document_id": document.id, "filing_id": path.parent.name, "analysis": {},
+                    "dimensions": {}, "notes": {}, "reading": receipt.model_dump(mode="json"), "receipt": {}, "issues": []}
+            else:
+                row = {"document_id": "", "filing_id": filing_id, "analysis": data if kind == "analysis" else {},
+                    "dimensions": data.get("dimensions") or {}, "notes": {}, "reading": {},
+                    "receipt": source, "issues": []}
+            if not company:
+                continue
+            identifier = "legacy-financial-" + hashlib.sha256((str(path)+digest).encode()).hexdigest()[:32]
+            created = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+            snapshot = {"id": identifier, "mode": "financial", "company": {"name": company, "code": "", "exchange": ""},
+                "status": "completed", "stage": "旧财务记录（只读兼容）", "legacy": True, "legacy_kind": kind,
+                "legacy_reference": {"path": str(path), "sha256": digest}, "result_version": 1,
+                "created_at": created, "findings": [], "errors": [], "source_ids": [], "parent": None,
+                "financial_result": {"reports": [row], "conclusions": [], "comparison": {},
+                    "issues": ["此为原有财务回执或阅读记录，未伪装成新版完整三阶段分析。"]}}
+            with archive._db() as db:
+                db.execute("INSERT OR IGNORE INTO legacy_analysis_index VALUES(?,?,?,?)",
+                    (identifier, str(path), digest, _json(snapshot)))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    with archive._db() as db:
+        db.execute("INSERT OR IGNORE INTO workflow_index_state VALUES('legacy_financial_initialized',?)", (_now(),))
+        return _legacy_summaries(db)
+
+
+def _legacy_summaries(db):
+    fields = ("mode", "company", "created_at", "parent", "result_version", "legacy_kind", "stage")
+    query = "SELECT id," + ",".join(f"json_extract(value,'$.{field}')" for field in fields)
+    query += " FROM legacy_analysis_index ORDER BY rowid DESC"
+    results = []
+    for record in db.execute(query):
+        row = {"id": record[0], **dict(zip(fields, record[1:], strict=True)), "status": "completed", "legacy": True}
+        row["company"] = json.loads(row["company"])
+        results.append(row)
+    return results
+
+
+def read_legacy(archive, run_id):
+    legacy_financial_runs(archive)
+    with archive._db() as db:
+        row = db.execute("SELECT value,path,sha256 FROM legacy_analysis_index WHERE id=?", (run_id,)).fetchone()
+    if row is None:
+        raise ValueError("旧财务记录不存在")
+    if _hash(Path(row[1])) != row[2]:
+        raise ValueError("旧财务记录内容与历史索引不一致，未显示可能被改变的结果")
+    return json.loads(row[0])
+
+
+def revise_analysis(archive, run_id, reason, request_id):
+    parent = archive.read(run_id)
+    if not parent.get("analysis_spec"):
+        return archive.reanalyze(run_id, request_id)
+    spec = copy.deepcopy(parent["analysis_spec"])
+    spec.pop("finding_id", None)
+    spec.pop("correction", None)
+    spec.update(parent=run_id, revision_reason=reason, request_id=request_id)
+    return submit_analysis(archive, spec)
+
+
+def fork_analysis(archive, run_id, finding_id, correction, request_id):
+    parent = archive.read(run_id)
+    spec = copy.deepcopy(parent["analysis_spec"])
+    spec.update(parent=run_id, finding_id=finding_id, correction=correction, revision_reason=correction,
+        request_id=request_id)
+    return submit_analysis(archive, spec)

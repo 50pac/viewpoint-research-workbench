@@ -552,7 +552,7 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
     cover_headings = {re.sub(r"\s+", "", line) for line in texts[0].splitlines()[:8]} if texts else set()
 
     def canonical(value):
-        return re.sub(r"(?:(?:股份有限公司|有限责任公司|有限公司|研究所|研究院|研究中心|研究部))+$", "", value)
+        return re.sub(r"(?:(?:股份有限公司|有限责任公司|有限公司|经济研究所|研究所|研究院|研究中心|研究部))+(?:整理)?$", "", value)
 
     def expected(value):
         return canonical(value) == issuer
@@ -567,8 +567,8 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
         if brand and line in cover_headings:
             strong.append(brand[1])
         if re.match(r"^(?:资料来源|数据来源|图表来源)[:：]", line):
-            final_credit = re.split(r"[，,：:;；]", line)[-1]
-            if re.fullmatch(r"[\u4e00-\u9fff]{2,12}(?:证券研究所|证券研究院|证券研究中心|证券研究部)", final_credit):
+            final_credit = re.split(r"[，,、：:;；]", line)[-1]
+            if re.fullmatch(r"[\u4e00-\u9fff]{2,12}证券(?:经济研究所|研究所|研究院|研究中心|研究部)(?:整理)?", final_credit):
                 credits.append(final_credit)
     strong.extend(re.findall(r"本报告由([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?|"
                              r"中金公司|申万宏源研究)(?:在|向|提供|发布|出具|编制|制作)", plain))

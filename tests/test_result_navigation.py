@@ -149,6 +149,7 @@ def test_trial_results_are_readonly_but_evidence_process_and_download_are_availa
 def test_single_report_with_zero_verified_facts_opens_nonempty_category(results):
     at = _open_query()
     at.selectbox(key="result-query-selected").set_value("production:b-research").run()
+    at.checkbox(key="b-research-full-workpaper").check().run()
     assert at.radio(key="b-research-single-category").value == "可能判断／待核"
     assert len([item for item in at.expander if item.label.startswith("研究观点 ")]) == 16
     assert any("已核实事实 0 条" in item.value and "可能判断／待核 16 条" in item.value for item in at.caption)

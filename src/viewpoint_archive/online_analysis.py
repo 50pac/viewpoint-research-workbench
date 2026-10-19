@@ -1,0 +1,445 @@
+"""Durable, bounded online acquisition followed by the existing analysis workflow.
+
+Every request owns its selection and progress. Saved originals and parser jobs
+are reused after an explicit retry; no local company is substituted on failure.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from .company_sources import Candidate, Company, MaterialDiscovery, download_candidate
+from .domain import DocumentMeta
+from .limits import MAX_BATCH_BYTES
+
+ACTIVE = {"queued", "running"}
+MODES = {"financial", "research", "comprehensive"}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _mapping(value):
+    return asdict(value) if is_dataclass(value) else dict(value)
+
+
+def _normalize(supplied):
+    spec = copy.deepcopy(supplied)
+    request = str(spec.get("request_id", "")).strip()
+    if not request or len(request) > 128:
+        raise ValueError("请为本次联网分析提供有效请求编号")
+    if spec.get("mode") not in MODES:
+        raise ValueError("请选择财报分析、研报分析或综合分析")
+    company = _mapping(spec.get("company") or {})
+    company = {key: str(company.get(key, "")).strip()
+               for key in ("name", "short_name", "code", "exchange", "org_id", "source_url")}
+    if not company["name"] or not re.fullmatch(r"\d{6}", company["code"]) or not company["exchange"]:
+        raise ValueError("请先通过官方公司目录选定公司、六位股票代码和交易所")
+    company["short_name"] = company["short_name"] or company["name"]
+    end = min(date.fromisoformat(str(spec.get("end_date") or date.today())),
+              date.fromisoformat(str(spec.get("cutoff") or date.today())), date.today())
+    cutoff = date.fromisoformat(str(spec.get("cutoff") or date.today()))
+    starts = {}
+    for key, days in (("financial_start", 1096), ("report_start", 365)):
+        start = date.fromisoformat(str(spec.get(key) or end - timedelta(days=days)))
+        if start > end:
+            raise ValueError("资料检索开始日期晚于截止日期")
+        starts[key] = str(start)
+    financial_count, report_count = int(spec.get("financial_count", 2)), int(spec.get("report_count", 2))
+    if financial_count not in {1, 2} or not 1 <= report_count <= 6:
+        raise ValueError("财报最多选两份，研报最多选六份")
+    return {"request_id": request, "mode": spec["mode"], "company": company,
+            "cutoff": str(cutoff), "end_date": str(end), **starts,
+            "financial_count": financial_count, "report_count": report_count}
+
+
+def _filing_period(candidate):
+    text = candidate.title + " " + candidate.period
+    if re.search(r"摘要|英文|English|港股|H股|境外|海外监管|取消|撤销|作废|提示性|更正公告|修订说明|董事会决议|审计报告", text, re.I):
+        return None
+    match = re.search(r"(20\d{2})\s*年?\s*(半年度|半年报|中报|第一季度|一季报|第三季度|三季报|年度|年报|Q[13]|H1)", text, re.I)
+    if not match:
+        return None
+    label = match[2].upper()
+    group = "H1" if label in {"半年度", "半年报", "中报", "H1"} else (
+        "Q1" if label in {"第一季度", "一季报", "Q1"} else (
+            "Q3" if label in {"第三季度", "三季报", "Q3"} else "FY"))
+    return int(match[1]), group
+
+
+class _Stopped(Exception):
+    pass
+
+
+class OnlineAnalysisManager:
+    """One durable queue per archive; network adapters are injectable for tests."""
+
+    def __init__(self, archive, library, *, discovery=None, downloader=None,
+                 timeout=900, poll_interval=0.2):
+        self.archive, self.library = archive, library
+        self.cache_dir = Path(archive.root) / "company-sources"
+        self.discovery = discovery or MaterialDiscovery(self.cache_dir)
+        self.downloader = downloader or download_candidate
+        self.timeout, self.poll_interval = max(0.01, float(timeout)), max(0.01, float(poll_interval))
+        self._guard = threading.RLock()
+        self._closed = False
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="online-analysis")
+        self._futures = []
+        with archive._db() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS online_analysis_jobs (
+                id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, spec TEXT NOT NULL,
+                status TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, value TEXT NOT NULL)""")
+            interrupted = db.execute("SELECT value FROM online_analysis_jobs WHERE status IN ('queued','running')").fetchall()
+            for (value,) in interrupted:
+                job = json.loads(value)
+                job.update(status="interrupted", stage="服务中断", updated_at=_now(),
+                           error="上次联网取材中断；已保存原件和解析记录保留，请重试继续。")
+                job["events"].append({"at": _now(), "stage": "服务中断", "message": job["error"]})
+                db.execute("UPDATE online_analysis_jobs SET status=?,value=? WHERE id=?",
+                           (job["status"], _json(job), job["id"]))
+
+    def get(self, identifier):
+        with self.archive._db() as db:
+            row = db.execute("SELECT value FROM online_analysis_jobs WHERE id=?", (identifier,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def jobs(self, company=None, mode=None):
+        with self.archive._db() as db:
+            rows = db.execute("SELECT value FROM online_analysis_jobs ORDER BY rowid DESC").fetchall()
+        result = [json.loads(value) for (value,) in rows]
+        if company:
+            if isinstance(company, dict) or is_dataclass(company):
+                expected = _mapping(company)
+                result = [job for job in result if all(not expected.get(key) or
+                    job["spec"]["company"].get(key) == expected[key] for key in ("code", "exchange"))
+                    and (expected.get("code") or expected.get("name") in {
+                        job["spec"]["company"]["name"], job["spec"]["company"]["short_name"]})]
+            else:
+                result = [job for job in result if str(company) in {
+                    *job["spec"]["company"].values(),
+                    f'{job["spec"]["company"]["exchange"]}:{job["spec"]["company"]["code"]}'}]
+        return [job for job in result if not mode or job["spec"]["mode"] == mode]
+
+    def _save(self, job):
+        job["updated_at"] = _now()
+        with self.archive._db() as db:
+            db.execute("UPDATE online_analysis_jobs SET status=?,value=? WHERE id=?",
+                       (job["status"], _json(job), job["id"]))
+
+    def _event(self, job, stage, message):
+        job["stage"] = stage
+        job["events"].append({"at": _now(), "stage": stage, "message": message})
+        self._save(job)
+
+    def submit(self, supplied):
+        spec = _normalize(supplied)
+        with self._guard, self.archive._db() as db:
+            if self._closed:
+                raise RuntimeError("联网资料队列已关闭")
+            previous = db.execute("SELECT id,spec FROM online_analysis_jobs WHERE request_id=?",
+                                  (spec["request_id"],)).fetchone()
+            if previous:
+                if previous[1] != _json(spec):
+                    raise ValueError("同一请求编号对应不同公司、模式或资料范围")
+                return previous[0]
+            identifier = uuid.uuid4().hex
+            job = {"id": identifier, "spec": spec, "status": "queued", "stage": "等待联网取材",
+                   "created_at": _now(), "updated_at": _now(), "attempt": 1,
+                   "candidates": {}, "materials": [], "events": [], "warnings": [], "gaps": [],
+                   "error": "", "analysis_run_id": ""}
+            db.execute("INSERT INTO online_analysis_jobs(id,request_id,spec,status,value) VALUES(?,?,?,?,?)",
+                       (identifier, spec["request_id"], _json(spec), "queued", _json(job)))
+        with self._guard:
+            if self._closed:
+                self.cancel(identifier)
+            else:
+                self._futures.append(self._pool.submit(self._work, identifier))
+        return identifier
+
+    def _cancelled(self, identifier):
+        if self._closed:
+            return True
+        with self.archive._db() as db:
+            row = db.execute("SELECT cancelled FROM online_analysis_jobs WHERE id=?", (identifier,)).fetchone()
+        return row is None or bool(row[0])
+
+    def _checkpoint(self, identifier, deadline):
+        if self._cancelled(identifier):
+            raise _Stopped("用户取消或服务关闭；已保存原件和解析记录保留。")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("联网取材或解析等待超过本次时限；已保存进度，可重试继续。")
+
+    def cancel(self, identifier):
+        with self._guard:
+            job = self.get(identifier)
+            if not job or job["status"] not in ACTIVE:
+                return
+            with self.archive._db() as db:
+                db.execute("UPDATE online_analysis_jobs SET cancelled=1 WHERE id=?", (identifier,))
+            for material in job["materials"]:
+                if material.get("material_job_id") and material.get("status") != "ready":
+                    self.library.cancel(material["material_job_id"])
+            if job["status"] == "queued":
+                job.update(status="cancelled", stage="已取消", error="用户取消；原件继续保留。")
+                self._event(job, "已取消", job["error"])
+
+    def retry(self, identifier):
+        with self._guard:
+            job = self.get(identifier)
+            if self._closed:
+                raise RuntimeError("联网资料队列已关闭")
+            if not job or job["status"] not in {"failed", "interrupted", "cancelled"}:
+                raise ValueError("仅失败、中断或取消的联网取材可重试")
+            with self.archive._db() as db:
+                db.execute("UPDATE online_analysis_jobs SET cancelled=0 WHERE id=?", (identifier,))
+            previous_error = job["error"]
+            job.update(status="queued", stage="等待继续", error="", attempt=job["attempt"] + 1)
+            self._event(job, "等待继续", "已请求重试，将复用已保存原件和解析记录。" +
+                        (f"上次中断原因：{previous_error}" if previous_error else ""))
+            self._futures.append(self._pool.submit(self._work, identifier))
+            return identifier
+
+    def _search(self, job, kind, deadline):
+        self._checkpoint(job["id"], deadline)
+        spec, company = job["spec"], Company(**job["spec"]["company"])
+        if not job["candidates"].get(kind):
+            self._event(job, "检索财报" if kind == "disclosure" else "检索研报",
+                        "正在查询所选公司的官方披露或公开研报目录。")
+            result = self.discovery.search(company, kind=kind,
+                start_date=date.fromisoformat(spec["financial_start" if kind == "disclosure" else "report_start"]),
+                end_date=date.fromisoformat(spec["end_date"]), cutoff=date.fromisoformat(spec["cutoff"]), limit=50)
+            self._checkpoint(job["id"], deadline)
+            job["warnings"] = list(dict.fromkeys([*job["warnings"], *result.warnings]))
+            eligible, excluded = [], 0
+            for value in result.candidates:
+                candidate = value if isinstance(value, Candidate) else Candidate(**value)
+                start = spec["financial_start" if kind == "disclosure" else "report_start"]
+                try:
+                    published = date.fromisoformat(candidate.published_at)
+                except (ValueError, TypeError):
+                    excluded += 1
+                    continue
+                valid = (candidate.company_id == company.id and candidate.code == company.code
+                         and candidate.exchange == company.exchange and candidate.kind == kind
+                         and date.fromisoformat(start) <= published <= date.fromisoformat(spec["end_date"])
+                         and candidate.fulltext_available is not False
+                         and bool(candidate.source_url) and (kind != "report" or bool(candidate.institution.strip()))
+                         and (kind != "disclosure" or _filing_period(candidate)))
+                if valid:
+                    eligible.append(candidate)
+                else:
+                    excluded += 1
+            unique = {candidate.id: candidate for candidate in eligible}
+            ordered = sorted(unique.values(), key=lambda row: (row.published_at, row.id), reverse=True)
+            if kind == "disclosure":
+                ordered.sort(key=lambda row: (_filing_period(row)[0],
+                    {"Q1": 1, "H1": 2, "Q3": 3, "FY": 4}[_filing_period(row)[1]], row.published_at), reverse=True)
+            elif len(ordered) > 1:
+                other = next((row for row in ordered[1:] if row.institution != ordered[0].institution), None)
+                if other:
+                    ordered.remove(other)
+                    ordered.insert(1, other)
+            job["candidates"][kind] = [asdict(candidate) for candidate in ordered]
+            if excluded:
+                job["warnings"].append(f"已排除 {excluded} 份公司、日期、类型不匹配或仅有摘要的候选资料。")
+            self._save(job)
+        return [Candidate(**value) for value in job["candidates"][kind]]
+
+    def _material(self, job, candidate, deadline):
+        self._checkpoint(job["id"], deadline)
+        material = next((row for row in job["materials"] if row["candidate"]["id"] == candidate.id), None)
+        if material is None:
+            material = {"candidate": asdict(candidate), "status": "pending", "message": "等待获取全文"}
+            job["materials"].append(material)
+        if material.get("document_id") and material["status"] == "ready":
+            return material
+        try:
+            # Reconcile a parser job written immediately before a process interruption.
+            parser_job = self.library.get(material["material_job_id"]) if material.get("material_job_id") else None
+            if parser_job is None:
+                parser_job = next((row for row in self.library.jobs() if
+                    row.get("provenance", {}).get("online_analysis_id") == job["id"] and
+                    row.get("provenance", {}).get("candidate_id") == candidate.id), None)
+            if parser_job is None:
+                self._event(job, "下载与核验", f"正在获取并核验《{candidate.title}》。")
+                downloaded = self.downloader(candidate, Path(self.archive.root) / "online-sources",
+                    deadline=deadline, cancelled=lambda: self._cancelled(job["id"]), cache_dir=self.cache_dir)
+                self._checkpoint(job["id"], deadline)
+                metadata = DocumentMeta.model_validate(downloaded.metadata)
+                source_path = Path(downloaded.path).resolve()
+                if not source_path.is_relative_to(Path(self.archive.root).resolve()):
+                    raise ValueError("联网原件未保存在本项目资料库中")
+                provenance = dict(downloaded.provenance, online_analysis_id=job["id"], candidate_id=candidate.id)
+                material.update(status="downloaded", path=source_path.relative_to(Path(self.archive.root).resolve()).as_posix(),
+                    provenance=provenance, metadata=metadata.model_dump(mode="json"),
+                    bytes=source_path.stat().st_size, message="原件已保存，正在核验公司和公开日期")
+                self._save(job)
+                aliases = {job["spec"]["company"]["name"], job["spec"]["company"]["short_name"]}
+                if metadata.company not in aliases or metadata.kind != candidate.kind:
+                    raise ValueError("下载原文的公司或资料类型与所选目标不一致")
+                if metadata.published_at is None or metadata.date_conflict:
+                    raise ValueError("原文发布日期缺失或与目录冲突，未进入分析")
+                if not date.fromisoformat(job["spec"]["financial_start" if candidate.kind == "disclosure" else "report_start"]) <= metadata.published_at <= date.fromisoformat(job["spec"]["end_date"]):
+                    raise ValueError("原文核验后的发布日期超出本次资料范围或历史截止日")
+                parser_job = self.library.enqueue_batch([{"name": Path(downloaded.path).name,
+                    "path": downloaded.path, "metadata": metadata.model_dump(mode="json"),
+                    "provenance": provenance}])[0]
+            material.update(material_job_id=parser_job["id"], status="parsing", message="正在解析原文并保存证据位置")
+            self._event(job, "解析入库", f"正在解析《{candidate.title}》，已保存的原件可供追溯。")
+            if parser_job["status"] in {"interrupted", "cancelled", "failed"}:
+                old_path = Path(parser_job["path"]) if parser_job.get("path") else None
+                if old_path and not old_path.is_file() and material.get("path") and material.get("metadata"):
+                    restored_path = (Path(self.archive.root) / material["path"]).resolve()
+                    if not restored_path.is_relative_to(Path(self.archive.root).resolve()) or not restored_path.is_file():
+                        raise ValueError("迁移后的原件尚未恢复，请先恢复资料快照或重新获取原件")
+                    material.setdefault("previous_material_job_ids", []).append(parser_job["id"])
+                    parser_job = self.library.enqueue_batch([{"name": restored_path.name, "path": restored_path,
+                        "metadata": material["metadata"], "provenance": material["provenance"]}])[0]
+                    material["material_job_id"] = parser_job["id"]
+                    self._save(job)
+                else:
+                    parser_job = self.library.retry(parser_job["id"])
+            while parser_job["status"] in {"saving", "queued", "parsing"}:
+                self._checkpoint(job["id"], deadline)
+                time.sleep(min(self.poll_interval, max(0.001, deadline - time.monotonic())))
+                parser_job = self.library.get(parser_job["id"])
+                if not parser_job:
+                    raise ValueError("资料解析任务丢失；原件保留，请重试")
+            self._checkpoint(job["id"], deadline)
+            if parser_job["status"] != "completed" or not parser_job.get("document_id"):
+                raise ValueError(parser_job.get("error") or "全文解析未完成")
+            material.update(status="ready", document_id=parser_job["document_id"], message="全文已解析，可进入分析",
+                            bytes=parser_job.get("bytes", material.get("bytes", 0)),
+                            sha256=parser_job.get("sha256", ""), gaps=parser_job.get("gaps", []))
+            if material["gaps"]:
+                job["gaps"].extend(f'《{candidate.title}》：{gap}' for gap in material["gaps"])
+            self._save(job)
+            return material
+        except (_Stopped, TimeoutError):
+            raise
+        except Exception as error:
+            material.update(status="failed", message=str(error))
+            material.setdefault("failures", []).append({"at": _now(), "attempt": job["attempt"], "message": str(error)})
+            self._event(job, "候选资料未就绪", f"《{candidate.title}》：{error}。将检查其余合格候选。")
+            return None
+
+    def _collect(self, job, kind, count, deadline):
+        candidates = self._search(job, kind, deadline)
+        selected, seen_hashes, main_period, attempted = [], set(), None, 0
+        # A finite candidate budget prevents a stream of broken links extending a run indefinitely.
+        for candidate in candidates:
+            if kind == "disclosure" and main_period:
+                period = _filing_period(candidate)
+                if period[1] != main_period[1] or period[0] >= main_period[0]:
+                    continue
+            if attempted >= max(12, count * 3):
+                break
+            attempted += 1
+            material = self._material(job, candidate, deadline)
+            if material is None:
+                continue
+            digest = material.get("sha256") or material.get("provenance", {}).get("sha256")
+            if material["document_id"] in selected or (digest and digest in seen_hashes):
+                material.update(message="与已选原文重复，未作为独立材料比较")
+                self._save(job)
+                continue
+            job["selected_bytes"] = job.get("selected_bytes", 0) + material.get("bytes", 0)
+            if job["selected_bytes"] > MAX_BATCH_BYTES:
+                raise ValueError("本次选定资料合计超过 1GB，尚未开始分析；原件保留，请减少资料数量后新建分析。")
+            selected.append(material["document_id"])
+            if digest:
+                seen_hashes.add(digest)
+            if kind == "disclosure" and main_period is None:
+                main_period = _filing_period(candidate)
+            if len(selected) >= count:
+                break
+        label = "完整财报" if kind == "disclosure" else "研报全文"
+        if not selected:
+            raise ValueError(f"未取得可用的{label}，尚未开始分析。请检查网络、调整日期或上传原件。")
+        if len(selected) < count:
+            reason = "同类型跨年的可比财报不足，不将季度与年度混作同比" if kind == "disclosure" else "其余候选未取得或核验通过全文"
+            job["gaps"].append(f"计划 {count} 份{label}，实际可用 {len(selected)} 份；{reason}。已按实际资料开展分析。")
+        if len(selected) == 1:
+            job["warnings"].append("当前仅有一篇研报，开展单篇观点与依据分析，不制造前后变化。" if kind == "report"
+                                   else "当前仅有一份财报，本次不进行两份财报之间的跨期比较。")
+        return selected
+
+    def _work(self, identifier):
+        job = self.get(identifier)
+        deadline = time.monotonic() + self.timeout
+        try:
+            self._checkpoint(identifier, deadline)
+            job.update(status="running", error="", selected_bytes=0)
+            self._save(job)
+            spec = job["spec"]
+            financial, reports = [], []
+            if spec["mode"] in {"financial", "comprehensive"}:
+                financial = self._collect(job, "disclosure", spec["financial_count"], deadline)
+            if spec["mode"] in {"research", "comprehensive"}:
+                reports = self._collect(job, "report", spec["report_count"], deadline)
+            self._checkpoint(identifier, deadline)
+            self._event(job, "创建分析任务", "合格全文已入库，正在进入本次独立分析与复核。")
+            # Stable identity also covers a crash after submit_analysis but before saving the run id.
+            with self._guard:
+                self._checkpoint(identifier, deadline)
+                requested_financial = spec["financial_count"] if spec["mode"] != "research" else 0
+                requested_reports = spec["report_count"] if spec["mode"] != "financial" else 0
+                summary = (f"本次联网取材计划财报 {requested_financial} 份、研报 {requested_reports} 份；"
+                           f"实际进入分析的全文为财报 {len(financial)} 份、研报 {len(reports)} 份。")
+                notes = list(dict.fromkeys([summary,
+                    *(gap for gap in job["gaps"] if gap.startswith("计划")), *job["warnings"]]))
+                run_id = self.archive.submit_analysis({"request_id": f"online-analysis:{identifier}",
+                    "mode": spec["mode"], "company": spec["company"], "cutoff": spec["cutoff"],
+                    "financial_document_ids": financial, "report_document_ids": reports,
+                    "online_acquisition": {"job_id": identifier,
+                        "requested_financial_count": requested_financial,
+                        "requested_report_count": requested_reports,
+                        "notes": [note[:4000] for note in notes[:40]]}})
+                job.update(status="completed", analysis_run_id=run_id, error="",
+                           financial_document_ids=financial, report_document_ids=reports)
+                job["gaps"] = list(dict.fromkeys(job["gaps"]))
+                job["warnings"] = list(dict.fromkeys(job["warnings"]))
+                self._event(job, "已转入分析", "资料获取与解析完成；分析进度和结果请查看本次结果与复核。")
+        except Exception as error:
+            cancelled = isinstance(error, _Stopped) or self._cancelled(identifier)
+            job.update(status="cancelled" if cancelled else "failed", stage="已取消" if cancelled else "取材受阻",
+                       error=str(error))
+            for material in job["materials"]:
+                if material.get("material_job_id") and material.get("status") != "ready":
+                    self.library.cancel(material["material_job_id"])
+            self._event(job, job["stage"], job["error"])
+
+    def wait_idle(self, timeout=60):
+        end = time.monotonic() + timeout
+        for future in list(self._futures):
+            future.result(timeout=max(0.01, end - time.monotonic()))
+
+    def close(self, wait=True):
+        with self._guard:
+            if not self._closed:
+                self._closed = True
+                for job in self.jobs():
+                    if job["status"] in ACTIVE:
+                        self.cancel(job["id"])
+        self._pool.shutdown(wait=wait, cancel_futures=True)
+
+
+def get_online_analysis_manager(archive, library):
+    """Cache on the same archive as the existing material parser queue."""
+    with archive._guard:
+        if not hasattr(archive, "_online_analysis"):
+            archive._online_analysis = OnlineAnalysisManager(archive, library)
+        return archive._online_analysis

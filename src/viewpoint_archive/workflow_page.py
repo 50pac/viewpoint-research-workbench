@@ -102,12 +102,17 @@ def _company_picker(archive, store):
                     st.warning(warning)
                 if found:
                     rows = found + rows
-                    store.save("global", query=query, company_candidates=found, company=found[0])
+                    store.save("global", query=query, company_candidates=found, company=found[0],
+                               company_confirmation_required=len(found) > 1,
+                               company_search_unresolved=False,
+                               confirmed_company_key=company_key(found[0]) if len(found) == 1 else None)
                     saved = found[0]
                     st.session_state.pop("workflow-company", None)
                 else:
+                    store.save("global", query=query, company_search_unresolved=True)
                     st.info("没有找到匹配的 A 股公司。可以继续使用已有公司资料，或检查代码与名称。")
             except Exception as exc:
+                store.save("global", query=query, company_search_unresolved=True)
                 st.warning(f"公司目录暂时不可用：{exc}。已有本地公司仍可选择。")
     choices = {}
     for row in rows:
@@ -123,11 +128,165 @@ def _company_picker(archive, store):
                             format_func=lambda key: _company_label(choices[key]), key="workflow-company")
     company = choices[selected]
     store.save("global", company=company)
+    latest = store.read("global")
+    if latest.get("company_search_unresolved") or (latest.get("company_confirmation_required") and latest.get("confirmed_company_key") != selected):
+        st.warning("这次搜索尚未匹配到公司，上方仍保留此前选择。请重新搜索，或明确确认继续分析当前公司。"
+                   if latest.get("company_search_unresolved") else
+                   "搜索匹配到多家公司。请核对上方公司全称、股票代码和交易所，再确认目标，避免取错资料。")
+        if st.button("确认以上目标公司", key="workflow-confirm-company"):
+            store.save("global", confirmed_company_key=selected, company_search_unresolved=False)
+            st.rerun()
     if company.get("verified") is False:
-        st.caption("当前公司身份来自本地资料，尚未取得官方目录核验。")
+        st.caption("当前已匹配公司代码，但公司全称尚未核验。请重新搜索核验后使用一键联网分析。"
+                   if company.get("source_url") else "当前公司身份来自本地资料，尚未取得官方目录核验。")
     if not company.get("code"):
         st.caption("当前使用资料库中的公司名称；联网找资料前，请搜索并选择带股票代码的匹配项。")
     return company
+
+
+def _company_selection_confirmed(company, store):
+    draft = store.read("global")
+    return not draft.get("company_search_unresolved") and (
+        not draft.get("company_confirmation_required") or draft.get("confirmed_company_key") == company_key(company))
+
+
+def _online_company_ready(company, store):
+    identity = bool(company.get("code") and company.get("exchange") and company.get("verified") is not False)
+    return identity and _company_selection_confirmed(company, store)
+
+
+def _automatic_material_progress(archive, company, mode, store, key):
+    """Poll only durable job records; rendering never starts network work."""
+    from .online_analysis import get_online_analysis_manager
+
+    try:
+        manager = get_online_analysis_manager(archive, _library(archive))
+        jobs = manager.jobs(company=company, mode=mode)
+    except Exception as exc:
+        st.warning(f"联网任务记录暂时无法读取：{exc}。仍可自主上传或手动选择资料。")
+        return
+    if not jobs:
+        return
+    by_id = {row["id"]: row for row in jobs}
+    draft = store.read(key)
+    widget = key + "-online-job"
+    if st.session_state.get(widget) not in by_id:
+        st.session_state[widget] = draft.get("selected_online_job") if draft.get("selected_online_job") in by_id else jobs[0]["id"]
+
+    def label(identifier):
+        row = by_id[identifier]
+        status = "已转入分析" if row.get("status") == "completed" else STATUS.get(row.get("status"), "处理中")
+        return f"{str(row.get('created_at') or '')[:16].replace('T', ' ')} · {status} · {identifier[:8]}"
+
+    selected = st.selectbox("本公司、本模式的联网取材记录", list(by_id), format_func=label, key=widget)
+    store.save(key, selected_online_job=selected)
+    try:
+        job = manager.get(selected)
+    except Exception as exc:
+        st.warning(f"这份联网取材记录暂时无法读取：{exc}。可刷新后重试。")
+        return
+    if not job:
+        st.warning("这份联网取材记录暂时无法读取，可刷新后重试。")
+        return
+    active = job.get("status") not in TERMINAL
+    if st.session_state.get(key + "-online-polling", False) != active:
+        st.session_state[key + "-online-polling"] = active
+        st.rerun()
+    stage = str(job.get("stage") or "等待联网取材")
+    if active:
+        st.info(stage + "。可切换页面或公司，任务在后台继续；刷新后仍可恢复。")
+    elif job.get("status") == "completed":
+        st.success("原文取材与解析已完成，已转入" + MODES[mode] + "。这表示分析任务已创建，结论以该任务结果为准。")
+    elif job.get("status") == "cancelled":
+        st.info("本次联网取材已取消。已保存的原件和此前分析记录继续保留。")
+    else:
+        st.warning("本次联网取材未完整完成：" + str(job.get("error") or stage))
+    for warning in dict.fromkeys([*(job.get("warnings") or []), *(job.get("gaps") or [])]):
+        st.warning(str(warning))
+    material_rows = []
+    material_status = {"downloaded": "原文已下载", "parsing": "正在解析", "ready": "已入库", "rejected": "核验未通过", "failed": "未完成"}
+    for material in job.get("materials") or []:
+        candidate = material.get("candidate") or {}
+        material_rows.append({"资料": candidate.get("title") or "所选原文", "发布机构": candidate.get("institution") or "原文待核",
+            "原文公开日期": (material.get("metadata") or {}).get("published_at") or "原文待核",
+            "目录日期": candidate.get("published_at") or "日期未明", "来源": candidate.get("source_name") or "公开来源",
+            "状态": material_status.get(material.get("status"), "处理中"), "说明": material.get("message") or ""})
+    if material_rows:
+        st.dataframe(material_rows, hide_index=True, width="stretch")
+    with st.expander("查看本次取材过程与来源"):
+        for event in (job.get("events") or [])[-20:]:
+            st.write(str(event.get("message") or event.get("stage") or "已记录处理进度"))
+        for material in job.get("materials") or []:
+            candidate = material.get("candidate") or {}
+            if candidate.get("source_url"):
+                st.link_button("查看来源 · " + str(candidate.get("title") or "原文"), candidate["source_url"])
+    run_id = job.get("analysis_run_id")
+    if run_id:
+        if draft.get("auto_open_online_job") == selected and _company_selection_confirmed(company, store):
+            store.save(key, auto_open_online_job=None)
+            st.session_state["workflow-next-run"] = run_id
+            st.rerun()
+        if st.button("查看本次结果与复核", key=key + "-online-result"):
+            st.session_state["workflow-next-run"] = run_id
+            st.rerun()
+    left, right = st.columns(2)
+    if left.button("取消本次联网取材", disabled=not active, key=key + "-online-cancel"):
+        manager.cancel(selected)
+        store.save(key, auto_open_online_job=None)
+        st.rerun()
+    if right.button("重试本次联网取材", disabled=job.get("status") not in {"failed", "cancelled", "interrupted", "blocked"}, key=key + "-online-retry"):
+        try:
+            new_id = manager.retry(selected)
+            store.save(key, selected_online_job=new_id, auto_open_online_job=new_id)
+            st.session_state.pop(widget, None)
+            st.rerun()
+        except Exception as exc:
+            st.error(f"本次取材暂不能重试：{exc}")
+    if st.button("刷新联网进度", key=key + "-online-refresh"):
+        st.rerun()
+
+
+def _automatic_materials(archive, company, mode, store, key, cutoff):
+    """Explicit one-click consent, bounded selection, and durable background progress."""
+    from .online_analysis import get_online_analysis_manager
+
+    draft = store.read(key)
+    with st.container(border=True, key=key + "-automatic-materials"):
+        st.markdown("**陌生公司也可直接开始：联网获取原文并分析**")
+        st.caption("财报从巨潮官方披露获取；研报通过东方财富公开渠道寻找全文，区分转载平台与原始券商，分别核验公司、发布机构与日期。摘要不会冒充全文。")
+        st.caption("默认检索截止日前近三年财报、近十二个月研报；只下载本次限定数量的适用原文。每篇研报仍遵守自身公开日的证据截止规则。")
+        left, right = st.columns(2)
+        financial_count, report_count = 2, 2
+        if mode != "research":
+            financial_count = left.selectbox("自动获取财报数量", [1, 2], index=0 if draft.get("online_financial_count") == 1 else 1,
+                format_func=lambda value: "1 份：主财报" if value == 1 else "2 份：主财报与可比财报", key=key + "-online-financial-count")
+        if mode != "financial":
+            count_options = [1, 2, 3, 4, 5, 6]
+            report_count = right.selectbox("自动获取研报数量", count_options,
+                index=count_options.index(draft.get("online_report_count", 2)) if draft.get("online_report_count", 2) in count_options else 1,
+                format_func=lambda value: f"{value} 份" + ("：单篇解读" if value == 1 else "：比较观点与机构意见"),
+                key=key + "-online-report-count")
+        ready = _online_company_ready(company, store)
+        if not ready:
+            st.info("先搜索并选定带股票代码和交易所的公司；匹配多家公司时，请先确认准确目标。")
+        if st.button("一键联网取材并开始" + MODES[mode], type="primary", disabled=not ready,
+                     key=key + "-online-auto-start", width="stretch"):
+            spec = {"mode": mode, "company": company, "cutoff": cutoff.isoformat(),
+                    "financial_count": financial_count, "report_count": report_count}
+            request_id = draft.get("pending_online_request") if draft.get("pending_online_spec") == spec else None
+            request_id = request_id or uuid.uuid4().hex
+            store.save(key, pending_online_request=request_id, pending_online_spec=spec, online_financial_count=financial_count,
+                       online_report_count=report_count, cutoff=cutoff.isoformat())
+            try:
+                manager = get_online_analysis_manager(archive, _library(archive))
+                job_id = manager.submit({"request_id": request_id, **spec})
+                store.save(key, selected_online_job=job_id, auto_open_online_job=job_id, pending_online_request=None)
+                st.session_state.pop(key + "-online-job", None)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"联网取材任务未能登记：{exc}。可重试同一次请求，尚未启动重复分析。")
+        interval = "2s" if st.session_state.get(key + "-online-polling", False) else None
+        st.fragment(run_every=interval)(_automatic_material_progress)(archive, company, mode, store, key)
 
 
 def _material_rows(archive, company):
@@ -178,6 +337,7 @@ def _online(archive, company, mode, key):
     from .company_sources import MaterialDiscovery, candidate_from_url, download_candidate
     store = DraftStore(archive)
     draft = store.read(key)
+    selection_confirmed = _company_selection_confirmed(company, store)
     if not company.get("code"):
         st.info("先在上方搜索并选定有股票代码的公司，即可查找网上资料。")
         return
@@ -189,7 +349,7 @@ def _online(archive, company, mode, key):
     start = left.date_input("发布日期从", value=today - timedelta(days=365 if kind == "report" else 365 * 3),
                            key=key + "-online-start-" + kind)
     end = right.date_input("发布日期至", value=today, key=key + "-online-end-" + kind)
-    if st.button("查找公开资料", key=key + "-search-online"):
+    if st.button("查找公开资料", disabled=not selection_confirmed, key=key + "-search-online"):
         try:
             with st.spinner("正在查找公开原文候选…"):
                 result = MaterialDiscovery(archive.root / "online-cache").search(
@@ -205,7 +365,7 @@ def _online(archive, company, mode, key):
             title = st.text_input("资料标题", key=key + "-url-title")
             issued = st.date_input("原文公开日期", value=today, key=key + "-url-date")
             issuer = st.text_input("原始发布机构", key=key + "-url-issuer")
-            if st.form_submit_button("加入候选资料"):
+            if st.form_submit_button("加入候选资料", disabled=not selection_confirmed):
                 try:
                     candidate = _dict(candidate_from_url(company, url, kind=kind, title=title,
                                                          published_at=issued, institution=issuer))
@@ -231,7 +391,7 @@ def _online(archive, company, mode, key):
                             key=key + "-download-choices")
     store.save(key, download_choices=chosen)
     st.caption("追踪观点变化可选同一券商的连续研报；比较机构意见可选不同券商的报告。转载平台与原始发布机构分别记录，正文分析使用完整原文。")
-    if st.button("下载选定资料并解析", disabled=not chosen, key=key + "-download"):
+    if st.button("下载选定资料并解析", disabled=not chosen or not selection_confirmed, key=key + "-download"):
         if len(chosen) > 20:
             st.error("单批最多 20 份，请减少选择。")
             return
@@ -288,10 +448,11 @@ def _queue(archive, company, key):
         st.rerun()
 
 
-def _select_documents(archive, company, mode, store, key):
+def _select_documents(archive, company, mode, store, key, cutoff=None):
     docs = _material_rows(archive, company)
     draft = store.read(key)
-    cutoff = st.date_input("本次分析截止日", value=date.fromisoformat(draft.get("cutoff", date.today().isoformat())), key=key + "-cutoff")
+    if cutoff is None:
+        cutoff = st.date_input("本次分析截止日", value=date.fromisoformat(draft.get("cutoff", date.today().isoformat())), key=key + "-cutoff")
     st.caption("研报观点的证据另外受该篇报告公开日约束；后来的财报不会用于证明此前研报已经知道的事实。")
     labels = {d.id: f"{d.meta.published_at or '日期未明'} · {d.meta.institution} · {d.meta.title}" for d in docs}
     online = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
@@ -347,7 +508,7 @@ def _select_documents(archive, company, mode, store, key):
     ready = bool(financial_ids) if mode == "financial" else bool(report_ids) if mode == "research" else bool(financial_ids and report_ids)
     if not docs:
         st.info("该公司尚无已解析的资料。可从上方上传，或联网选定原文。")
-    if st.button("开始" + MODES[mode], type="primary", disabled=not ready, key=key + "-start"):
+    if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
         request = store.read(key).get("pending_request") or uuid.uuid4().hex
         store.save(key, pending_request=request)
         try:
@@ -662,6 +823,13 @@ def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None)
         st.caption("父任务：" + snapshot["parent"] + "；原结果仍可查看与导出。")
     if snapshot.get("revision_reason"):
         st.caption("本次修订原因：" + snapshot["revision_reason"])
+    acquisition_notes = (snapshot.get("online_acquisition") or {}).get("notes") or []
+    if acquisition_notes:
+        st.caption("联网取材范围：" + acquisition_notes[0])
+        if len(acquisition_notes) > 1:
+            with st.expander("本次联网取材的限制与原文范围"):
+                for note in acquisition_notes[1:]:
+                    st.write(note)
     from .research_review import ANALYSIS_VERSION
     saved_version = (snapshot.get("analysis_revision") or {}).get("version")
     if saved_version and saved_version != ANALYSIS_VERSION:
@@ -916,6 +1084,9 @@ def workflow_page(archive, callbacks):
     render_steps(1)
     st.subheader("资料准备")
     st.caption("上传资料与网上原文共用资料库；每次分析只使用本次选定的材料与版本。")
+    cutoff = st.date_input("本次分析截止日", value=date.fromisoformat(draft.get("cutoff", date.today().isoformat())), key=key + "-cutoff")
+    store.save(key, cutoff=cutoff.isoformat())
+    _automatic_materials(archive, company, mode, store, key, cutoff)
     upload_tab, online_tab = st.tabs(["自主上传", "联网找资料"])
     with upload_tab:
         _uploads(archive, company, key)
@@ -923,4 +1094,4 @@ def workflow_page(archive, callbacks):
         _online(archive, company, mode, key)
     _queue(archive, company, key)
     st.subheader("选定资料并开始分析")
-    _select_documents(archive, company, mode, store, key)
+    _select_documents(archive, company, mode, store, key, cutoff=cutoff)

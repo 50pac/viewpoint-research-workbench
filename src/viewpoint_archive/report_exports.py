@@ -296,6 +296,9 @@ def metadata_lines(snapshot):
         lines.append("父任务：" + _text(snapshot["parent"]))
     if snapshot.get("revision_reason"):
         lines.append("本次修订原因：" + _text(snapshot["revision_reason"]))
+    acquisition_notes = (snapshot.get("online_acquisition") or {}).get("notes") or []
+    if acquisition_notes:
+        lines.append("联网取材范围：" + _text(acquisition_notes[0]))
     return lines
 
 

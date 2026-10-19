@@ -125,7 +125,7 @@ def normalize_spec(archive, supplied):
                 raise ValueError("请填写 1–4000 字的具体复核意见")
     else:
         reason = ""
-    return {"workflow_version": 2, "mode": mode, "company": company, "cutoff": str(cutoff),
+    normalized = {"workflow_version": 2, "mode": mode, "company": company, "cutoff": str(cutoff),
             "financial_document_ids": financial, "report_document_ids": reports,
             "supporting_document_ids": supporting,
             "research_submode": submode,
@@ -133,6 +133,22 @@ def normalize_spec(archive, supplied):
             "finding_id": spec.get("finding_id"), "correction": spec.get("correction", ""),
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    acquisition = spec.get("online_acquisition")
+    if acquisition is not None:
+        if not isinstance(acquisition, dict) or not re.fullmatch(r"[0-9a-f]{32}", str(acquisition.get("job_id", ""))):
+            raise ValueError("联网取材记录编号无效")
+        notes = acquisition.get("notes", [])
+        if (not isinstance(notes, list) or len(notes) > 40
+                or any(not isinstance(note, str) or not 1 <= len(note) <= 4000 for note in notes)):
+            raise ValueError("联网取材范围说明格式无效")
+        counts = {}
+        for key, maximum in (("requested_financial_count", 2), ("requested_report_count", MAX_RESEARCH_REPORTS)):
+            value = acquisition.get(key, 0)
+            if type(value) is not int or not 0 <= value <= maximum:
+                raise ValueError("联网取材计划数量无效")
+            counts[key] = value
+        normalized["online_acquisition"] = {"job_id": acquisition["job_id"], **counts, "notes": list(dict.fromkeys(notes))}
+    return normalized
 
 
 def submit_analysis(archive, spec):
@@ -168,6 +184,12 @@ def submit_analysis(archive, spec):
             "schema_version": 4, "viewpoint_contract": "atomic-v2", "pairing_rejections": [],
             "source_checks": [], "limitations": [], "stages": {}, "supersedes": None,
             "analysis_revision": analysis_revision()}
+        if spec.get("online_acquisition"):
+            snapshot["online_acquisition"] = copy.deepcopy(spec["online_acquisition"])
+            # Keep actual shortages in exports; successful selection counts are
+            # metadata rather than additional research findings or review gaps.
+            snapshot["limitations"].extend(note for note in spec["online_acquisition"]["notes"][1:]
+                if any(term in note for term in ("实际可用", "当前仅有", "未取得", "待核验", "可比财报不足")))
         value = _json(snapshot)
         db.execute("INSERT INTO runs(id,request_id,spec,budget_root,status) VALUES(?,?,?,?,?)",
             (identifier, spec["request_id"], _json(spec), budget_root, "queued"))

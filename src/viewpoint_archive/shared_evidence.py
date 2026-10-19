@@ -533,6 +533,8 @@ def _restore_blocked_legacy_evidence(finding):
 
 
 def attach_shared_evidence(snapshot, documents):
+    from .analysis_planning import fact_statement_scope_gaps
+
     ledger = build_shared_ledger(snapshot, documents)
     snapshot["shared_fact_ledger"] = ledger
     for finding in snapshot.get("findings") or []:
@@ -541,6 +543,19 @@ def attach_shared_evidence(snapshot, documents):
         finding["shared_fact_checks"] = [check for checks, _ in reviews for check in checks]
         finding["shared_fact_blocks"] = [block for _, blocks in reviews for block in blocks]
         _restore_blocked_legacy_evidence(finding)
+        for evidence in finding.get("evidence") or []:
+            point = finding.get(evidence.get("side")) or {}
+            gaps = fact_statement_scope_gaps(point)
+            if gaps and evidence.get("status") == "supports":
+                # Preserve the original claim assessment, citations and statement.
+                # Only the scope-wide certification is withheld downstream.
+                evidence.setdefault("statement_scope_original", {key: copy.deepcopy(evidence.get(key))
+                    for key in ("status", "explanation", "follow_up")})
+                evidence["status"] = "insufficient"
+                evidence["statement_scope_guard"] = {"unproven_components": gaps,
+                    "scope": "原文保留；单项依据不扩展为整句所有指标、预测或原因的事实认证。"}
+                evidence["explanation"] = "；".join(gaps)
+                evidence["follow_up"] = ["按指标、期间及实际/预测分别复核，保留完整原文和原有单项评价。"]
     for observation in (snapshot.get("chart_review") or {}).get("observations") or []:
         checks, blocks = _chart_review(observation, ledger, documents)
         if checks or "registered_point_checks" in observation:

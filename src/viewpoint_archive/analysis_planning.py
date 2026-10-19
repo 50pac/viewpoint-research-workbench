@@ -76,6 +76,24 @@ def _source_statement(text, raw_metric):
     return selected
 
 
+def fact_statement_scope_gaps(point):
+    """A claim-level assessment cannot certify a restored compound statement."""
+    if (point.get("claim") or {}).get("kind") != "fact":
+        return []
+    statement = point.get("statement") or ""
+    # Expectation comparisons describe an actual result; they are not forecasts.
+    cleaned = re.sub(r"不及预期|低于预期|高于预期|超预期|符合预期", "", statement)
+    gaps = []
+    if re.search(r"预计|预期|有望|可能|拟|假设|如果|若(?!干)", cleaned):
+        gaps.append("本条完整原文另含预测、条件或未实现事项，单一事实核查未证明这些表述。")
+    metrics = re.findall(r"扣非归母净利润|归母净利润|归母利润|营业总收入|营业收入|营收|收入|毛利率|净利率|经营(?:活动)?现金流(?:量净额)?|研发费用|销售费用|管理费用|财务费用|净利润|利润", statement)
+    groups = {"收入" if m in {"营业总收入", "营业收入", "营收", "收入"} else
+              "归母净利润" if m in {"归母净利润", "归母利润"} else m for m in metrics}
+    if len(groups) > 1:
+        gaps.append("本条完整原文包含多个财务指标，当前单一指标的核查未覆盖其余指标。")
+    return gaps
+
+
 def report_period_context(pages):
     contexts = []
     for page in pages:

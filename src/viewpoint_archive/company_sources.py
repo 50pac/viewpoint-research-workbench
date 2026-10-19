@@ -508,11 +508,39 @@ def _resolve_pdf(client: httpx.Client, candidate: Candidate, deadline: float,
     return urls[0]
 
 
+def _cover_without_template_tags(page) -> str:
+    """Remove only literal Word template tags before reconstructing cover text.
+
+    Some broker PDFs print ``[Table_StockNameRptType]`` underneath the actual
+    stock heading. Text extraction interleaves both layers and splits the company
+    name and ticker. Detect the tag within its own font/line; never delete an
+    entire font layer or turn unrelated body text into a company heading.
+    """
+    layers: dict[tuple, list] = {}
+    for char in page.chars:
+        layers.setdefault((char.get("fontname"), round(float(char["top"]))), []).append(char)
+    excluded: set[int] = set()
+    for chars in layers.values():
+        chars.sort(key=lambda char: char["x0"])
+        text = "".join(char["text"] for char in chars)
+        spans = [(match.start(), match.end()) for match in re.finditer(r"\[Table_[A-Za-z0-9_]+\]", text)]
+        offset = 0
+        for char in chars:
+            end = offset + len(char["text"])
+            if any(offset < stop and end > start for start, stop in spans):
+                excluded.add(id(char))
+            offset = end
+    if not excluded:
+        return page.extract_text() or ""
+    return pdfplumber.utils.extract_text([char for char in page.chars if id(char) not in excluded]) or ""
+
+
 def _verify_pdf(path: Path, candidate: Candidate) -> dict:
     with pdfplumber.open(path) as pdf:
         if len(pdf.pages) > MAX_PDF_PAGES:
             raise SourceLookupError(f"原文共 {len(pdf.pages)} 页，超过 {MAX_PDF_PAGES} 页上限；没有截取前部代替全文")
-        first_texts = [(page.extract_text() or "") for page in pdf.pages[:3]]
+        first_texts = [(_cover_without_template_tags(page) if index == 0 else page.extract_text() or "")
+                       for index, page in enumerate(pdf.pages[:3])]
         header = "\n".join(first_texts)
         cover = first_texts[0] if first_texts else ""
         # Header dates may be drawn twice with different font layers. Preserve both
@@ -524,7 +552,7 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                 # Real reports often append their category to the printed date,
                 # e.g. "2026年8月21日 公司研究/公司快报". Market-data and
                 # balance-sheet as-of dates are never publication dates.
-                labelled = re.match(r"^(?:报告日期|发布日期|出刊日期|研究日期)\s*[:：]?\s*", cleaned)
+                labelled = re.match(r"^(?:报告日期|发布日期|发布时间|出刊日期|研究日期)\s*[:：]?\s*", cleaned)
                 dated_prefix = _DATE.match(cleaned, labelled.end() if labelled else 0)
                 suffix = cleaned[dated_prefix.end():].strip() if dated_prefix else ""
                 category_suffix = bool(re.fullmatch(
@@ -553,6 +581,16 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
     names = [candidate.short_name, candidate.company_name]
     name_match = any(name and re.sub(r"\s+", "", name) in cover_normalized for name in names)
     code_match = bool(re.search(rf"(?<!\d){re.escape(candidate.code)}(?!\d)", identity_text))
+    if candidate.kind == "report":
+        # A/H listings can share the issuer name. A mismatching ticker attached
+        # to that name is stronger evidence than a later peer/related-stock mention.
+        for name in filter(None, names):
+            heading = re.search(re.escape(re.sub(r"\s+", "", name))
+                                + r"[（(]([^()（）]{1,80})[）)]", cover_normalized)
+            if heading:
+                tickers = re.findall(r"(?<!\d)\d{5,6}(?!\d)", heading.group(1))
+                if tickers and candidate.code not in tickers:
+                    raise SourceLookupError("下载原文首页公司标题标示其他证券代码，不能将同名港股或其他证券当作目标 A 股研报")
     if not name_match and not code_match:
         raise SourceLookupError("下载原文首页未核实目标公司名称或股票代码（可能为扫描件或错配文件），请补充核验")
     issuer = re.sub(r"\s+", "", re.sub(r"(股份有限公司|有限责任公司|有限公司)$", "", candidate.institution))

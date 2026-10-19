@@ -98,7 +98,8 @@ def test_periods_are_comparable_across_exchange_title_styles(title, expected):
     assert sources._period(title) == expected
 
 
-@pytest.mark.parametrize("header", ["2026年8月21日 公司研究/公司快报", "报告日期：2026年8月21日"])
+@pytest.mark.parametrize("header", ["2026年8月21日 公司研究/公司快报", "报告日期：2026年8月21日",
+                                  "发布时间：2026-08-21"])
 def test_actual_report_header_shape_does_not_confuse_market_data_date(tmp_path, header):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     output = io.BytesIO()
@@ -118,3 +119,67 @@ def test_actual_report_header_shape_does_not_confuse_market_data_date(tmp_path, 
     assert result["printed_dates"] == ["2026-08-21"]
     assert result["date_matched"] and not result["date_conflict"]
     assert result["institution_matched"]
+
+
+def _layered_report(path, *, ticker="688981", original_date="2025-12-02", printed_date=True):
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    output = io.BytesIO()
+    canvas = Canvas(output)
+    canvas.setFont("STSong-Light", 16)
+    canvas.drawString(350, 780, f"中芯国际（{ticker}）")
+    canvas.setFont("Helvetica", 12)
+    canvas.drawString(351, 780.8, "[Table_StockNameRptType]")
+    canvas.setFont("STSong-Light", 12)
+    if printed_date:
+        canvas.drawString(40, 740, f"发布时间：{original_date}")
+    canvas.drawString(40, 710, "市场数据：2025-12-01")
+    canvas.drawString(40, 680, "华安证券研究所")
+    canvas.drawString(40, 650, "相关研究：中芯国际（688981）2025-09-28")
+    canvas.showPage()
+    canvas.setFont("STSong-Light", 12)
+    canvas.drawString(40, 750, "相关研究：中芯国际（688981）2025-06-02")
+    canvas.save()
+    path.write_bytes(output.getvalue())
+
+
+def _layered_candidate(**changes):
+    values = {"id": "test:1", "company_id": "上交所:688981", "company_name": "中芯国际集成电路制造有限公司",
+              "code": "688981", "exchange": "上交所", "kind": "report", "title": "季度点评",
+              "period": "待原文确认", "published_at": "2025-12-08", "institution": "华安证券",
+              "source_name": "转载平台", "source_url": "https://data.eastmoney.com/report/a",
+              "short_name": "中芯国际"}
+    values.update(changes)
+    return sources.Candidate(**values)
+
+
+def test_literal_template_overlay_does_not_corrupt_company_or_ticker(tmp_path):
+    path = tmp_path / "layered.pdf"
+    _layered_report(path)
+    with sources.pdfplumber.open(path) as pdf:
+        raw = pdf.pages[0].extract_text()
+        clean = sources._cover_without_template_tags(pdf.pages[0])
+    assert "[Table_StockNameRptType]" not in clean
+    assert "中芯国际（688981）" in clean
+    assert raw != clean
+    result = sources._verify_pdf(path, _layered_candidate())
+    assert result["company_matched"] and result["code_matched"]
+    assert result["printed_dates"] == ["2025-12-02"]
+    assert result["effective_published_at"] == "2025-12-02"
+    assert result["platform_date_differs"] and not result["date_conflict"]
+
+
+@pytest.mark.parametrize("ticker", ["00981.HK", "00981", "600519.SH"])
+def test_same_name_other_listing_cannot_pass_using_related_a_share_mention(tmp_path, ticker):
+    path = tmp_path / "other-listing.pdf"
+    _layered_report(path, ticker=ticker)
+    with pytest.raises(SourceLookupError, match="其他证券代码"):
+        sources._verify_pdf(path, _layered_candidate())
+
+
+def test_related_research_or_market_dates_cannot_replace_missing_publication_date(tmp_path):
+    path = tmp_path / "no-publication-date.pdf"
+    _layered_report(path, printed_date=False)
+    result = sources._verify_pdf(path, _layered_candidate())
+    assert result["printed_dates"] == []
+    assert result["date_conflict"]
+    assert "未能自动定位" in result["warnings"][0]

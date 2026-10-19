@@ -98,6 +98,7 @@ class Candidate:
     org_id: str = ""
     short_name: str = ""
     recommended_pair_id: str = ""
+    source_code: str = ""
 
 
 @dataclass
@@ -159,6 +160,35 @@ def _json(response: httpx.Response) -> dict | list:
     return value
 
 
+def _query_json(client: httpx.Client, method: str, url: str, *, deadline: float | None = None,
+                **kwargs) -> dict | list:
+    """Retry a transient public lookup once; rate limits and schema changes stay explicit."""
+    deadline = deadline or time.monotonic() + 16
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SourceLookupError("公开资料查询已超时，请稍后重试或补充上传")
+        response = None
+        try:
+            response = client.request(method, url, timeout=min(8, remaining), **kwargs)
+            return _json(response)
+        except (httpx.TransportError, httpx.HTTPStatusError, SourceLookupError) as exc:
+            transient = (isinstance(exc, httpx.TransportError)
+                         or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {500, 502, 503, 504}
+                         or isinstance(exc, SourceLookupError) and response is not None
+                         and "未返回有效数据" in str(exc))
+            if attempt or not transient:
+                raise
+
+
+def _fresh(record: dict, seconds: int = 7 * 86400) -> bool:
+    try:
+        age = time.time() - float(record.get("fetched_at", 0))
+        return 0 <= age < seconds
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def _exchange(code: str) -> str:
     if re.fullmatch(r"(?:60|68)\d{4}", code):
         return "上交所"
@@ -194,10 +224,10 @@ class CompanyDirectory:
         warnings, rows = [], []
         catalog = self.cache_dir / "a-share-companies.json"
         cached = _read(catalog)
-        fresh = time.time() - float(cached.get("fetched_at", 0)) < 7 * 86400
+        fresh = _fresh(cached)
         with _client_context(self.client) as client:
             try:
-                data = cached if fresh else _json(client.get(DIRECTORY_URL, headers=_HEADERS))
+                data = cached if fresh else _query_json(client, "GET", DIRECTORY_URL, headers=_HEADERS)
                 if not isinstance(data, dict) or not isinstance(data.get("stockList"), list):
                     raise SourceLookupError("巨潮 A 股公司目录格式变化")
                 rows = data["stockList"]
@@ -206,11 +236,12 @@ class CompanyDirectory:
                 if not fresh:
                     _write(catalog, {"stockList": rows, "fetched_at": time.time()})
             except (httpx.HTTPError, OSError, ValueError) as exc:
-                if isinstance(cached.get("stockList"), list):
+                if (isinstance(cached.get("stockList"), list) and cached["stockList"]
+                        and all(isinstance(row, dict) for row in cached["stockList"])):
                     rows = cached["stockList"]
                     warnings.append(f"在线公司目录暂不可用，使用已缓存目录：{type(exc).__name__}")
                 else:
-                    raise SourceLookupError(f"无法获取 A 股公司目录；请检查网络后重试：{type(exc).__name__}") from exc
+                    warnings.append(f"A 股完整目录暂不可用，改用巨潮官方公司搜索：{type(exc).__name__}")
             term = query.casefold()
             matches = [row for row in rows if term in str(row.get("code", "")).casefold()
                        or term in _clean(row.get("zwjc")).casefold()
@@ -218,13 +249,13 @@ class CompanyDirectory:
             # The official top-search also accepts legal/full names omitted from the short-name directory.
             if not matches:
                 try:
-                    response = _json(client.post(SEARCH_URL, data={"keyWord": query, "maxNum": limit},
-                                                 headers=_HEADERS))
+                    response = _query_json(client, "POST", SEARCH_URL,
+                                           data={"keyWord": query, "maxNum": limit}, headers=_HEADERS)
                     if not isinstance(response, list):
                         raise SourceLookupError("巨潮公司搜索格式变化")
                     matches = response
                 except (httpx.HTTPError, ValueError) as exc:
-                    raise SourceLookupError(f"无法核验公司名称；没有把检索失败当作无匹配：{type(exc).__name__}") from exc
+                    raise SourceLookupError(f"无法获取或核验 A 股公司名称；没有把检索失败当作无匹配：{type(exc).__name__}") from exc
             matches.sort(key=lambda row: (str(row.get("code")) != query,
                                           _clean(row.get("zwjc")) != query, str(row.get("code"))))
             companies = []
@@ -236,11 +267,11 @@ class CompanyDirectory:
                 profile_path = self.cache_dir / f"company-{company.code}.json"
                 profile = _read(profile_path)
                 try:
-                    if time.time() - float(profile.get("fetched_at", 0)) > 7 * 86400:
+                    if not _fresh(profile):
                         if time.monotonic() >= profile_deadline:
                             raise SourceLookupError("本批全称核验时间已用完，请输入更准确的公司名称或代码")
-                        raw = _json(client.get(PROFILE_URL, params={"scode": company.code}, headers=_HEADERS,
-                                               timeout=max(.1, min(5, profile_deadline - time.monotonic()))))
+                        raw = _query_json(client, "GET", PROFILE_URL, params={"scode": company.code},
+                                          headers=_HEADERS, deadline=profile_deadline)
                         records = raw.get("data", {}).get("records", []) if isinstance(raw, dict) else []
                         record = next((item for item in records if str(item.get("SECCODE")) == company.code), None)
                         if not record or not record.get("ORGNAME"):
@@ -270,8 +301,21 @@ def _date(value: object) -> date:
 
 
 def _period(title: str) -> str:
-    match = re.search(r"(20\d{2})\s*(?:年)?\s*(年度|年报|半年度|半年报|中报|第一季度|一季报|第三季度|三季报|Q[1-4]|H[12])", title)
-    return match.group(0) if match else "待原文确认"
+    match = re.search(r"(20\d{2})\s*(?:年)?\s*(半年度|半年报|中报|年度|年报|第?一季度|一季报|第?三季度|三季报|Q[1-4]|H[12])",
+                      title, re.I)
+    if not match:
+        return "待原文确认"
+    year, period = match.groups()
+    period = period.upper()
+    if period in {"年度", "年报"}:
+        return f"{year}年度"
+    if period in {"半年度", "半年报", "中报"}:
+        return f"{year}H1"
+    if period in {"第一季度", "一季度", "一季报"}:
+        return f"{year}Q1"
+    if period in {"第三季度", "三季度", "三季报"}:
+        return f"{year}Q3"
+    return year + period
 
 
 def _safe_url(url: str) -> str:
@@ -324,8 +368,10 @@ class MaterialDiscovery:
         return DiscoveryResult(ordered, result.warnings)
 
     def _filings(self, client, company, start, end, limit) -> DiscoveryResult:
+        deadline = time.monotonic() + 45
         if not company.org_id:
-            raw = _json(client.post(SEARCH_URL, data={"keyWord": company.code, "maxNum": 10}, headers=_HEADERS))
+            raw = _query_json(client, "POST", SEARCH_URL, data={"keyWord": company.code, "maxNum": 10},
+                              headers=_HEADERS, deadline=deadline)
             if not isinstance(raw, list):
                 raise SourceLookupError("巨潮公司机构标识查询格式变化")
             rows = [_parse_company(row) for row in raw]
@@ -335,12 +381,12 @@ class MaterialDiscovery:
             company = replace(company, org_id=match.org_id)
         items, warnings = [], []
         for page in range(1, 5):
-            data = _json(client.post(ANNOUNCEMENTS_URL, data={
+            data = _query_json(client, "POST", ANNOUNCEMENTS_URL, data={
                 "pageNum": page, "pageSize": 50, "column": "szse", "tabName": "fulltext",
                 "stock": f"{company.code},{company.org_id}", "searchkey": "", "secid": "", "plate": "",
                 "category": "category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh",
                 "trade": "", "seDate": f"{start}~{end}", "sortName": "time", "sortType": "desc",
-                "isHLtitle": "false"}, headers=_HEADERS))
+                "isHLtitle": "false"}, headers=_HEADERS, deadline=deadline)
             if not isinstance(data, dict) or "announcements" not in data:
                 raise SourceLookupError("巨潮公告查询格式变化，未当作零结果")
             rows = data["announcements"]
@@ -349,7 +395,17 @@ class MaterialDiscovery:
             if not isinstance(rows, list):
                 raise SourceLookupError("巨潮公告列表无法读取")
             for row in rows:
-                if str(row.get("secCode")) != company.code or str(row.get("orgId")) != company.org_id:
+                if not isinstance(row, dict):
+                    raise SourceLookupError("巨潮公告条目格式变化")
+                source_code = str(row.get("secCode", ""))
+                # BSE migrated to 920xxx codes in 2025. Keep older filings only
+                # when the official issuer identifier AND short name still agree.
+                historical_bse_code = (company.exchange == "北交所" and company.code.startswith("920")
+                                       and bool(re.fullmatch(r"[48]\d{5}", source_code))
+                                       and _clean(row.get("secName")) == company.short_name
+                                       and str(row.get("orgId")) == company.org_id)
+                if ((source_code != company.code and not historical_bse_code)
+                        or str(row.get("orgId")) != company.org_id):
                     warnings.append("已排除与所选公司代码或机构标识不符的公告")
                     continue
                 published = _date(row.get("announcementTime"))
@@ -366,11 +422,12 @@ class MaterialDiscovery:
                 items.append(Candidate(
                     f"cninfo:{identifier}", company.id, company.name, company.code, company.exchange,
                     "disclosure", title, _period(title), str(published), company.name, "巨潮资讯（官方披露）",
-                    f"https://www.cninfo.com.cn/new/disclosure/detail?stockCode={company.code}"
+                    f"https://www.cninfo.com.cn/new/disclosure/detail?stockCode={source_code}"
                     f"&announcementId={identifier}", url, verification=("仅摘要，不能替代完整财报" if abstract
-                    else "官方目录公司代码与机构标识匹配；原文待核验"),
+                    else (f"官方目录历史代码 {source_code}、机构标识与简称匹配；原文待核验"
+                          if historical_bse_code else "官方目录公司代码与机构标识匹配；原文待核验")),
                     fulltext_available=bool(url) and not abstract, date_basis="巨潮官方公告披露日期（北京时间）",
-                    org_id=company.org_id, short_name=company.short_name))
+                    org_id=company.org_id, short_name=company.short_name, source_code=source_code))
             if len(items) >= limit or not data.get("hasMore"):
                 break
         if len(items) > limit or (data.get("hasMore") and (page == 4 or len(items) >= limit)):
@@ -378,10 +435,10 @@ class MaterialDiscovery:
         return DiscoveryResult(items[:limit], list(dict.fromkeys(warnings)))
 
     def _reports(self, client, company, start, end, limit) -> DiscoveryResult:
-        data = _json(client.get(REPORTS_URL, params={
+        data = _query_json(client, "GET", REPORTS_URL, params={
             "industryCode": "*", "pageSize": limit, "industry": "*", "rating": "*", "ratingChange": "*",
             "beginTime": str(start), "endTime": str(end), "pageNo": 1, "fields": "", "qType": 0,
-            "code": company.code}, headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/")))
+            "code": company.code}, headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"))
         if not isinstance(data, dict) or not isinstance(data.get("data"), list) or "hits" not in data:
             raise SourceLookupError("东方财富研报接口格式变化，不能视为没有研报")
         items, warnings = [], []
@@ -464,7 +521,17 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             result = []
             for line in text.splitlines()[:16]:
                 cleaned = line.strip()
-                if _DATE.fullmatch(cleaned) or ("证券研究报告" in cleaned and _DATE.search(cleaned)):
+                # Real reports often append their category to the printed date,
+                # e.g. "2026年8月21日 公司研究/公司快报". Market-data and
+                # balance-sheet as-of dates are never publication dates.
+                labelled = re.match(r"^(?:报告日期|发布日期|出刊日期|研究日期)\s*[:：]?\s*", cleaned)
+                dated_prefix = _DATE.match(cleaned, labelled.end() if labelled else 0)
+                suffix = cleaned[dated_prefix.end():].strip() if dated_prefix else ""
+                category_suffix = bool(re.fullmatch(
+                    r"[\s/／|｜·—-]*(?:(?:证券研究报告|公司研究|公司快报|公司报告|公司点评|公司深度|"
+                    r"首次覆盖|动态点评|研究报告|行业研究|行业报告|事件点评|投资研究)[\s/／|｜·—-]*)+", suffix))
+                if (_DATE.fullmatch(cleaned) or ("证券研究报告" in cleaned and _DATE.search(cleaned))
+                        or dated_prefix and (labelled or category_suffix)):
                     result.append(cleaned)
             return result
         date_texts = publication_lines(cover)[:1]

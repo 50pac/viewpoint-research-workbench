@@ -89,6 +89,27 @@ def test_single_report_has_no_fabricated_change_or_alignment(tmp_path):
         archive.close()
 
 
+@pytest.mark.parametrize("mode", ["financial", "comprehensive"])
+def test_two_filing_analysis_rejects_different_registrations_of_same_original(tmp_path, mode):
+    from viewpoint_archive.materials import source_path
+
+    archive = RunArchive(tmp_path / "store", SyntheticProvider())
+    try:
+        ids = inputs(archive, tmp_path)
+        original = archive.documents(ids=[ids[2]])[0]
+        duplicate = archive.ingest(source_path(archive, original),
+            original.meta.model_copy(update={"title": original.meta.title + "（重新登记）"}))
+        assert original.id != duplicate.id and original.sha256 == duplicate.sha256
+        selected = spec(mode, ids, "duplicate-filings")
+        selected["financial_document_ids"] = [original.id, duplicate.id]
+        with pytest.raises(ValueError, match="重复文件.*财报"):
+            archive.submit_analysis(selected)
+        assert not archive.runs()
+        assert not archive.provider.calls
+    finally:
+        archive.close()
+
+
 def test_selected_evidence_only_and_per_report_cutoff(tmp_path):
     provider = SyntheticProvider()
     archive = RunArchive(tmp_path / "store", provider)

@@ -99,6 +99,8 @@ def normalize_spec(archive, supplied):
         expected = "disclosure" if identifier in financial else "report"
         if identifier not in supporting and doc.meta.kind != expected:
             raise ValueError("所选财报与研报类型不匹配")
+    if len({docs[key].sha256 for key in financial}) != len(financial):
+        raise ValueError("选中了同一原文的不同登记版本，不能将重复文件当作两份财报比较")
     reports.sort(key=lambda identifier: (docs[identifier].meta.published_at, docs[identifier].meta.institution, identifier))
     if len(reports) > 1:
         if any(not docs[key].meta.institution.strip() for key in reports):

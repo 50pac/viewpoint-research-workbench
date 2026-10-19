@@ -16,6 +16,22 @@ from .domain import VerifiedQuote, verify_quote
 from .fact_registry import _period, _reported_value, build_fact_registry
 
 VERSION = "shared-evidence-v1"
+RULES_VERSION = "shared-evidence-rules-v2"
+# Only frozen revisions known to predate the complete-statement guard may use
+# the old policy. research-9.0 also contains guarded revisions, so its display
+# version alone cannot select a replay policy. These digests use exact source
+# bytes from 108f581, a8a6fff, d309d95, a43277d/9949dc4, 1215ab0/c63d713,
+# and 02d528a respectively. The final pair identifies the sealed research-8.0
+# archive imported with the project (run 738d49f2866949b29b738da7e936a55f).
+_LEGACY_RULE_REVISIONS = {
+    ("research-9.0", "d340136223fdbe7af7df4abf7fd9c26e1769c89b6e37c279d22925d41d70ab4b"),
+    ("research-9.0", "138fe9603c4a61a12fbabe80989afdd490a3f1951dd4aa285891177c18ac3e13"),
+    ("research-9.0", "53e5e9d869176a644f79f9838e7252f9d13c8d16f4975dfc25e99a6d7af29833"),
+    ("research-9.0", "f95ea20265b6268b68359e2c97987ffc1dba5d0b5f16b9745aed0a47977ba307"),
+    ("research-9.0", "f27e9151edb4219d131fbd2394ba202f40bd8f009e48cca6e0e69f44163855cb"),
+    ("research-9.0", "9c11b1eb4ca814f0f29d51b8966b906bd2c2dd3af70118db2c60f4560f74e675"),
+    ("research-8.0", "c24a4e15f16793eec6c7d7c97f13a2980fd039e5a17929f14ab038e5cb34d1e4"),
+}
 _METRICS = {
     "营业收入": "revenue", "营业总收入": "total_revenue", "营收": "revenue",
     "归母净利润": "parent_profit", "归母利润": "parent_profit",
@@ -138,7 +154,7 @@ def build_shared_ledger(snapshot, documents):
     expanded = {**snapshot, "financial_analysis": {**bundle, "reports": reports}}
     registry = build_fact_registry(expanded, documents)
     facts = registry["facts"]
-    return {"schema_version": VERSION, "facts": facts, "digest": _digest(facts),
+    return {"schema_version": VERSION, "rules_version": RULES_VERSION, "facts": facts, "digest": _digest(facts),
         "scope": "统一复用财报原格、已验证季度原格和派生公式；本期水平、同比和因果分开核验。"}
 
 
@@ -532,7 +548,7 @@ def _restore_blocked_legacy_evidence(finding):
             evidence["explanation"] = (base + " " + note).strip()
 
 
-def attach_shared_evidence(snapshot, documents):
+def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard):
     from .analysis_planning import fact_statement_scope_gaps
 
     ledger = build_shared_ledger(snapshot, documents)
@@ -543,7 +559,7 @@ def attach_shared_evidence(snapshot, documents):
         finding["shared_fact_checks"] = [check for checks, _ in reviews for check in checks]
         finding["shared_fact_blocks"] = [block for _, blocks in reviews for block in blocks]
         _restore_blocked_legacy_evidence(finding)
-        for evidence in finding.get("evidence") or []:
+        for evidence in finding.get("evidence") or [] if statement_scope_guard else []:
             point = finding.get(evidence.get("side")) or {}
             gaps = fact_statement_scope_gaps(point)
             if gaps and evidence.get("status") == "supports":
@@ -565,19 +581,51 @@ def attach_shared_evidence(snapshot, documents):
     return ledger
 
 
+def attach_shared_evidence(snapshot, documents):
+    """New analysis always uses the complete-statement guard and records it."""
+    return _attach_shared_evidence(snapshot, documents, statement_scope_guard=True)
+
+
 def verify_shared_evidence(snapshot, documents):
-    if snapshot.get("shared_fact_ledger", {}).get("schema_version") != VERSION:
+    ledger = snapshot.get("shared_fact_ledger", {})
+    if ledger.get("schema_version") != VERSION:
         raise ValueError("统一证据层版本无法校验")
+    if "rules_version" in ledger and ledger["rules_version"] != RULES_VERSION:
+        raise ValueError("统一证据规则版本无法校验")
+    revision = snapshot.get("analysis_revision") or {}
+    legacy = "rules_version" not in ledger and (
+        revision.get("version"), revision.get("rules_sha256")) in _LEGACY_RULE_REVISIONS
     # Share the large original proof bundle; copy only fields changed by attach.
     expected = {**snapshot, "findings": [{**f, "evidence": [dict(e) for e in f.get("evidence") or []]}
         for f in snapshot.get("findings") or []],
         "chart_review": {**(snapshot.get("chart_review") or {}), "observations":
             [dict(o) for o in (snapshot.get("chart_review") or {}).get("observations") or []]}}
-    attach_shared_evidence(expected, documents)
+    for finding in expected["findings"]:
+        for evidence in finding["evidence"]:
+            has_guard = "statement_scope_guard" in evidence
+            has_original = "statement_scope_original" in evidence
+            if legacy and (has_guard or has_original):
+                raise ValueError("统一证据旧规则记录混入整句范围守卫")
+            if not legacy and (has_guard or has_original):
+                original = evidence.get("statement_scope_original")
+                if (not has_guard or not has_original or not isinstance(original, dict)
+                        or set(original) != {"status", "explanation", "follow_up"}
+                        or original.get("status") != "supports"):
+                    raise ValueError("统一证据整句范围守卫缺少原始评价")
+                # Rebuild the guard from the preserved pre-guard assessment;
+                # starting from today's insufficient status would be a no-op.
+                evidence.update(copy.deepcopy(original))
+                evidence.pop("statement_scope_guard")
+                evidence.pop("statement_scope_original")
+    _attach_shared_evidence(expected, documents, statement_scope_guard=not legacy)
+    if "rules_version" not in ledger:
+        # Missing markers are historical data, never added during replay.
+        expected["shared_fact_ledger"].pop("rules_version")
     actual_checks = [f.get("shared_fact_checks") or [] for f in snapshot.get("findings") or []]
     actual_points = [o.get("registered_point_checks") or [] for o in (snapshot.get("chart_review") or {}).get("observations") or []]
     def evidence_state(value):
-        return [[{key: e.get(key) for key in ("status", "evaluated_as", "explanation", "follow_up", "fact_reuse", "fact_reuse_block")}
+        return [[{key: e.get(key) for key in ("status", "evaluated_as", "explanation", "follow_up", "fact_reuse", "fact_reuse_block",
+                    "statement_scope_original", "statement_scope_guard")}
             for e in f.get("evidence") or []] for f in value.get("findings") or []]
     if (snapshot["shared_fact_ledger"] != expected["shared_fact_ledger"]
         or actual_checks != [f.get("shared_fact_checks") or [] for f in expected["findings"]]

@@ -1295,3 +1295,41 @@ class RunArchive:
                 db.execute("UPDATE runs SET cancelled=1 WHERE status IN ('queued','running')")
         self._pool.shutdown(wait=True)
         self._lease.close()
+
+
+class ArchiveReader:
+    """Replay stored evidence without starting or mutating the archive service.
+
+    These methods share RunArchive's verification code. The deliberately smaller
+    surface has no ingest, submit, cancellation, provider or recovery lifecycle.
+    """
+
+    documents = RunArchive.documents
+    read = RunArchive.read
+    runs = RunArchive.runs
+    source_path = RunArchive.source_path
+    replay = RunArchive.replay
+    _check_source = RunArchive._check_source
+
+    def __init__(self, root: Path):
+        self.root = Path(root).resolve()
+        self.financial_config = None
+        if not (self.root / "archive.sqlite3").is_file():
+            raise ValueError("只读资料库不存在，未创建新库")
+
+    @contextmanager
+    def _db(self):
+        db = sqlite3.connect((self.root / "archive.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            db.execute("PRAGMA query_only=ON")
+            yield db
+        finally:
+            db.close()
+
+    def _event(self, run_id: str, kind: str, value: dict) -> None:
+        """Read-side verification never appends service audit events."""
+
+    def run_for_request(self, request_id: str) -> str | None:
+        with self._db() as db:
+            row = db.execute("SELECT id FROM runs WHERE request_id=?", (request_id,)).fetchone()
+        return row[0] if row else None

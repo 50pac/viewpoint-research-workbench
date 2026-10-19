@@ -16,25 +16,47 @@
 
 先克隆私有仓库，再按照 [README](../README.md) 安装 Python 3.12 依赖。每台电脑使用自己的 `.venv`，不通过 Git 搬运虚拟环境。
 
-开始修改前先拉取最新代码；为一项改动建立一个分支：
+`main` 是双方共同使用的集成版本。每次修改、优化、排错和功能检查前，先同步 GitHub，不能沿着过时的本机副本继续。项目中的 `AGENTS.md` 已把这一点列为开工要求。
+
+在项目根目录执行：
 
 ```powershell
-git switch main
-git pull --ff-only
-git switch -c feature/my-change
+.venv\Scripts\python.exe scripts\sync_project.py
 ```
 
-修改后运行与改动有关的测试，核对需要提交的文件，再提交和推送该分支：
+同步工具获取全部远端分支，仅对干净的 `main` 安全快进。未提交改动、分支分叉、本地提交尚未推送或存在未合入的开发分支时，会明确说明，保留所有文件和提交。返回码0才表示当前主分支一致且没有发现未合入的远端分支；1表示仍需同步或审查；2表示拒绝或失败。工具不合并研究数据库、不替换本机环境、不自动推送。
+
+只核对状态而不获取对象、不改任何项目和Git文件时使用：
+
+```powershell
+.venv\Scripts\python.exe scripts\sync_project.py --check
+```
+
+发现协作者的开发分支时，要先审查其完成状态。已完成的修改经合并和相关检查后进入 `main`；草稿或确有阻塞的改动继续留在分支，并说明未纳入的范围。不能把“已推送到某个分支”当作“另一台设备的工作台已包含该功能”。冲突处理须同时保留双方有效修改，不能用一方整套文件覆盖另一方。
+
+对已经明确完成并通过检查的分支，可在干净的最新主分支上合并；以下分支名只是示例：
+
+```powershell
+git merge --no-ff origin/feature/my-change
+```
+
+检查合并后的项目能一起运行，然后推送 `main`。日常小修改也可直接在已经同步的主分支完成；需要隔离的工作从最新主分支建立临时分支，完成后及时审查合入，不能长期各自沿分支开发而不集成。
+
+修改后运行相关测试，核对需要提交的文件，再提交。推送前再次获取他人更新；存在分叉则先审查合并和复核，不能强制覆盖：
 
 ```powershell
 git status
 git diff
 git add README.md
 git commit -m "Describe the completed change"
-git push -u origin feature/my-change
+git fetch origin
+git merge origin/main
+# 如合并带来新修改，先检查差异并完成相关验证，再执行推送。
+git push origin main
+.venv\Scripts\python.exe scripts\sync_project.py --check
 ```
 
-上面的 `git add README.md` 是指定文件的示例，按实际改动替换。通过 GitHub 的 Pull Request 审查并合并分支；同一个人在两台电脑上也可以采用这个流程。
+上面的 `git add README.md` 是指定文件的示例，按实际改动替换。若最后一次合并引入新改动，再运行受影响的检查后才推送。通过 Pull Request 协作时，同样以合入 `main` 作为集成完成，而不是只创建或上传分支。
 
 另一台电脑需要继续同一分支时：
 
@@ -50,7 +72,9 @@ git pull --ff-only
 git switch --track origin/feature/my-change
 ```
 
-先保存或提交当前改动再切换分支。拉取出现冲突时，核对冲突双方的意图后再合并，不用强制覆盖解决不明改动。源码变动完成后，在没有进行中分析的情况下重启工作台，让后台服务加载新版本。
+先保存或提交当前改动再切换分支。拉取出现冲突时，核对冲突双方的意图后再合并，不用强制覆盖解决不明改动。源码变动完成后，在没有进行中分析的情况下重启工作台，让后台服务加载新版本。检查问题前也要确认进程使用的是同步后的源码。
+
+Git 同步不是实时共同编辑：另一台设备必须先取得最新 `main` 才能看到本机已合入的优化；尚未拉取或尚未重启的旧进程不会自动变成新版本。两台设备依次执行“同步—修改或检查—验证—合并主分支—推送—另一端同步”，才是在同一个项目上持续协作。
 
 ## 资料库不能直接双机同步写入
 

@@ -242,6 +242,23 @@ def test_research_institute_production_credit_is_valid_without_text_logo(tmp_pat
     assert "制表来源署名一致" in result["institution_basis"]
 
 
+@pytest.mark.parametrize("credit", ["资料来源：公司公告、Wind、国信证券经济研究所整理",
+                                   "资料来源：Wind，国信证券经济研究所整理"])
+def test_economic_institute_production_credit_matches_corporate_broker_name(tmp_path, credit):
+    path = tmp_path / "economic-institute.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "报告日期：2025-12-02", credit])
+    result = sources._verify_pdf(path, _layered_candidate(institution="国信证券股份有限公司"))
+    assert result["institution_matched"]
+
+
+def test_economic_institute_credit_never_overrides_another_publisher(tmp_path):
+    path = tmp_path / "conflicting-economic-institute.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "华安证券研究所 公司点评", "报告日期：2025-12-02",
+                             "资料来源：公司公告、Wind、国信证券经济研究所整理"])
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="国信证券股份有限公司"))
+
+
 def test_explicit_report_owner_wins_over_another_firms_production_credit(tmp_path):
     path = tmp_path / "owner.pdf"
     _plain_chinese_pdf(path, ["中芯国际（688981）", "报告日期：2025-12-02",

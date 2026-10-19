@@ -552,7 +552,7 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
     cover_headings = {re.sub(r"\s+", "", line) for line in texts[0].splitlines()[:8]} if texts else set()
 
     def canonical(value):
-        return re.sub(r"(?:(?:股份有限公司|有限责任公司|有限公司|研究所|研究院|研究中心|研究部))+$", "", value)
+        return re.sub(r"(?:(?:股份有限公司|有限责任公司|有限公司|经济研究所|研究所|研究院|研究中心|研究部))+(?:整理)?$", "", value)
 
     def expected(value):
         return canonical(value) == issuer
@@ -567,8 +567,8 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
         if brand and line in cover_headings:
             strong.append(brand[1])
         if re.match(r"^(?:资料来源|数据来源|图表来源)[:：]", line):
-            final_credit = re.split(r"[，,：:;；]", line)[-1]
-            if re.fullmatch(r"[\u4e00-\u9fff]{2,12}(?:证券研究所|证券研究院|证券研究中心|证券研究部)", final_credit):
+            final_credit = re.split(r"[，,、：:;；]", line)[-1]
+            if re.fullmatch(r"[\u4e00-\u9fff]{2,12}证券(?:经济研究所|研究所|研究院|研究中心|研究部)(?:整理)?", final_credit):
                 credits.append(final_credit)
     strong.extend(re.findall(r"本报告由([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?|"
                              r"中金公司|申万宏源研究)(?:在|向|提供|发布|出具|编制|制作)", plain))
@@ -699,6 +699,32 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             "scope": "仅校验来源元数据，不代表全文内容和图表已核实"}
 
 
+def verify_local_material(candidate: Candidate | dict, path: Path, *, expected_sha256: str) -> DownloadedMaterial:
+    """Check a pinned local original with the same identity rules as online intake.
+
+    The printed report date is distinct from the platform listing date. A
+    conflicting date remains flagged; content quality and human review stay open.
+    This function never downloads, writes files, or marks a viewpoint verified.
+    """
+    candidate, path = _candidate(candidate), Path(path)
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
+        raise SourceLookupError("本地原件需要有效的 SHA-256 指纹")
+    if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+        raise SourceLookupError("本地原件不存在或超过文件大小限制")
+    if hash_file(path) != expected_sha256:
+        raise SourceLookupError("本地原件与记录的 SHA-256 指纹不一致")
+    verification = _verify_pdf(path, candidate)
+    note = candidate.date_basis + "；" + "；".join(verification["warnings"])
+    metadata = DocumentMeta(company=candidate.short_name or candidate.company_name,
+                            institution=candidate.institution, title=candidate.title, kind=candidate.kind,
+                            published_at=_date(verification["effective_published_at"]), source_url=candidate.source_url,
+                            date_conflict=verification["date_conflict"], date_note=note.rstrip("；"))
+    return DownloadedMaterial(path, metadata, {
+        "sha256": expected_sha256, "candidate": asdict(candidate), "verification": verification,
+        "original_source_url": candidate.source_url, "date_basis": candidate.date_basis,
+    })
+
+
 def download_candidate(candidate: Candidate | dict, output_dir: Path, *, client: httpx.Client | None = None,
                        deadline: float | None = None, cancelled: Callable[[], bool] | None = None,
                        cache_dir: Path | None = None) -> DownloadedMaterial:
@@ -723,23 +749,16 @@ def download_candidate(candidate: Candidate | dict, output_dir: Path, *, client:
             raise SourceLookupError(f"原文下载失败：{exc}") from exc
     _checkpoint(deadline, cancelled)
     try:
-        verification = _verify_pdf(path, candidate)
+        material = verify_local_material(candidate, path, expected_sha256=record["sha256"])
     except Exception as exc:
         # Persist the original and failed verification for inspection; never ingest it as verified.
         _write(record_path, dict(record, candidate=asdict(candidate), verification_error=str(exc)))
         raise SourceLookupError(f"原件已保存，来源核验未通过：{exc}") from exc
-    record.update(candidate=asdict(candidate), verification=verification,
-                  original_source_url=candidate.source_url, date_basis=candidate.date_basis,
-                  status="cached" if cached else "downloaded")
+    record.update(material.provenance, status="cached" if cached else "downloaded")
     _write(record_path, record)
     if cache_dir:
         index_path = Path(cache_dir) / "download-index.json"
         index = _read(index_path)
         index[candidate.id] = {"sha256": record["sha256"], "path": str(path), "source_url": candidate.source_url}
         _write(index_path, index)
-    note = candidate.date_basis + "；" + "；".join(verification["warnings"])
-    metadata = DocumentMeta(company=candidate.short_name or candidate.company_name,
-                            institution=candidate.institution, title=candidate.title, kind=candidate.kind,
-                            published_at=_date(verification["effective_published_at"]), source_url=candidate.source_url,
-                            date_conflict=verification["date_conflict"], date_note=note.rstrip("；"))
-    return DownloadedMaterial(path, metadata, record)
+    return DownloadedMaterial(path, material.metadata, record)

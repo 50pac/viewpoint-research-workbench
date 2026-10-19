@@ -32,6 +32,8 @@
 
 方法说明：[财报分析](docs/analysis-methods-financial.md) · [研报综合](docs/analysis-methods-research.md) · [综合分析](docs/analysis-methods-comprehensive.md)。
 
+持续追踪样例：[海尔、美的三期主题复核](docs/two-year-tracking.md)。该工具从两年材料目录中选择有来源依据的有界批次，保留同机构前后观察、跨机构原文和后续披露候选，生成离线复核页；主题归属与判断仍需人工确认。它是单独的验收入口，尚未并入主导航。
+
 ## 取得完整项目
 
 项目采用 **Git 源码 + 同版本私有 Release 运行资料快照** 交付：

@@ -274,6 +274,12 @@ def build_chart_coverage(review: dict | None, *, schema_version="chart-coverage-
         unchecked_points=sum(p["status"] not in good | {"conflict"} for p in points))
     result["point_status_counts"] = statuses
     result["inventory"] = {"unreviewed_chart_ids": sorted(missing_ids), "omitted": review.get("omitted") or []}
+    if review.get("inventory_version"):
+        gaps = review.get("inventory_gaps") or []
+        result["inventory"].update(version=review["inventory_version"], gaps=gaps,
+            scope=review.get("inventory_scope", ""))
+        result["summary"].update(unresolved_inventory_pages=len(gaps),
+            no_chart_candidates_detected=not catalog_ids and not observed_ids and not omitted and not gaps)
     result["counting_note"] = ("图点状态互斥分区，可相加为已读数值点总数；有源值对照是另一统计口径，"
         "不能与未核准数相加。全未对照与定义未明分别展示；全图准确率未测定。")
     return result

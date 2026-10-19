@@ -658,6 +658,9 @@ def work(archive, identifier, spec):
             financial_analysis(archive, snapshot, spec, docs, checkpoint)
             archive._save(snapshot)
         if spec["report_document_ids"]:
+            if not spec.get("finding_id"):
+                from .chart_financial_sources import prepare_chart_financial_sources
+                prepare_chart_financial_sources(archive, snapshot, spec, docs, checkpoint)
             docs = task_documents(snapshot, docs)
             checkpoint()
             if spec.get("research_submode") == "synthesis":

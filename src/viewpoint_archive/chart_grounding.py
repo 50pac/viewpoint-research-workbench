@@ -659,10 +659,27 @@ def ground_chart_review(review, financial_bundle, documents=None, *, legacy_peri
     """
     result = copy.deepcopy(review)
     financial_bundle, rejected = bind_financial_reports(financial_bundle, documents)
+    source_pool = financial_bundle.get("reference_scope", {}).get("schema_version") == "selected-chart-sources-v1"
     reports = {r["report_document_id"]: r for r in financial_bundle.get("reports", [])}
     conclusions = []
     facts_by_doc = {}
     derived_by_doc = {}
+    fact_pools = {}
+    if source_pool:
+        for source in financial_bundle.get("reports", []):
+            if documents is not None:
+                try:
+                    research = documents[source["report_document_id"]]
+                    filing = documents[source["filing_document_id"]]
+                    if (research.meta.company != filing.meta.company or filing.sha256 != source["pdf_sha256"]
+                            or filing.meta.published_at is None or research.meta.published_at is None
+                            or filing.meta.published_at >= research.meta.published_at):
+                        continue
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    continue
+            facts, errors = _facts(source)
+            fact_pools.setdefault(source["report_document_id"], []).append((source, facts))
+            rejected.extend({"document_id": source["report_document_id"], **error} for error in errors)
     for document_id, report in reports.items():
         if documents is not None:
             try:
@@ -695,6 +712,11 @@ def ground_chart_review(review, financial_bundle, documents=None, *, legacy_peri
             fact = facts.get(metric)
             basis = _chart_basis(observation, metric)
             source_report = report
+            if source_pool and basis in {"annual", "cumulative"}:
+                choices = [(source, pool[metric]) for source, pool in fact_pools.get(document_id, [])
+                    if metric in pool and pool[metric]["period_basis"] == basis]
+                if choices:
+                    source_report, fact = max(choices, key=lambda pair: pair[1]["current_period"])
             if basis == "quarterly":
                 fact = quarterly.get(metric)
                 if fact:
@@ -743,6 +765,33 @@ def ground_chart_review(review, financial_bundle, documents=None, *, legacy_peri
                 conclusions.append(conclusion)
             except (ValueError, KeyError, TypeError) as error:
                 unavailable.append(_LABELS[metric] + "：" + str(error))
+        if source_pool:
+            # Earlier selected originals can prove older *read* endpoints. This
+            # does not expand one latest annual fact over the historical curve.
+            keys = {(claim["metric"], claim.get("prior_period"), claim.get("current_period"), claim.get("pdf_sha256"))
+                for claim in accepted}
+            for source, pool in fact_pools.get(document_id, []):
+                for metric in targets:
+                    fact = pool.get(metric)
+                    if not fact or _chart_basis(observation, metric) != fact["period_basis"]:
+                        continue
+                    key = (metric, fact["prior_period"], fact["current_period"], source["pdf_sha256"])
+                    if key in keys:
+                        continue
+                    consistency = _chart_consistency(observation, fact)
+                    if not consistency["points"]:
+                        continue
+                    try:
+                        claim = _conclusion(observation, fact, source)
+                        claim["id"] += "-" + source["pdf_sha256"][:12]
+                        claim.update(fact_type="historical_chart_support", comparison_type="historical_source_comparison")
+                        claim["semantic_key"] = f"{source['pdf_sha256']}:{metric}:{fact['prior_period']}:{fact['current_period']}"
+                        claim["scope"] += "仅补充已有读取端点对应的历史原表，不计为新的当期经营变化。"
+                        keys.add(key)
+                        accepted.append(claim)
+                        conclusions.append(claim)
+                    except (ValueError, KeyError, TypeError) as error:
+                        unavailable.append(_LABELS[metric] + "：" + str(error))
         unsupported = ["较早年份的连续单调、转折点及全历史走势尚未由逐期原值覆盖。", *unavailable]
         observation["grounding"] = {"status": "partially_verified" if accepted else "no_source_comparison",
             "confirmed_subclaims": accepted, "unsupported_scope": unsupported}
@@ -756,6 +805,8 @@ def ground_chart_review(review, financial_bundle, documents=None, *, legacy_peri
         "scope": "按指标和期间确认局部结论，图数、结论数和图点一致性分别计数。"}
     if not legacy_period_wording:
         result["grounding"]["wording_version"] = "chart-wording-v2"
+    if source_pool:
+        result["grounding"]["source_pool_version"] = "selected-chart-sources-v1"
     payload = json.dumps(result["chart_conclusions"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     result["grounding"]["conclusions_sha256"] = hashlib.sha256(payload).hexdigest()
     return result

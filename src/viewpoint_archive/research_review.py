@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .domain import VerifiedQuote, verify_quote
 
-ANALYSIS_VERSION = "research-9.0"
+ANALYSIS_VERSION = "research-9.1"
 _SERIES = re.compile(
     r"预计(?:公司)?(?P<start>20\d{2})(?:年)?[-—–至](?P<end>20\d{2})年"
     r"(?P<metric>归母净利润|归母利润)(?:分别为|分别|为)?"
@@ -90,7 +90,8 @@ def analysis_revision():
     for name in names:
         digest.update(name.encode())
         digest.update((root / name).read_bytes())
-    for name in ("shared_evidence.py", "investment_inputs.py", "investment_cases.py", "financial_notes.py", "prepared_ledger.py", "historical_quarterly.py"):
+    for name in ("shared_evidence.py", "investment_inputs.py", "investment_cases.py", "financial_notes.py", "prepared_ledger.py", "historical_quarterly.py",
+                 "chart_financial_sources.py", "financial_dimensions_summary.py"):
         if (root / name).is_file():
             digest.update(name.encode())
             digest.update((root / name).read_bytes())

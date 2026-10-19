@@ -70,18 +70,18 @@ class ChartReview(Record):
 
 def chart_titles(text):
     return list(dict.fromkeys(match.group(0).strip() for match in re.finditer(
-        r"图\s*\d+[：:]\s*[^。；\n]{2,60}?(?=\s*资料来源|\s*图\s*\d+[：:]|\r?\n|$)", text)))
+        r"图(?:表)?\s*\d+\s*(?:[：:]|[ \t]+)\s*[^。；\n]{2,60}?(?=\s*资料来源|\s*图(?:表)?\s*\d+[：:]|\r?\n|$)", text)))
 
 
 def _number(title):
-    match = re.match(r"图\s*(\d+)", title)
+    match = re.match(r"图(?:表)?\s*(\d+)", title)
     return int(match.group(1)) if match else -1
 
 
 def _chart_regions(page, titles):
     """Locate figure captions and source footnotes; never infer chart values."""
     words = page.extract_words()
-    captions = [word for word in words if re.match(r"^图\s*\d+[：:]", word["text"])]
+    captions = [word for word in words if re.match(r"^图(?:表)?\s*\d+(?:[：:]|$)", word["text"])]
     sources = [word for word in words if word["text"].startswith("资料来源")]
     regions = []
     for title in sorted(titles, key=_number):
@@ -111,6 +111,73 @@ def _chart_regions(page, titles):
     return regions
 
 
+_UNNUMBERED = re.compile(r"^(?:(?:公司)?近[一二三123]年|公司)?(?:市场表现|市场走势|个股表现|股价表现|股价走势|相对表现|相对走势|股票走势|"
+    r"行情走势|盈利能力|营收及增速|收入及增速|利润及增速|财务趋势|业绩趋势)(?:[（(][^）)]{0,20}[）)])?$")
+
+
+def _extra_regions(page, text, numbered):
+    """Inventory unnumbered chart-like layouts, without recognizing numbers.
+
+    A short chart label alone is insufficient. A raster image or a cluster of
+    plot strokes below it is also required. Large uncaptioned raster regions
+    remain *candidates*, including scanned pages; they never become facts.
+    """
+    words = page.extract_words()
+    extra, covered = [], [region["bbox"] for region in numbered]
+    lines = {}
+    for word in words:
+        lines.setdefault(round(word["top"] / 3) * 3, []).append(word)
+    for row in lines.values():
+        ordered = sorted(row, key=lambda w: w["x0"])
+        for index, word in enumerate(ordered):
+            # Text extractors sometimes join Chinese title glyphs and sometimes
+            # split them. Limit the title span; prose containing a keyword is
+            # never promoted to a figure heading.
+            for end in range(index + 1, min(index + 5, len(ordered)) + 1):
+                title = "".join(w["text"] for w in ordered[index:end]).strip()
+                if not _UNNUMBERED.fullmatch(title):
+                    continue
+                left, top = max(0, word["x0"] - 4), word["top"]
+                right = min(page.width - 15, max(ordered[end - 1]["x1"] + 165, left + 180))
+                next_columns = [w["x0"] - 8 for w in words if abs(w["top"] - top) < 8
+                    and w["x0"] > ordered[end - 1]["x1"] + 20]
+                right = min(next_columns, default=right)
+                lower = min(page.height - 35, top + 235)
+                strokes = [obj for obj in [*page.lines, *page.curves] if left <= obj["x0"] < right
+                    and top + 10 < obj["top"] < lower and obj["x1"] - obj["x0"] > 2]
+                rasters = [obj for obj in page.images if left - 16 <= obj["x0"] < right
+                    and top < obj["top"] < lower and obj["width"] > 65 and obj["height"] > 40]
+                if len(strokes) < 5 and not rasters:
+                    continue
+                if rasters:
+                    left = max(0, min(left, *(obj["x0"] for obj in rasters)))
+                footnotes = [w["bottom"] + 4 for w in words if w["text"].startswith(("资料来源", "数据来源"))
+                    and left <= w["x0"] < right and top + 20 < w["top"] < lower]
+                bottom = min(footnotes, default=min(lower, max(
+                    [obj["bottom"] + 4 for obj in [*strokes, *rasters]], default=lower)))
+                bbox = [left, max(0, top - 4), right, bottom]
+                if any(box[0] <= word["x0"] < box[2] and box[1] <= top < box[3] for box in covered):
+                    continue
+                tokens = [{"text": w["text"], "bbox": [w[k] for k in ("x0", "top", "x1", "bottom")]}
+                    for w in words if left <= w["x0"] and w["x1"] <= right and top < w["top"] < bottom]
+                extra.append({"title": title + "（未编号图）", "bbox": bbox,
+                    "location": "unnumbered_label_and_graphics", "text_tokens": tokens[:150]})
+                covered.append(bbox)
+    for raster in page.images:
+        bbox = [max(0, raster["x0"]), max(0, raster["top"]),
+                min(page.width, raster["x1"]), min(page.height, raster["bottom"])]
+        area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+        if (area < page.width * page.height * .08 or raster["width"] < 100 or raster["height"] < 65
+                or raster["width"] / raster["height"] > 4.5 and raster["height"] < page.height * .18
+                or any(box[0] <= (bbox[0] + bbox[2]) / 2 <= box[2]
+                    and box[1] <= (bbox[1] + bbox[3]) / 2 <= box[3] for box in covered)):
+            continue
+        extra.append({"title": "未编号图像区域（图表候选，待辨识）", "bbox": bbox,
+            "location": "unidentified_raster_candidate", "text_tokens": []})
+        covered.append(bbox)
+    return extra
+
+
 def prepare_charts(root: Path, documents, checkpoint=lambda: None):
     """At most four page-region images, with each figure separately located."""
     root = Path(root).resolve()
@@ -120,8 +187,34 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
     # Multi-institution collections get one page per report before any report
     # takes a second slot. The same four-image cap and omitted-page accounting
     # remain in place; an unselected image is never treated as checked.
-    candidates_by_document = {document.id: [(page, chart_titles(page.text)) for page in document.pages
-        if page.status == "text" and chart_titles(page.text)] for document in documents}
+    candidates_by_document, inventory_gaps = {}, []
+    regions_by_page = {}
+    for document in documents:
+        path = root / "sources" / f"{document.sha256}.pdf"
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != document.sha256:
+            raise ValueError("图表原件散列校验失败")
+        candidates = []
+        with pdfplumber.open(path) as pdf:
+            for page in document.pages:
+                checkpoint()
+                native = pdf.pages[page.number - 1]
+                titles = chart_titles(page.text)
+                regions = _chart_regions(native, titles) if titles else []
+                regions.extend(_extra_regions(native, page.text, regions))
+                if regions:
+                    regions_by_page[(document.id, page.number)] = regions
+                    candidates.append((page, [region["title"] for region in regions]))
+                elif page.status != "text":
+                    inventory_gaps.append({"document_id": document.id, "page": page.number,
+                        "reason": "本页缺少可识别正文及已定位图像；未证明本页没有图表，未新增OCR。"})
+        # Financial metric pages precede cover-page market plots within the
+        # bounded visual budget. Every unselected figure stays in inventory.
+        candidates.sort(key=lambda item: (not any(_number(title) >= 0 for title in item[1]), item[0].number))
+        candidates_by_document[document.id] = candidates
     allocated = {(document.id, candidates_by_document[document.id][index][0].number)
         for document, index in [(document, index) for index in range(2) for document in documents
             if len(candidates_by_document[document.id]) > index][:4]}
@@ -133,8 +226,6 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
         if not chosen:
             continue
         path = root / "sources" / f"{document.sha256}.pdf"
-        if hashlib.sha256(path.read_bytes()).hexdigest() != document.sha256:
-            raise ValueError("图表原件散列校验失败")
         output.mkdir(exist_ok=True)
         with pdfplumber.open(path) as pdf:
             for page, titles in chosen:
@@ -144,7 +235,7 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
                                     "reason": "本轮四张图页预算已满。"})
                     continue
                 native_page = pdf.pages[page.number - 1]
-                regions = _chart_regions(native_page, titles[:4])
+                regions = regions_by_page[(document.id, page.number)][:4]
                 bbox = [min(region["bbox"][0] for region in regions), min(region["bbox"][1] for region in regions),
                         max(region["bbox"][2] for region in regions), max(region["bbox"][3] for region in regions)]
                 pixels = native_page.crop(tuple(bbox)).to_image(resolution=220).original
@@ -176,7 +267,11 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
                 if len(titles) > 4:
                     omitted.append({"document_id": document.id, "page": page.number, "titles": titles[4:],
                                     "reason": "每页最多四幅图，其余保留原件待核。"})
-    return {"schema_version": CHART_READING_VERSION, "status": "prepared" if charts else "not_required",
+    return {"schema_version": CHART_READING_VERSION,
+            "inventory_version": "native-layout-inventory-v1",
+            "status": "prepared" if charts else "partial" if omitted or inventory_gaps else "not_required",
+            "inventory_gaps": inventory_gaps,
+            "inventory_scope": "编号标题、未编号标题与邻近绘图元素、较大原生图像联合清点；候选区域未辨识不等于图表已读，未执行OCR。",
             "images": images, "charts": charts, "omitted": omitted, "observations": [],
             "scope": "图表读取区分明示标签与轴估读；估读保留区间。经营结论另与原始财报自动交叉核对，不将视觉近似值当精确财务事实。"}
 
@@ -280,7 +375,7 @@ def accept_chart_review(review, result):
     review["observations"] = accepted
     review["rejected_ids"] = rejected
     review["unreviewed_chart_ids"] = sorted(registry.keys() - seen)
-    review["status"] = "completed" if not rejected and not review["unreviewed_chart_ids"] else "partial"
+    review["status"] = "completed" if not rejected and not review["unreviewed_chart_ids"] and not review.get("omitted") and not review.get("inventory_gaps") else "partial"
     return review
 
 

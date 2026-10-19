@@ -146,7 +146,7 @@ def backup_database(source, target):
     # Connection.__exit__ ends a transaction but does not close its Windows file handle.
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=30)) as original:
         tables = {row[0] for row in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table in sorted(tables & {"runs", "material_jobs", "jobs", "uploads", "import_jobs", "material_tasks"}):
+        for table in sorted(tables & {"runs", "material_jobs", "jobs", "uploads", "import_jobs", "material_tasks", "online_analysis_jobs"}):
             quoted = '"' + table + '"'
             if "status" in {row[1] for row in original.execute(f"PRAGMA table_info({quoted})")}:
                 active = original.execute(f"SELECT count(*) FROM {quoted} WHERE status IN ('queued','running','saving','parsing','uploading')").fetchone()[0]

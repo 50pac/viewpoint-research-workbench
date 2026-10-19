@@ -1278,6 +1278,13 @@ class RunArchive:
         return snapshot
 
     def close(self) -> None:
+        with self._guard:
+            if self._closed:
+                return
+        # Retrieval workers may still use the parser and archive while they
+        # acknowledge cancellation. Drain them before closing either resource.
+        if getattr(self, "_online_analysis", None) is not None:
+            self._online_analysis.close(wait=True)
         if getattr(self, "_materials", None) is not None:
             self._materials.close()
         with self._guard:

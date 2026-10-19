@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -269,10 +270,15 @@ def _active_runs() -> int:
     database = root / "archive.sqlite3"
     if not database.exists():
         return 0
-    with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=3) as connection:
-        count = connection.execute("SELECT count(*) FROM runs WHERE status IN ('queued','running')").fetchone()[0]
-        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_jobs'").fetchone():
-            count += connection.execute("SELECT count(*) FROM material_jobs WHERE status IN ('saving','queued','parsing')").fetchone()[0]
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        count = 0
+        for table, states in (("runs", ("queued", "running")),
+                              ("material_jobs", ("saving", "queued", "parsing")),
+                              ("online_analysis_jobs", ("queued", "running"))):
+            if table in tables:
+                marks = ",".join("?" for _ in states)
+                count += connection.execute(f"SELECT count(*) FROM {table} WHERE status IN ({marks})", states).fetchone()[0]
         return count
 
 

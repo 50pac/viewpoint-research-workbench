@@ -441,6 +441,18 @@ def test_service_restart_defers_while_material_original_is_saving_or_parsing(ser
     assert service.test_active_runs() == 2
 
 
+def test_service_restart_defers_for_online_lookup_download_and_analysis_handoff(service):
+    folder = service.ROOT / "data" / "archive"
+    folder.mkdir(parents=True)
+    with sqlite3.connect(folder / "archive.sqlite3") as connection:
+        connection.execute("CREATE TABLE runs(status TEXT)")
+        connection.execute("INSERT INTO runs VALUES('running')")
+        connection.execute("CREATE TABLE online_analysis_jobs(status TEXT)")
+        connection.executemany("INSERT INTO online_analysis_jobs VALUES(?)", [
+            (status,) for status in ("queued", "running", "completed", "failed", "interrupted", "cancelled")])
+    assert service.test_active_runs() == 3
+
+
 @pytest.mark.parametrize("error", [RuntimeError("temporary process query failure"),
                                   sqlite3.OperationalError("temporary archive read failure")])
 def test_supervisor_survives_transient_windows_or_archive_query_failure(service, monkeypatch, error):

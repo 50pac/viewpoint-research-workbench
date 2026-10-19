@@ -179,7 +179,8 @@ def test_sqlite_handles_close_and_temporary_backup_cleans_on_every_exit(tmp_path
 
 @pytest.mark.parametrize("table,status", [("runs", "queued"), ("runs", "running"),
     ("material_jobs", "queued"), ("material_jobs", "running"), ("import_jobs", "parsing"),
-    ("uploads", "saving"), ("material_tasks", "uploading")])
+    ("uploads", "saving"), ("material_tasks", "uploading"),
+    ("online_analysis_jobs", "queued"), ("online_analysis_jobs", "running")])
 def test_active_analysis_or_import_jobs_block_complete_publication(tmp_path, tools, table, status):
     package, _ = tools
     root, output, _ = _project(tmp_path)

@@ -254,7 +254,7 @@ def _automatic_materials(archive, company, mode, store, key, cutoff):
     with st.container(border=True, key=key + "-automatic-materials"):
         st.markdown("**陌生公司也可直接开始：联网获取原文并分析**")
         st.caption("财报从巨潮官方披露获取；研报通过东方财富公开渠道寻找全文，区分转载平台与原始券商，分别核验公司、发布机构与日期。摘要不会冒充全文。")
-        st.caption("默认检索截止日前近三年财报、近十二个月研报；只下载本次限定数量的适用原文。每篇研报仍遵守自身公开日的证据截止规则。")
+        st.caption("默认检索截止日前近三年财报、近十二个月研报。除选定主材料外，会按每篇研报的公开日补充当时已披露的季度财报与年报，最多增加6份历史参考原件；缺少所需期间时明确列出缺口。")
         left, right = st.columns(2)
         financial_count, report_count = 2, 2
         if mode != "research":
@@ -628,8 +628,16 @@ def _single_results(archive, snapshot, show_quote, show_chart_observation, *, do
     for finding in rows:
         point = finding.get("new") or finding.get("viewpoint") or finding
         with st.expander(point.get("topic", "原文观点"), expanded=True):
-            st.write(point.get("statement", finding.get("explanation", "")))
-            st.caption(point.get("rationale", ""))
+            if finding.get("category") == "verified_fact":
+                from .result_editorial import verified_fact_statement
+
+                st.write(verified_fact_statement(finding)["text"])
+                with st.expander("研报原文与原因表述（未整段核实）"):
+                    st.text(point.get("statement", finding.get("explanation", "")))
+                    st.caption(point.get("rationale", ""))
+            else:
+                st.write(point.get("statement", finding.get("explanation", "")))
+                st.caption(point.get("rationale", ""))
             if point.get("quote"):
                 show_quote(point["quote"], documents, key_prefix=key + "-single-" + finding["id"])
             for check in finding.get("shared_fact_checks", finding.get("fact_checks", [])):

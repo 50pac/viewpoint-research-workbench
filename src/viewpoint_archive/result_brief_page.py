@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from .evidence_display import format_period
 from .result_editorial import build_result_editorial, natural_text
 
 
@@ -50,6 +51,21 @@ def render_result_brief(snapshot, *, key_prefix=""):
     brief = build_result_editorial(snapshot)
     key = key_prefix or str(snapshot.get("id") or "result")
     st.subheader("本次分析要点")
+    counts = brief["finding_counts"]
+    columns = st.columns(4)
+    for column, label, field in zip(columns,
+            ("独立当期核心发现", "当期已核实事实", "研报预测／评级修订", "历史对照"),
+            ("core_total", "current_actual", "current_forecast", "historical"), strict=True):
+        column.metric(label, counts[field])
+    st.caption("核心发现统计期间：" + format_period(counts["target_period"]) + "。" + counts["scope"])
+    st.caption(f"另列：派生关系 {counts['derived']} 项、重复印证 {counts['duplicate_corroborations']} 项、"
+               f"待核 {counts['unresolved']} 项。完整底稿保留所有来源。")
+    core = [item for item in brief["core_findings"]
+            if item.get("target_scope") in {"current_actual", "current_forecast"}]
+    if core:
+        with st.expander(f"查看独立当期核心发现（{len(core)}项）"):
+            for item in core:
+                _show_item(item)
     if brief["highlights"]:
         for item in brief["highlights"]:
             _show_item(item)
@@ -78,7 +94,7 @@ def render_result_brief(snapshot, *, key_prefix=""):
                 st.write(question["text"])
                 if question["count"] > 1:
                     st.caption(f"同主题共有 {question['count']} 项底稿记录，完整条目见下方。")
-    with st.expander(f"全部有效结论（{brief['conclusion_count']}条）"):
+    with st.expander(f"全部结论底稿（{brief['conclusion_count']}条，含历史与派生关系）"):
         for item in brief["conclusions"]:
             _show_item(item)
     st.caption(brief["scope"])

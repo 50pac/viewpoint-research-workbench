@@ -25,6 +25,7 @@ from reportlab.platypus import (
     BaseDocTemplate,
     CondPageBreak,
     Frame,
+    KeepTogether,
     LongTable,
     PageBreak,
     PageTemplate,
@@ -294,6 +295,8 @@ def _materials(items, styles):
 
 
 def _build_story(model, styles):
+    if model.get("reading_brief"):
+        return _reading_story(model, styles)
     story = []
     rows_all = [row for section in model.get("sections", []) for row in section.get("rows", [])]
     rows_all.extend(model.get("topics", []))
@@ -533,6 +536,68 @@ def _build_story(model, styles):
                                 [.13, .70, .17], styles, style="small", padding=4))
     story.extend([Spacer(1, 4 * mm), _p("任务：" + _text(model.get("run_id")) + "\n结果版本："
         + _text(model.get("version")) + "\n报告模板：" + _text(model.get("template_version")), styles, "tiny")])
+    return story
+
+
+def _reading_story(model, styles):
+    """A decision brief, without reproducing the complete working-paper index."""
+    brief = model["reading_brief"]
+    story = [Spacer(1, 4 * mm), _p("研究阅读版", styles, "small"),
+             _p(model.get("company") or "投研分析", styles, "cover"),
+             _p(model.get("title") or "分析结果报告", styles, "subtitle"),
+             _p("任务状态：" + _text(model.get("status_label")) + "  |  结果版本：" + _text(model.get("version")), styles, "small")]
+    for line in model.get("metadata", []):
+        if "历史截止日" in line or "任务创建时间" in line:
+            # Keep dates, not the long internal task identifier, in the cover.
+            story.append(_p(re.sub(r"分析任务：[^·]+·\s*", "", _text(line)), styles, "small"))
+    if model.get("materials"):
+        story.extend(_materials(model["materials"], styles))
+    counts = brief.get("counts") or {}
+    story.extend(_metrics([{"label": label, "count": counts.get(key, 0)} for key, label in (
+        ("core_total", "独立当期核心发现"), ("current_actual", "当期实际事实"),
+        ("current_forecast", "研报预测修订"), ("derived", "派生关系另列"))], styles))
+    story.append(_p(brief["scope"], styles, "small"))
+    story.append(_p(counts.get("scope") or "核实范围和未来判断分别阅读。", styles, "small"))
+    story.append(_p("核心结论", styles, "h1"))
+    findings = brief.get("findings") or []
+    if not findings:
+        story.append(_p("尚无可选列的实质结论，请先处理下列资料缺口。", styles))
+    for index, item in enumerate(findings, 1):
+        card = [_p(f"{index:02d}  {item['title']}  [{item['ref']}]", styles, "h2"),
+                _p(item["bucket"] + "  |  " + item["category"] + "  |  " + item["period"], styles, "tiny"),
+                _p(item["text"], styles)]
+        if item.get("scope"):
+            card.append(_p("适用范围：" + item["scope"], styles, "small"))
+        locations = item.get("locators") or []
+        if locations:
+            shown = list(dict.fromkeys(locations))[:3]
+            card.append(_p("来源：" + "；".join(shown) + (f"；其余 {len(locations)-3} 处见完整附录版。" if len(locations) > 3 else ""), styles, "tiny"))
+        else:
+            card.append(_p("本项未形成完整原文定位。", styles, "tiny"))
+        story.append(KeepTogether(card))
+    story.append(CondPageBreak(65 * mm))
+    story.append(_p("重要分歧与必要缺口", styles, "h1"))
+    for item in brief.get("risks") or []:
+        story.append(_p(item["title"] + "：" + item["text"], styles, "small"))
+    if not brief.get("risks"):
+        story.append(_p("本结果未登记额外缺口；不据此证明研究已覆盖所有风险。", styles, "small"))
+    story.append(_p("图表核验覆盖", styles, "h2"))
+    for text in brief.get("coverage") or []:
+        story.append(_p(text, styles, "small"))
+    closing = [_p("资料来源与完整底稿", styles, "h1")]
+    for source in brief.get("sources") or []:
+        closing.append(_p(" · ".join(filter(None, (_text(source.get("ref")), _text(source.get("title")),
+                                                  _text(source.get("institution")), _text(source.get("published_at"))))), styles, "small"))
+        if source.get("source_url"):
+            closing.append(_p("来源：" + _text(source["source_url"]), styles, "tiny"))
+    finish = [_note("完整底稿入口：在工作台“结果与复核”选择“完整附录版”，可下载完整PDF、Word或HTML；Excel、CSV保留全部结论行，JSON保留原始数据、证据指纹和历史记录。本阅读版没有把收起的附注线索视为已核实事实。", styles),
+        _p("历史对照 " + _text(counts.get("historical", 0)) + " 项；重复印证 " + _text(counts.get("duplicate_corroborations", 0))
+                    + " 项；可能判断／待核 " + _text(counts.get("unresolved", 0)) + " 项。", styles, "small"),
+        _p("任务：" + _text(model.get("run_id")) + "  |  模板：" + _text(model.get("template_version")), styles, "tiny")]
+    # A short source catalogue and its reading instructions form one unit.
+    # Larger catalogues can still split naturally, with the closing note whole.
+    story.extend([KeepTogether(closing + finish)] if len(brief.get("sources") or []) <= 8
+                 else [*closing, KeepTogether(finish)])
     return story
 
 

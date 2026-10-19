@@ -36,16 +36,16 @@ def _remember(cache, key, record, *, max_bytes=_CACHE_MAX_BYTES, max_items=_CACH
 
 def render_report_center(archive, snapshot, *, key_prefix):
     st.subheader("报告下载与打印")
-    st.caption("报告采用统一阅读版式：研究摘要、分类结论表、重要主题及证据附录。PDF、Word 与打印预览同步；完整证据可下载 JSON。")
+    st.caption("阅读版选列核心结论、重要分歧与必要缺口；完整附录版保留全部分类、附注线索和精确引文。PDF、Word与打印预览同步；Excel、CSV、JSON始终保留全部记录。")
     if snapshot.get("status") not in {"complete", "completed"}:
         st.warning("本次分析尚未完整完成，下载及打印的是已保存的阶段结果，未完成事项会一并标明。")
     base_identity = f"{key_prefix}-{snapshot['id']}-v{snapshot.get('result_version', 1)}-{REPORT_TEMPLATE_VERSION}"
     selection, generate, printing = st.columns([2, 1, 1])
     with selection:
         label = st.selectbox("选择报告格式", list(FORMATS), key=base_identity + "-format")
-        profile_label = st.selectbox("报告篇幅", ["阅读版（完整结论＋证据索引）", "完整附录版（另含长原文）"],
+        profile_label = st.selectbox("报告篇幅", ["阅读版（核心结论与重要缺口）", "完整附录版（全部结论与原文）"],
                                      key=base_identity + "-profile",
-                                     help="阅读版完整保留分类结论、数据对比、来源和证据索引，收起长原文；完整附录版另列出全部长原文。Excel、CSV、JSON始终导出全部记录。")
+                                     help="阅读版明确列出选入数量和底稿总数，保留重要分歧、缺口及选中结论的来源位置；全部分类、长原文与完整证据索引请选完整附录版。Excel、CSV、JSON不受篇幅选择影响。")
     profile = "reading" if profile_label.startswith("阅读版") else "full"
     controls = base_identity + "-" + profile
     extension, mime = FORMATS[label]

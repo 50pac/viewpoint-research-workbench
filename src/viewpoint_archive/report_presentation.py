@@ -5,13 +5,29 @@ snapshot. Short evidence IDs remove repeated long citations from the main text.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import Counter, OrderedDict
+from pathlib import Path
 
 from .evidence_display import format_document
 from .result_editorial import build_result_editorial, natural_text
 
-REPORT_TEMPLATE_VERSION = "20261019.5"
+_PRESENTATION_FILES = ("report_presentation.py", "report_exports.py", "report_pdf_template.py", "report_document_templates.py",
+                       "result_editorial.py", "core_findings.py", "reading_brief.py", "evidence_display.py",
+                       "chart_coverage.py", "financial_dimensions.py")
+
+
+def presentation_fingerprint():
+    """Loaded once with the service; every rendering dependency invalidates cache."""
+    digest = hashlib.sha256()
+    for name in _PRESENTATION_FILES:
+        digest.update(name.encode("utf-8"))
+        digest.update(Path(__file__).with_name(name).read_bytes())
+    return digest.hexdigest()[:12]
+
+
+REPORT_TEMPLATE_VERSION = "20261020.1-" + presentation_fingerprint()
 _CATEGORIES = {
     "已确认变化": ("C", "已确认变化"), "可能变化／待核": ("P", "可能变化／待核"),
     "未变化对照": ("U", "未变化对照"), "已核实事实": ("F", "已核实事实"),
@@ -162,8 +178,18 @@ def build_report_model(snapshot):
         row = {"ref": f"{prefix}{counters[prefix]:02d}", "module": module, "category": category,
                "topic": metric_labels.get(original["主题"], _TYPE_NAMES.get(original["主题"], _tidy(original["主题"]))),
                "period": natural_text(original["期间"]), "conclusion": _tidy(original["结论与原文"]),
-               "evidence_refs": evidence_ids(original["证据定位"]), "scope": _scope_text(original)}
+               "evidence_refs": evidence_ids(original["证据定位"]), "scope": natural_text(_scope_text(original))}
         editorial_rows.append({**original, "ref": row["ref"]})
+        # Generated analytical statements use reader-facing labels and exact
+        # decimal amounts.  Source paragraphs remain verbatim in conclusions
+        # and appendices, even when they contain an English technical term.
+        primary = _tidy(original.get("_primary_text"))
+        if primary and row["conclusion"].startswith(primary):
+            row["display_conclusion"] = (primary if original.get("_primary_verbatim") else natural_text(primary)) + row["conclusion"][len(primary):]
+        elif module not in {"附注分析", "重要主题原文", "重要主题"}:
+            literal = re.search(r"(?:旧研报原文|新研报原文|研报原文(?:（非整句认证）)?|完整引文|原文)[：:]", row["conclusion"])
+            boundary = literal.start() if literal else len(row["conclusion"])
+            row["display_conclusion"] = natural_text(row["conclusion"][:boundary]) + row["conclusion"][boundary:]
         if original.get("_kind") in {"financial_interpretation", "comprehensive_interpretation"}:
             row["display_conclusion"] = natural_text(row["conclusion"])
             row["period"] = natural_text(row["period"])
@@ -173,8 +199,7 @@ def build_report_model(snapshot):
             for metric, label in metric_labels.items():
                 display = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(metric) + r"(?![A-Za-z0-9_])", label, display)
             if display != row["conclusion"]:
-                row["display_conclusion"] = display
-        primary = _tidy(original.get("_primary_text"))
+                row["display_conclusion"] = natural_text(display)
         full = row["conclusion"]
         # Wide appendices retain every original character. The main report
         # presents the saved conclusion and its locator rather than repeating
@@ -189,7 +214,7 @@ def build_report_model(snapshot):
             if not primary or len(primary) > 800:
                 primary = "已保存完整长文；正文按原记录分类，详见附录中的完整节选。"
             excerpt = add_excerpt(text, row["ref"])
-            row["display_conclusion"] = natural_text(primary) + "\n完整原文：" + excerpt + "（附录）"
+            row["display_conclusion"] = (primary if original.get("_primary_verbatim") else natural_text(primary)) + "\n完整原文：" + excerpt + "（附录）"
         if module == "研报对比":
             kind = original.get("_kind") or "finding"
             if kind == "financial":

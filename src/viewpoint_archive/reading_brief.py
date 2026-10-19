@@ -1,0 +1,182 @@
+"""Bounded reading edition; the complete report and evidence stay untouched.
+
+Select complete saved analytical statements, not clipped pseudo quotations.
+Every selection, omission count and important failure is disclosed.  This
+module never fetches evidence, changes a result category, or writes history.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter, OrderedDict
+
+from .result_editorial import natural_text
+
+_IMPORTANT = re.compile(r"分红|回购|评级|估值|目标价|扣非|非经常|盈利质量|持续经营|违约|诉讼|担保|减值|受限|冲突|分歧")
+_MATERIAL = re.compile(r"失败|超时|中断|未完成|不足|未取得|尚未|缺少|缺失|无法|未能|不能|待核|未核|未覆盖|不利|错|扫描|无缓存")
+_BUCKET_LABELS = {"current_actual": "当期实际事实", "current_forecast": "研报预测修订",
+                  "derived": "派生财务关系", "current_judgment": "观点与综合判断",
+                  "historical": "历史对照", "unresolved": "可能判断／待核"}
+
+
+def _whole_lines(text, *, budget=300):
+    """Choose complete explanatory lines, never shorten a quoted sentence."""
+    values = list(dict.fromkeys(line.strip() for line in natural_text(text).splitlines() if line.strip()))
+    selected, total = [], 0
+    for line in values:
+        if not selected or total + len(line) <= budget:
+            selected.append(line)
+            total += len(line)
+    return "\n".join(selected)
+
+
+def _reading_scope(text):
+    # The brief states these common mechanical-proof boundaries once.  Keep
+    # company-specific attribution, denominator and risk limits with the card.
+    generic = ("已核验原格的列示金额与同口径计算", "原件绑定的跨期列示比较", "同一披露同一行的对应年度金额",
+               "未调整经营范围、会计估计及重述影响；仅对照来源列示金额")
+    lines = [line for line in natural_text(text).splitlines()
+             if line.strip() and not line.startswith("公式：") and not any(line.startswith(value) for value in generic)]
+    return _whole_lines("\n".join(lines), budget=260)
+
+
+def _locators(model, refs):
+    index = {item["ref"]: item.get("text", "") for item in model.get("evidence", [])}
+    values = []
+    for ref in refs:
+        text = index.get(ref, "")
+        # An evidence-index line may include a full original quotation or a
+        # source cell.  The reading copy needs the actual native location;
+        # its unmodified text stays under the same E-number in the full copy.
+        source = re.match(r"S\d+", text)
+        locations = re.findall(r"第 \d+ 页（PDF物理页）|工作表 [^·\n]+|单元格 [^·\n]+|Word (?:段落|表格) [^·\n]+|文本第 [^·\n]+ 行", text)
+        if source and locations:
+            location = source[0] + " · " + " · ".join(dict.fromkeys(locations))
+        elif len(text) <= 190:
+            location = text
+        else:
+            location = (source[0] + " · " if source else "") + "完整原文定位见完整附录版 " + ref
+        if location and location not in values:
+            values.append(location)
+    return values
+
+
+def _card(item, row_by_ref, model):
+    row = row_by_ref.get(item.get("ref"), {})
+    refs = row.get("evidence_refs") or []
+    return {"ref": item.get("ref", ""), "title": natural_text(item.get("title") or row.get("topic") or "分析结论"),
+            "text": item.get("text") or natural_text(row.get("display_conclusion") or row.get("conclusion")),
+            "category": item.get("category") or row.get("category") or "待核",
+            "period": natural_text(item.get("period") or row.get("period") or "期间未记录"),
+            "bucket": _BUCKET_LABELS.get(item.get("target_scope"), "研究结论"),
+            "scope": _reading_scope(item.get("scope") or row.get("scope") or ""),
+            "related_refs": item.get("related_refs") or [item.get("ref", "")],
+            "evidence_refs": list(refs), "locators": _locators(model, refs)}
+
+
+def build_reading_brief(model):
+    editorial = model.get("editorial") or {}
+    all_rows = [row for section in model.get("sections", []) for row in section.get("rows", [])] + list(model.get("topics") or [])
+    row_by_ref = {row["ref"]: row for row in all_rows}
+    core = editorial.get("core_findings") or editorial.get("conclusions") or []
+    rank = {"current_actual": 0, "current_forecast": 1, "derived": 2, "current_judgment": 3, "historical": 4, "unresolved": 5}
+    ordered = sorted(enumerate(core), key=lambda value: (
+        rank.get(value[1].get("target_scope"), 3),
+        -bool(_IMPORTANT.search(value[1].get("title", "") + value[1].get("text", ""))), value[0]))
+    selected = []
+    selected_refs = set()
+    # A dozen full conclusions is enough for a normal decision brief.  Actual
+    # conflicts and adverse disclosures are retained separately without a cap.
+    eligible = [item for _, item in ordered if item.get("module") not in {"附注分析", "重要主题原文"}
+                and (item.get("target_scope") != "unresolved" or not item.get("is_historical") and _IMPORTANT.search(item.get("title", "")))]
+    # Preserve the analysis chain in a combined brief: a dense collection of
+    # balance-sheet amounts must not crowd out profitability quality, a broker
+    # disagreement, or the boundary of the comprehensive judgment.
+    for bucket, limit in (("current_actual", 4), ("current_forecast", 2), ("derived", 2),
+                          ("current_judgment", 1), ("unresolved", 1)):
+        for item in [item for item in eligible if item.get("target_scope") == bucket][:limit]:
+            selected.append(_card(item, row_by_ref, model))
+            selected_refs.add(item.get("ref"))
+    for item in eligible:
+        if len(selected) >= 10:
+            break
+        if item.get("ref") not in selected_refs:
+            selected.append(_card(item, row_by_ref, model))
+            selected_refs.add(item.get("ref"))
+
+    risks = OrderedDict()
+
+    def risk(title, text, refs=()):
+        text = natural_text(text)
+        if text:
+            key = (natural_text(title), text)
+            if key not in risks:
+                risks[key] = {"title": key[0], "text": text, "refs": list(refs)}
+            else:
+                risks[key]["refs"] = list(dict.fromkeys([*risks[key]["refs"], *refs]))
+
+    for row in all_rows:
+        if row.get("category") in {"有冲突", "机构分歧", "原文披露不利事项"}:
+            # Select the complete analytical conclusion.  A source paragraph is
+            # not rewritten into a shorter apparently verbatim quotation.
+            risk(row.get("topic") or "重要分歧", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
+    for notice in model.get("notices") or []:
+        risk("本次分析边界", notice)
+    for question in editorial.get("questions") or []:
+        # All gap TYPES survive; repeated note hits are a count, not 246 nearly
+        # identical paragraphs in a report sent to a reader.
+        text = question.get("text") or ""
+        risk(question.get("title") or "待补资料", text, question.get("refs") or [])
+    # Collapse dimension gaps sharing the same missing inputs and period.
+    dimension_gaps = Counter()
+    for row in all_rows:
+        if row.get("module") == "财务维度" and _MATERIAL.search(row.get("conclusion") or ""):
+            text = natural_text(row.get("display_conclusion") or row.get("conclusion"))
+            missing = re.split(r"暂不能计算[：:]", text, maxsplit=1)
+            if len(missing) == 2:
+                dimension_gaps[missing[1]] += 1
+    for reason, count in dimension_gaps.items():
+        risk("财务维度缺口", f"{count} 项指标尚不能计算，缺少：{reason}。")
+    # Questions may repeat the exact gap as a title-specific row.  Keep the
+    # single input-scope explanation and an explicit total below instead.
+    compact_risks = []
+    seen_text = set()
+    for item in risks.values():
+        if any(item["text"] == natural_text(row.get("display_conclusion") or row.get("conclusion"))
+               for row in all_rows if row.get("module") == "财务维度"):
+            continue
+        if item["text"] not in seen_text:
+            seen_text.add(item["text"])
+            compact_risks.append(item)
+
+    charts = model.get("charts") or {}
+    summary = charts.get("summary") or {}
+    coverage = []
+    if summary:
+        total = summary.get("catalogued_charts", summary.get("charts_observed", "未记录"))
+        coverage.append(f"图表目录 {total} 幅；已读取 {summary.get('charts_read', '未记录')} 幅；最新端点获支撑 {summary.get('charts_latest_endpoint_supported', '未记录')} 幅。")
+        coverage.append(f"已读数值点 {summary.get('unique_read_points', '未记录')} 个；已核读点 {summary.get('certified_read_points', '未记录')} 个；冲突点 {summary.get('conflicting_points', '未记录')} 个。")
+        if not summary.get("charts_read") and not summary.get("unique_read_points"):
+            coverage.append("本次没有完成图表读数核验；上述零值不代表原文没有图表，也不代表图表全部通过。")
+        for key, label in (("omitted_charts", "尚未读取的图表"), ("unresolved_inventory_pages", "目录识别仍未完成的页面")):
+            if summary.get(key):
+                value = summary[key]
+                coverage.append(f"{label}：{len(value) if isinstance(value, list) else value}；该范围尚不能宣称覆盖完整。")
+        coverage.append("局部近似支撑、精确原格核实与全图认证是不同层次；零冲突只表示已对照范围未发现冲突。")
+    else:
+        coverage.append("本次没有登记图表核验结果，不能解释为图表全部通过。")
+    evidence = OrderedDict()
+    for card in selected:
+        for location in card["locators"]:
+            evidence.setdefault(location, []).append(card["ref"])
+    counts = editorial.get("finding_counts") or {}
+    selected_refs = {ref for card in selected for ref in card["related_refs"] if ref}
+    scope = (f"阅读版选列 {len(selected)} 项研究结论（关联 {len(selected_refs)} 条底稿），本次完整底稿共 {editorial.get('original_count', len(all_rows))} 条；"
+             f"另保留 {len(compact_risks)} 类重要分歧或缺口、图表覆盖与来源。选择顺序为当期事实、预测修订、派生关系和其他判断；不是完整结论清单。"
+             "工作台的完整附录版保留全部分类、附注线索、精确引文和证据索引；CSV／Excel保留全部结论行，JSON保留完整原始结果。")
+    scope += "原格算术一致不等于经济口径、原因及未来可持续性均获证明。"
+    return {"findings": selected, "risks": compact_risks, "coverage": coverage,
+            "counts": counts, "scope": scope, "sources": model.get("sources") or [],
+            "evidence": [{"text": text, "refs": list(dict.fromkeys(refs))} for text, refs in evidence.items()],
+            "selected_count": len(selected), "total_count": editorial.get("original_count", len(all_rows)),
+            "omitted_count": max(0, len(all_rows) - len(selected_refs)),
+            "source_count": len(model.get("sources") or []), "long_excerpt_count": len(model.get("excerpts") or [])}

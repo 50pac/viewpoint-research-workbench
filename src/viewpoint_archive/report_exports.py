@@ -85,11 +85,15 @@ def _citations(snapshot, value):
 def report_rows(snapshot, *, presentation=False):
     rows = []
 
-    def add(module, category, topic, conclusion, period="", proof=None, scope="", *, kind="", primary="", highlight_identity=""):
+    def add(module, category, topic, conclusion, period="", proof=None, scope="", *, kind="", primary="", highlight_identity="", fact_period="", primary_verbatim=False):
         row = dict(zip(HEADERS, map(_text, (module, _LABELS.get(category, category), topic, conclusion,
                                            period, _citations(snapshot, proof or {}), scope)), strict=True))
         if presentation:
-            row.update(_kind=kind, _primary_text=_text(primary), _highlight_identity=highlight_identity)
+            from .core_findings import finding_metadata
+
+            row.update(_kind=kind, _primary_text=_text(primary), _highlight_identity=highlight_identity,
+                       _primary_verbatim=primary_verbatim)
+            row["_fact"] = finding_metadata(proof or {}, module, snapshot, kind=kind, period=period, inherited_period=fact_period)
         rows.append(row)
 
     financial = snapshot.get("financial_result") or {}
@@ -105,7 +109,8 @@ def report_rows(snapshot, *, presentation=False):
         dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
         for row in dimensions.get("dimensions", []):
             add("财务维度", row.get("status", ""), row.get("name", ""), row.get("conclusion", ""),
-                row.get("period"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")))
+                row.get("period"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")),
+                fact_period=report.get("filing_id", ""))
         for row in (report.get("notes") or {}).get("findings", []):
             add("附注分析", row.get("status", ""), row.get("name") or row.get("topic_label") or row.get("topic", "附注"),
                 row.get("conclusion", "") + "\n" + row.get("reported_statement", ""), row.get("period"), row, row.get("scope"),
@@ -123,10 +128,22 @@ def report_rows(snapshot, *, presentation=False):
         for row in single.get("findings", []):
             point = row.get("new") or row.get("viewpoint") or row
             quote = point.get("verified_quote") or point.get("quote") or {}
+            primary = _qualified_statement(point)
+            conclusion = point.get("statement", "") + "\n原文：" + quote.get("text", "")
+            scope = row.get("scope") or row.get("explanation", "")
+            if row.get("category") == "verified_fact":
+                from .result_editorial import verified_fact_statement
+
+                verified = verified_fact_statement(row)
+                primary = verified["text"]
+                statement = point.get("statement") or quote.get("text") or ""
+                conclusion = primary + "\n研报原文（非整句认证）：" + statement
+                if quote.get("text") and quote["text"] != statement:
+                    conclusion += "\n完整引文：" + quote["text"]
+                scope = verified["scope"]
             add("多篇研报单篇核验" if collection else "单篇研报", row.get("category", "possible_judgment"), point.get("topic", "观点"),
-                point.get("statement", "") + "\n原文：" + quote.get("text", ""),
-                (point.get("claim") or {}).get("period"), point, row.get("scope") or row.get("explanation", ""),
-                primary=_qualified_statement(point))
+                conclusion, (point.get("claim") or {}).get("period"), row, scope, primary=primary,
+                primary_verbatim=bool(quote.get("text") and primary == quote["text"]))
     elif snapshot.get("findings") or snapshot.get("chart_review") or snapshot.get("forecast_comparisons") or (snapshot.get("financial_analysis") or {}).get("conclusions"):
         from .conclusion_groups import group_results
         lookup = {f["id"]: f for f in snapshot.get("findings", [])}
@@ -308,6 +325,10 @@ def _visual_model(snapshot, profile):
         raise ValueError("不支持的报告篇幅")
     model = build_report_model(snapshot)
     model["include_full_excerpts"] = profile == "full"
+    if profile == "reading":
+        from .reading_brief import build_reading_brief
+
+        model["reading_brief"] = build_reading_brief(model)
     return model
 
 

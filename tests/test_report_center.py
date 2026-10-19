@@ -170,8 +170,8 @@ def test_reading_and_full_appendix_are_explicit_and_never_share_cached_files():
     assert not at.exception and not at.error
     cache = at.session_state[_CACHE_KEY]
     reading = next(record["data"] for key, record in cache.items() if "-reading-generated-html" in key)
-    assert b"FULL-APPENDIX-END" not in reading and b"L001" in reading
-    next(box for box in at.selectbox if box.label == "报告篇幅").select("完整附录版（另含长原文）").run()
+    assert b"FULL-APPENDIX-END" not in reading and "不是完整结论清单".encode() in reading
+    next(box for box in at.selectbox if box.label == "报告篇幅").select("完整附录版（全部结论与原文）").run()
     assert not at.get("download_button")
     next(button for button in at.button if button.label == "生成下载文件").click().run()
     assert not at.exception and not at.error

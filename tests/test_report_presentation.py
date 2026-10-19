@@ -91,3 +91,14 @@ def test_editorial_brief_excludes_generic_working_notes_but_preserves_them_in_mo
     assert any(row["conclusion"] == "需结合原文核查。" for row in all_rows(model))
     assert all(item["text"] != "需结合原文核查。" for item in model["summary"])
     assert any(item["title"] == "上下文待补" for item in model["editorial"]["questions"])
+
+
+def test_reading_and_core_identity_dependencies_invalidate_report_cache(monkeypatch):
+    import viewpoint_archive.report_presentation as presentation
+
+    original = presentation.Path.read_bytes
+    before = presentation.presentation_fingerprint()
+    for name in ("core_findings.py", "reading_brief.py", "result_editorial.py"):
+        monkeypatch.setattr(presentation.Path, "read_bytes", lambda path, target=name:
+                            original(path) + (b"changed" if path.name == target else b""))
+        assert presentation.presentation_fingerprint() != before

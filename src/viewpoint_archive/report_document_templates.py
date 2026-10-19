@@ -99,6 +99,7 @@ def _chart_summary(model):
         "uncompared_points": "未形成有效对照点", "raw_uncompared_points": "无原始源值对照点",
         "numeric_source_compared_points": "原始数值对照点", "unresolved_read_points": "未核准已读点",
         "omitted_charts": "遗漏图表",
+        "unresolved_inventory_pages": "目录识别未决页面",
     }
     return [(labels.get(str(key), str(key)), _text(value)) for key, value in summary.items()
             if not isinstance(value, (Mapping, list, tuple))]
@@ -107,6 +108,8 @@ def _chart_summary(model):
 def render_html(model, *, print_button=True) -> bytes:
     """Return a self-contained, safely escaped report with print styling."""
     model = _map(model)
+    if model.get("reading_brief"):
+        return _render_reading_html(model, print_button=print_button)
     sources = [_map(item) for item in _items(model.get("sources"))]
     evidence = [_map(item) for item in _items(model.get("evidence"))]
     evidence_ids = {_text(item.get("ref")) for item in evidence if item.get("ref")}
@@ -283,6 +286,79 @@ def render_html(model, *, print_button=True) -> bytes:
 
 # OOXML helpers use only the standard library so report downloads work in the
 # deployed environment even if an Office package has not been installed.
+def _render_reading_html(model, *, print_button=True):
+    brief = model["reading_brief"]
+    counts = brief.get("counts") or {}
+    css = '''body{margin:0;background:#e9eff4;color:#152b45;font:14px/1.8 "Microsoft YaHei",sans-serif}main{max-width:920px;margin:32px auto;padding:44px 52px;background:#fff;box-shadow:0 12px 46px #152b4512}h1{font-size:30px;margin:10px 0}h2{font-size:21px;border-bottom:2px solid #087f79;padding-bottom:6px;margin-top:28px}h3{font-size:15px;color:#087f79;margin:16px 0 5px}p{margin:7px 0}.small{font-size:12px;color:#536578}.meta{font-size:11px;color:#536578}.metrics{display:flex;gap:10px;margin:20px 0}.metric{flex:1;background:#f3f6f9;padding:12px;text-align:center;border-top:3px solid #087f79}.metric b{display:block;font-size:26px;color:#087f79}article{padding:5px 0 12px;border-bottom:1px solid #dce4eb}.scope{background:#f3f6f9;padding:12px 15px;font-size:12px}.source{padding:8px 0;border-bottom:1px solid #dce4eb;font-size:12px;overflow-wrap:anywhere}button{background:#087f79;color:white;border:0;border-radius:5px;padding:10px 18px;cursor:pointer}a{color:#087f79}.footer{margin-top:26px;border-top:2px solid #087f79;padding-top:10px;font-size:10px;color:#536578}@page{size:A4;margin:17mm 16mm}@media print{body{background:white;font-size:10pt}main{margin:0;padding:0;box-shadow:none}button{display:none}h1{font-size:23pt}h2{font-size:16pt;break-after:avoid}h3{break-after:avoid}article{break-inside:avoid}.small,.scope,.source{font-size:8.5pt}.meta{font-size:8pt}.metric b{font-size:21pt}}'''
+    out = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + _h(_title(model)) + '</title><style>' + css + '</style></head><body><main>']
+    if print_button:
+        out.append('<button onclick="window.print()">打印或另存为 PDF</button>')
+    out += ['<div class="small">研究阅读版</div><h1>' + _h(model.get('company')) + '</h1><p>' + _h(_title(model)) + '</p>',
+            '<p class="small">任务状态：' + _h(model.get('status_label')) + ' · 结果版本：' + _h(model.get('version')) + '</p>']
+    for line in _items(model.get('metadata')):
+        if '历史截止日' in _text(line) or '任务创建时间' in _text(line):
+            out.append('<p class="meta">' + _h(re.sub(r'分析任务：[^·]+·\s*', '', _text(line))) + '</p>')
+    out.append('<div class="metrics">' + ''.join('<div class="metric"><b>' + _h(counts.get(key, 0)) + '</b>' + label + '</div>'
+        for key, label in (('core_total', '独立当期核心发现'), ('current_actual', '当期实际事实'), ('current_forecast', '研报预测修订'), ('derived', '派生关系另列'))) + '</div>')
+    out.append('<p class="scope">' + _h(brief['scope']) + '</p><p class="small">' + _h(counts.get('scope')) + '</p><h2>核心结论</h2>')
+    for index, item in enumerate(brief.get('findings') or [], 1):
+        out.append('<article><h3>' + _h(f"{index:02d}  {item['title']}  [{item['ref']}]") + '</h3><div class="meta">' + _h(' · '.join(item[key] for key in ('bucket', 'category', 'period'))) + '</div><p>' + _h(item['text']) + '</p>')
+        if item.get('scope'):
+            out.append('<p class="small">适用范围：' + _h(item['scope']) + '</p>')
+        locations = item.get('locators') or []
+        out.append('<p class="meta">来源：' + _h('；'.join(locations[:3]) or '本项未形成完整原文定位。') + (f'；其余 {len(locations)-3} 处见完整附录版。' if len(locations) > 3 else '') + '</p></article>')
+    out.append('<h2>重要分歧与必要缺口</h2>')
+    for item in brief.get('risks') or []:
+        out.append('<p class="small"><strong>' + _h(item['title']) + '</strong>：' + _h(item['text']) + '</p>')
+    out.append('<h3>图表核验覆盖</h3>')
+    out.extend('<p class="small">' + _h(value) + '</p>' for value in brief.get('coverage') or [])
+    out.append('<h2>资料来源与完整底稿</h2>')
+    for item in brief.get('sources') or []:
+        url = _safe_url(item.get('source_url'))
+        link = '<a href="' + html.escape(url, quote=True) + '">' + _h(url) + '</a>' if url else _h(item.get('source_url'))
+        out.append('<div class="source">' + _h(' · '.join(_text(item.get(key)) for key in ('ref', 'title', 'institution', 'published_at') if item.get(key))) + '<br>' + link + '</div>')
+    out.append('<p class="scope">完整底稿入口：在工作台“结果与复核”选择“完整附录版”，下载全部分类、附注线索、精确引文和证据索引。Excel、CSV保留全部结论行，JSON保留原始数据和证据指纹。</p>')
+    out.append('<p class="small">历史对照 ' + _h(counts.get('historical', 0)) + ' 项；重复印证 ' + _h(counts.get('duplicate_corroborations', 0)) + ' 项；可能判断／待核 ' + _h(counts.get('unresolved', 0)) + ' 项。</p>')
+    out.append('<div class="footer">任务：' + _h(model.get('run_id')) + ' · 模板：' + _h(model.get('template_version')) + '</div></main></body></html>')
+    return ''.join(out).encode('utf-8')
+
+
+def _reading_docx_body(model):
+    brief = model['reading_brief']
+    counts = brief.get('counts') or {}
+    body = [_paragraph('研究阅读版', style='Small'), _paragraph(model.get('company') or _title(model), style='Title'),
+            _paragraph(_title(model), style='Subtitle'),
+            _paragraph('任务状态：' + _text(model.get('status_label')) + ' · 结果版本：' + _text(model.get('version')), style='Small')]
+    for line in _items(model.get('metadata')):
+        if '历史截止日' in _text(line) or '任务创建时间' in _text(line):
+            body.append(_paragraph(re.sub(r'分析任务：[^·]+·\s*', '', _text(line)), style='Small'))
+    body.append(_table(['独立当期核心发现', '当期实际事实', '研报预测修订', '派生关系另列'],
+        [[counts.get(key, 0) for key in ('core_total', 'current_actual', 'current_forecast', 'derived')]], [2465] * 4))
+    body += [_paragraph(brief['scope'], style='Small'), _paragraph(counts.get('scope') or '', style='Small'), _paragraph('核心结论', style='Heading1')]
+    for index, item in enumerate(brief.get('findings') or [], 1):
+        body += [_paragraph(f"{index:02d}  {item['title']}  [{item['ref']}]", style='Heading2'),
+                 _paragraph(' · '.join(item[key] for key in ('bucket', 'category', 'period')), style='Small'), _paragraph(item['text'])]
+        if item.get('scope'):
+            body.append(_paragraph('适用范围：' + item['scope'], style='Small'))
+        locations = item.get('locators') or []
+        body.append(_paragraph('来源：' + ('；'.join(locations[:3]) or '本项未形成完整原文定位。')
+            + (f'；其余 {len(locations)-3} 处见完整附录版。' if len(locations) > 3 else ''), style='Small'))
+    body.append(_paragraph('重要分歧与必要缺口', style='Heading1'))
+    for item in brief.get('risks') or []:
+        body.append(_paragraph(item['title'] + '：' + item['text'], style='Small'))
+    body.append(_paragraph('图表核验覆盖', style='Heading2'))
+    body += [_paragraph(value, style='Small') for value in brief.get('coverage') or []]
+    body.append(_paragraph('资料来源与完整底稿', style='Heading1'))
+    for source in brief.get('sources') or []:
+        body.append(_paragraph(' · '.join(_text(source.get(key)) for key in ('ref', 'title', 'institution', 'published_at') if source.get(key)), style='Heading2'))
+        if source.get('source_url'):
+            body.append(_paragraph('来源：' + _text(source['source_url']), style='Small'))
+    body += [_paragraph('完整底稿入口：在工作台“结果与复核”选择“完整附录版”，下载全部分类、附注线索、精确引文和证据索引。Excel、CSV保留全部结论行，JSON保留原始数据和证据指纹。', style='Small'),
+             _paragraph('历史对照 ' + _text(counts.get('historical', 0)) + ' 项；重复印证 ' + _text(counts.get('duplicate_corroborations', 0)) + ' 项；可能判断／待核 ' + _text(counts.get('unresolved', 0)) + ' 项。', style='Small'),
+             _paragraph('任务：' + _text(model.get('run_id')) + ' · 模板：' + _text(model.get('template_version')), style='Small')]
+    return body
+
+
 def _x(value):
     return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", _text(value)))
 
@@ -475,6 +551,8 @@ def render_docx(model) -> bytes:
                 for paragraph in _text(item.get('text')).split('\n'):
                     body.append(_paragraph(paragraph))
     body.append(_paragraph('任务 ' + _text(model.get('run_id')) + '  结果版本 ' + _text(model.get('version')) + '  报告版式 ' + _text(model.get('template_version')), style='Small'))
+    if model.get('reading_brief'):
+        body = _reading_docx_body(model)
     section_xml = '<w:sectPr><w:headerReference w:type="default" r:id="rHeader"/><w:footerReference w:type="default" r:id="rFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1050" w:right="1023" w:bottom="1050" w:left="1023" w:header="450" w:footer="450"/></w:sectPr>'
     document = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' + ''.join(body) + section_xml + '</w:body></w:document>'
     styles = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Microsoft YaHei" w:hAnsi="Microsoft YaHei" w:eastAsia="微软雅黑"/><w:color w:val="000000"/><w:sz w:val="22"/><w:lang w:val="zh-CN" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="110" w:line="330" w:lineRule="auto"/><w:widowControl/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="120" w:after="220"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="48"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:after="170"/></w:pPr><w:rPr><w:color w:val="000000"/><w:sz w:val="28"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="0"/><w:spacing w:before="300" w:after="160"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="1"/><w:spacing w:before="170" w:after="90"/></w:pPr><w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Small"><w:name w:val="Small"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="95" w:line="290" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="19"/><w:color w:val="536578"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="35" w:line="280" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="19"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="TableAfter"><w:name w:val="Table After"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="60" w:line="90" w:lineRule="exact"/></w:pPr><w:rPr><w:sz w:val="4"/></w:rPr></w:style></w:styles>'''

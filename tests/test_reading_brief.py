@@ -1,0 +1,70 @@
+import csv
+import io
+import json
+import zipfile
+from copy import deepcopy
+from xml.etree import ElementTree as ET
+
+from test_report_exports import report_fixture
+
+from viewpoint_archive.reading_brief import build_reading_brief
+from viewpoint_archive.report_exports import export_report, report_rows
+from viewpoint_archive.report_presentation import build_report_model
+
+
+def note_dense_snapshot():
+    sample = report_fixture("comprehensive")
+    sample["financial_result"]["reports"] = [{"notes": {"findings": [
+        {"topic_label": "普通附注线索", "status": "needs_context", "conclusion": "需结合完整附注核查。",
+         "reported_statement": "此处只是一条附注线索，不能证明存在异常。" * 60 + f"唯一附注尾部{index}"}
+        for index in range(240)]}}]
+    sample["financial_result"]["reports"][0]["notes"]["findings"].append({"topic_label": "重大担保风险", "status": "reported_adverse",
+        "conclusion": "原文披露重大担保责任尚未解除，不能据此估计最终损失。", "reported_statement": "担保责任尚未解除，仍存在偿付风险。"})
+    sample["errors"] = ["图表步骤超时，最新端点未完成核验。"]
+    return sample
+
+
+def test_reading_is_an_explicit_selection_and_keeps_material_risks_and_source_locators():
+    sample = note_dense_snapshot()
+    before = deepcopy(sample)
+    model = build_report_model(sample)
+    brief = build_reading_brief(model)
+    assert brief["total_count"] >= 240 and brief["selected_count"] <= 10
+    assert "不是完整结论清单" in brief["scope"] and "JSON保留完整原始结果" in brief["scope"]
+    assert any("重大担保责任尚未解除" in item["text"] for item in brief["risks"])
+    assert any("图表步骤超时" in item["text"] for item in brief["risks"])
+    assert any("最新端点" in text for text in brief["coverage"])
+    assert any("工作表 利润表" in locator for item in brief["findings"] for locator in item["locators"])
+    assert sample == before
+
+
+def test_complete_exports_keep_every_note_and_raw_quote_while_reading_uses_a_brief():
+    sample = note_dense_snapshot()
+    rows = report_rows(sample)
+    full = export_report(sample, "html").decode()
+    reading = export_report(sample, "html", profile="reading").decode()
+    assert "唯一附注尾部239" in full and "唯一附注尾部239" not in reading
+    assert len(reading) < len(full) / 5
+    for part in ("重大担保责任尚未解除", "图表步骤超时", "不是完整结论清单", "完整附录版", "工作表 利润表"):
+        assert part in reading
+    assert json.loads(export_report(sample, "json", profile="reading")) == sample
+    table = list(csv.DictReader(io.StringIO(export_report(sample, "csv", profile="reading").decode("utf-8-sig"))))
+    assert len(table) == len(rows) and table[-2]["模块"] in {"重要主题原文", "范围与未完成事项"}
+    with zipfile.ZipFile(io.BytesIO(export_report(sample, "docx", profile="reading"))) as archive:
+        word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+    assert "重大担保责任尚未解除" in word and "唯一附注尾部239" not in word
+
+
+def test_all_real_conflicts_survive_even_when_there_are_more_than_ten():
+    model = build_report_model(report_fixture("comprehensive"))
+    model["sections"].append({"rows": [{"ref": f"D{index}", "topic": f"实质分歧{index}", "category": "有冲突",
+        "module": "综合交叉验证", "conclusion": f"第{index}项原文数值不一致，原因尚未核实。"} for index in range(15)]})
+    brief = build_reading_brief(model)
+    assert sum(item["title"].startswith("实质分歧") for item in brief["risks"]) == 15
+
+
+def test_native_locations_do_not_invent_pdf_pages_for_spreadsheets():
+    brief = build_reading_brief(build_report_model(report_fixture("financial")))
+    locations = [locator for item in brief["findings"] for locator in item["locators"]]
+    assert any("单元格 B2:C2" in value for value in locations)
+    assert not any("PDF物理页" in value for value in locations)

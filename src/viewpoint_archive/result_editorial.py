@@ -10,6 +10,7 @@ import ast
 import re
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 
 from .evidence_display import format_claim, format_evidence, format_formula, format_period
 
@@ -55,15 +56,62 @@ def natural_text(value, *, source_quote=False):
             parsed = None
         if isinstance(parsed, (dict, list, tuple)):
             return format_claim(parsed)
+    text = re.sub(r"(?<![A-Za-z0-9_])current_interest_bearing_debt(?![A-Za-z0-9_])", "一年内到期的有息债务", text)
+    text = re.sub(r"(?<![A-Za-z0-9_])purchases(?![A-Za-z0-9_])", "采购额", text)
+    positions = {"begin": "期初", "end": "期末", "current": "本期", "prior": "上期", "flow": "本期累计"}
+    text = re.sub(r"([A-Za-z_][A-Za-z_0-9]*):(begin|end|current|prior|flow)\b",
+                  lambda match: positions[match[2]] + format_formula(match[1]), text)
     text = format_formula(text)
+    # Python's Unicode word boundary treats Chinese characters as letters, so
+    # a stored phrase such as “列示cash由” needs an ASCII identifier boundary.
+    text = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z_0-9]*(?![A-Za-z0-9_])",
+                  lambda match: format_formula(match[0]), text)
+    # Saved gap keys use a metric followed by the observation position.  They
+    # are presentation labels, never literal source quotations.
+    text = re.sub(r"([\u4e00-\u9fff]+):(begin|end|current|prior)\b",
+                  lambda match: positions[match[2]] + match[1], text)
+    text = re.sub(r"([\u4e00-\u9fff]+):截止日", lambda match: "期末" + match[1], text)
+    text = re.sub(r"([\u4e00-\u9fff]+):flow\b", lambda match: "本期累计" + match[1], text)
+    def plain_amount(match):
+        try:
+            amount = Decimal(match[0])
+            if abs(amount.adjusted()) > 24:
+                return match[0]
+            return format(amount, ",f")
+        except InvalidOperation:
+            return match[0]
+    text = re.sub(r"(?<![A-Za-z0-9_.-])[+-]?\d+(?:\.\d+)?[Ee][+-]?\d+(?![A-Za-z0-9_.-])", plain_amount, text)
     text = re.sub(r"(?<![A-Za-z0-9])\d{4}(?:FY|9M|Q[1-4]|H[12])(?![A-Za-z0-9])", lambda match: format_period(match[0]), text)
     return text.replace("\ufffd", "〔无法识别字符〕")
+
+
+def verified_fact_statement(finding):
+    """Name the supported claim, never certify its whole mixed source paragraph.
+
+    A claim about one ratio may have been extracted from a paragraph containing
+    other figures, forecasts or causes.  The existing assessment is the only
+    supported presentation scope; source prose remains available verbatim.
+    """
+    point = finding.get("new") or finding.get("viewpoint") or finding
+    claim = point.get("claim") or {}
+    metric = natural_text(claim.get("metric") or point.get("topic") or "本项指标")
+    period = natural_text(claim.get("period") or "期间未明确")
+    checks = [item for item in finding.get("evidence") or [] if isinstance(item, Mapping)
+              and item.get("status") in {"supports", "supported", "verified", "matched"}
+              and item.get("side", "new") in {"new", None}]
+    explanations = list(dict.fromkeys(natural_text(item.get("explanation") or item.get("conclusion")) for item in checks))
+    explanations = [value for value in explanations if value]
+    prefix = "已核范围：" + metric + "（" + period + "）。"
+    note = " ".join(explanations) if explanations else "已有记录未单列可展示的分项核验说明，请查完整核验底稿。"
+    boundary = "本分类仅指上述指标与期间；研报原句中的其他数字、预测和原因不随之获得核实。"
+    return {"text": prefix + note + " " + boundary, "scope": boundary,
+            "metric": metric, "period": period, "assessment_count": len(checks)}
 
 
 def _saved_text(row):
     """Use a whole stored conclusion/line, without cutting a sentence to fit."""
     value = row.get("_primary_text") or row.get("display_conclusion") or row.get("conclusion") or row.get("结论与原文") or ""
-    value = natural_text(value)
+    value = natural_text(value, source_quote=bool(row.get("_primary_verbatim")))
     # Source paragraphs following the saved conclusion remain in the detailed
     # result. A long first line is not cut into an apparently definitive claim.
     first = value.split("\n", 1)[0].strip()
@@ -107,7 +155,8 @@ def _identity(row):
     # institutions or periods must never be conflated as the same fact.
     import json
     return tuple(str(row.get(key) or "") for key in ("模块", "module", "结论分类", "category", "主题", "topic", "title", "period", "期间", "结论与原文", "conclusion", "scope", "适用范围与缺口", "institution", "机构", "document_id", "source_sha256")) + (
-        json.dumps(row.get("证据定位") or row.get("evidence_refs") or row.get("evidence") or row.get("citations") or [], ensure_ascii=False, sort_keys=True, default=str),)
+        json.dumps(row.get("证据定位") or row.get("evidence_refs") or row.get("evidence") or row.get("citations") or [], ensure_ascii=False, sort_keys=True, default=str),
+        json.dumps(row.get("_fact") or {}, ensure_ascii=False, sort_keys=True, default=str))
 
 
 def _complete_items(values):
@@ -182,6 +231,7 @@ def build_result_editorial(snapshot, rows=None):
     if rows is None:
         from .report_exports import report_rows
         rows = report_rows(snapshot, presentation=True)
+    rows = [{**row, "ref": row.get("ref") or f"K{index:03d}"} for index, row in enumerate(rows, 1)]
     unique, duplicates = OrderedDict(), 0
     for row in rows:
         key = _identity(row)
@@ -240,10 +290,15 @@ def build_result_editorial(snapshot, rows=None):
                 questions.append({"title": natural_text(gap.get("title") or "分析依据待补"), "text": text, "count": 1, "refs": []})
     counts = Counter(row["category"] for row in candidates)
     meaning, research_groups = _capability_sections(snapshot)
+    from .core_findings import build_core_findings
+
+    metadata = {str(row.get("ref") or ""): row.get("_fact") or {} for row in unique.values()}
+    core = build_core_findings(snapshot, [{**item, "meta": metadata.get(item["ref"], {})} for item in candidates])
     return {"highlights": selected, "conclusions": candidates,
             "working_notes": working, "questions": questions,
             "counts": dict(counts), "original_count": len(rows), "duplicate_count": duplicates,
             "conclusion_count": len(candidates), "working_note_count": len(working),
+            "core_findings": core["items"], "finding_counts": core["counts"], "duplicate_corroborations": core["duplicates"],
             "financial_meaning": meaning, "research_groups": research_groups,
             "scope": "摘要摘取本次已保存的完整结论，不改变核验状态。所有分类、原文、证据和复核记录仍保留在完整分析底稿及导出文件中。"}
 

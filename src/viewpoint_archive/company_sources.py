@@ -415,6 +415,10 @@ class MaterialDiscovery:
                 identifier, adjunct = str(row.get("announcementId", "")), str(row.get("adjunctUrl", ""))
                 if not identifier or not title:
                     raise SourceLookupError("公告缺少可追溯的标题或编号")
+                if re.search(r"港股公告|H\s*股(?:公告|年报)|英文|English|\b(?:GDR|ADR)\b|"
+                             r"(?:境外|海外|美国|全球)存托|存托凭证.*(?:境外|海外)", title, re.I):
+                    warnings.append("已排除港股、境外存托或英文披露，避免与目标 A 股财报混合口径")
+                    continue
                 abstract = "摘要" in title
                 url = urljoin("https://static.cninfo.com.cn/", adjunct) if adjunct else ""
                 if url:
@@ -535,6 +539,57 @@ def _cover_without_template_tags(page) -> str:
     return pdfplumber.utils.extract_text([char for char in page.chars if id(char) not in excluded]) or ""
 
 
+def _publisher_verification(texts: list[str], institution: str) -> dict:
+    """Prefer publisher signatures/declarations; a broker quotation is not ownership.
+
+    Broker logos can be images. Consistent ``资料来源：...，某证券研究所``
+    production credits remain usable when there is no conflicting publisher.
+    """
+    issuer = re.sub(r"\s+", "", re.sub(r"(股份有限公司|有限责任公司|有限公司)$", "", institution))
+    lines = [re.sub(r"\s+", "", line) for text in texts for line in text.splitlines() if line.strip()]
+    joined = "\n".join(lines)
+    plain = "".join(lines)
+    cover_headings = {re.sub(r"\s+", "", line) for line in texts[0].splitlines()[:8]} if texts else set()
+
+    def canonical(value):
+        return re.sub(r"(?:(?:股份有限公司|有限责任公司|有限公司|研究所|研究院|研究中心|研究部))+$", "", value)
+
+    def expected(value):
+        return canonical(value) == issuer
+
+    strong, credits = [], []
+    for line in lines:
+        # A standalone masthead is evidence; prose mentioning another firm's
+        # prediction or source, analyst biographies and references are not.
+        brand = re.fullmatch(r"([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?"
+                             r"(?:研究所|研究院|研究中心|研究部)?|中金公司|申万宏源研究)"
+                             r"(?:证券研究报告|公司研究|公司点评|研究报告)?", line)
+        if brand and line in cover_headings:
+            strong.append(brand[1])
+        if re.match(r"^(?:资料来源|数据来源|图表来源)[:：]", line):
+            final_credit = re.split(r"[，,：:;；]", line)[-1]
+            if re.fullmatch(r"[\u4e00-\u9fff]{2,12}(?:证券研究所|证券研究院|证券研究中心|证券研究部)", final_credit):
+                credits.append(final_credit)
+    strong.extend(re.findall(r"本报告由([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?|"
+                             r"中金公司|申万宏源研究)(?:在|向|提供|发布|出具|编制|制作)", plain))
+    for label in ("发布机构", "出品机构", "版权归属"):
+        strong.extend(re.findall(label + r"[:：]([^\n，。；;]{2,40})", joined))
+    # English broker cover labels need not be Chinese standalone mastheads.
+    # Keep them limited to cover headings with no quotation/source vocabulary.
+    if issuer.isascii() and issuer:
+        for line in texts[0].splitlines()[:8] if texts else []:
+            if issuer in re.sub(r"\s+", "", line) and not re.search(r"来源|引用|摘自|预测来源|\b(?:source|cited|quoted)\b", line, re.I):
+                strong.append(issuer)
+                break
+    if strong:
+        matched = all(expected(value) for value in strong)
+        return {"matched": matched, "basis": "封面发布机构署名或报告归属声明" if matched else
+                "原文发布机构署名与目录机构不一致或出现多个发布机构"}
+    if credits and all(expected(value) for value in credits):
+        return {"matched": True, "basis": "报告内研究所制表来源署名一致；未发现冲突发布机构"}
+    return {"matched": False, "basis": "缺少可归属于所选机构的发布署名，普通引用不能作为发布依据"}
+
+
 def _verify_pdf(path: Path, candidate: Candidate) -> dict:
     with pdfplumber.open(path) as pdf:
         if len(pdf.pages) > MAX_PDF_PAGES:
@@ -547,6 +602,7 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
         # printed values instead of reading dates from the related-research list.
         def publication_lines(text):
             result = []
+            previous = ""
             for line in text.splitlines()[:16]:
                 cleaned = line.strip()
                 # Real reports often append their category to the printed date,
@@ -558,11 +614,14 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                 category_suffix = bool(re.fullmatch(
                     r"[\s/／|｜·—-]*(?:(?:证券研究报告|公司研究|公司快报|公司报告|公司点评|公司深度|"
                     r"首次覆盖|动态点评|研究报告|行业研究|行业报告|事件点评|投资研究)[\s/／|｜·—-]*)+", suffix))
-                if (_DATE.fullmatch(cleaned) or ("证券研究报告" in cleaned and _DATE.search(cleaned))
+                negative_context = re.search(r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|as\s+of", previous, re.I)
+                if ((_DATE.fullmatch(cleaned) and not negative_context)
+                        or ("证券研究报告" in cleaned and _DATE.search(cleaned))
                         or dated_prefix and (labelled or category_suffix)):
                     result.append(cleaned)
+                previous = cleaned
             return result
-        date_texts = publication_lines(cover)[:1]
+        date_texts = publication_lines(cover)
         layers: dict[tuple, list] = {}
         for char in pdf.pages[0].chars if pdf.pages else []:
             if char.get("top", 1e6) <= pdf.pages[0].height * .30:
@@ -570,12 +629,16 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                 layers.setdefault(key, []).append(char)
         positioned_dates = []
         for (_font, top), chars in layers.items():
+            line_band = "".join(char["text"] for char in sorted(
+                (char for char in pdf.pages[0].chars if abs(float(char["top"]) - top) <= 3),
+                key=lambda char: char["x0"]))
+            if re.search(r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|as\s+of", line_band, re.I):
+                continue
             found = publication_lines("".join(char["text"] for char in sorted(chars, key=lambda char: char["x0"])))
             positioned_dates.extend((top, text) for text in found)
-        if not date_texts and positioned_dates:
+        if positioned_dates:
             first_date_top = min(top for top, _text in positioned_dates)
-            date_texts = [text for top, text in positioned_dates if abs(top - first_date_top) <= 3]
-    normalized = re.sub(r"\s+", "", header)
+            date_texts.extend(text for top, text in positioned_dates if abs(top - first_date_top) <= 3)
     identity_text = cover[:700] if candidate.kind == "report" else cover
     cover_normalized = re.sub(r"\s+", "", identity_text)
     names = [candidate.short_name, candidate.company_name]
@@ -585,16 +648,22 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
         # A/H listings can share the issuer name. A mismatching ticker attached
         # to that name is stronger evidence than a later peer/related-stock mention.
         for name in filter(None, names):
-            heading = re.search(re.escape(re.sub(r"\s+", "", name))
-                                + r"[（(]([^()（）]{1,80})[）)]", cover_normalized)
+            prefix = re.escape(re.sub(r"\s+", "", name))
+            headings = [re.search(prefix + pattern, cover_normalized, re.I) for pattern in (
+                r"[（(]([^()（）]{1,80})[）)]",
+                r"[:：·—-]*((?:\d{5,6}(?:\.(?:HK|SH|SZ|BJ))?)(?!\d))")]
+            heading = min((match for match in headings if match), key=lambda match: match.start(), default=None)
             if heading:
                 tickers = re.findall(r"(?<!\d)\d{5,6}(?!\d)", heading.group(1))
                 if tickers and candidate.code not in tickers:
                     raise SourceLookupError("下载原文首页公司标题标示其他证券代码，不能将同名港股或其他证券当作目标 A 股研报")
+        if not code_match:
+            raise SourceLookupError("下载原文首页未能确认目标 A 股股票代码；同名公司或仅有港股代码的研报不能自动匹配")
     if not name_match and not code_match:
         raise SourceLookupError("下载原文首页未核实目标公司名称或股票代码（可能为扫描件或错配文件），请补充核验")
-    issuer = re.sub(r"\s+", "", re.sub(r"(股份有限公司|有限责任公司|有限公司)$", "", candidate.institution))
-    institution_match = (issuer in normalized or (issuer.endswith("证券") and issuer[:-2] in normalized))
+    publisher = (_publisher_verification(first_texts, candidate.institution) if candidate.kind == "report" else
+                 {"matched": name_match or code_match, "basis": "财报首页公司名称或股票代码匹配"})
+    institution_match = publisher["matched"]
     if candidate.kind == "report" and not institution_match:
         raise SourceLookupError("原文前 3 页未能核实所选券商，不能按转载平台标签认定发布机构，请核对原件")
     dates = []
@@ -622,6 +691,7 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
         warnings.append("扫描页尚无可检索文本；本次不执行 OCR")
     return {"company_matched": name_match or code_match, "code_matched": code_match,
             "institution_matched": institution_match, "date_matched": date_match,
+            "institution_basis": publisher["basis"],
             "printed_dates": [str(value) for value in dates], "date_conflict": conflict,
             "effective_published_at": str(dates[0]) if candidate.kind == "report" and len(dates) == 1 else str(proposed),
             "platform_date_differs": candidate.kind == "report" and bool(dates) and not date_match,

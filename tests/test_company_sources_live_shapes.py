@@ -183,3 +183,85 @@ def test_related_research_or_market_dates_cannot_replace_missing_publication_dat
     assert result["printed_dates"] == []
     assert result["date_conflict"]
     assert "未能自动定位" in result["warnings"][0]
+
+
+def _plain_chinese_pdf(path, lines):
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    output = io.BytesIO()
+    canvas = Canvas(output)
+    canvas.setFont("STSong-Light", 12)
+    for index, line in enumerate(lines):
+        canvas.drawString(40, 780 - index * 25, line)
+    canvas.save()
+    path.write_bytes(output.getvalue())
+
+
+@pytest.mark.parametrize("heading", ["中芯国际 00981.HK", "中芯国际：00981", "中芯国际 600519.SH"])
+def test_foreign_listing_without_parentheses_is_not_rescued_by_related_a_code(tmp_path, heading):
+    path = tmp_path / "foreign.pdf"
+    _plain_chinese_pdf(path, [heading, "华安证券研究所", "报告日期：2025-12-02",
+                             "相关研究：中芯国际（688981）2025-09-28"])
+    with pytest.raises(SourceLookupError, match="其他证券代码"):
+        sources._verify_pdf(path, _layered_candidate())
+
+
+def test_name_without_target_a_share_code_is_insufficient_for_auto_match(tmp_path):
+    path = tmp_path / "name-only.pdf"
+    _plain_chinese_pdf(path, ["中芯国际", "华安证券研究所", "报告日期：2025-12-02"])
+    with pytest.raises(SourceLookupError, match="目标 A 股股票代码"):
+        sources._verify_pdf(path, _layered_candidate())
+
+
+def test_two_explicit_publication_dates_remain_unresolved_even_when_one_matches_platform(tmp_path):
+    path = tmp_path / "conflicting-publication-dates.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "华安证券研究所", "报告日期：2025-12-02",
+                             "发布时间：2026-10-20"])
+    result = sources._verify_pdf(path, _layered_candidate(published_at="2025-12-02"))
+    assert result["printed_dates"] == ["2025-12-02", "2026-10-20"]
+    assert result["date_conflict"]
+    assert "多个日期" in result["warnings"][0]
+
+
+@pytest.mark.parametrize("reference", ["第三方预测来源：国信证券", "资料来源：国信证券研究所"])
+def test_other_publisher_is_not_overridden_by_a_quote_or_source_credit(tmp_path, reference):
+    path = tmp_path / "broker-citation.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "华安证券研究所 公司点评", "报告日期：2025-12-02", reference])
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="国信证券"))
+    result = sources._verify_pdf(path, _layered_candidate(institution="华安证券"))
+    assert result["institution_matched"]
+    assert result["institution_basis"] == "封面发布机构署名或报告归属声明"
+
+
+def test_research_institute_production_credit_is_valid_without_text_logo(tmp_path):
+    path = tmp_path / "image-logo.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "报告日期：2025-12-02",
+                             "资料来源：公司公告，华安证券研究所"])
+    result = sources._verify_pdf(path, _layered_candidate())
+    assert result["institution_matched"]
+    assert "制表来源署名一致" in result["institution_basis"]
+
+
+def test_explicit_report_owner_wins_over_another_firms_production_credit(tmp_path):
+    path = tmp_path / "owner.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "报告日期：2025-12-02",
+                             "本报告由华安证券股份有限公司在中华人民共和国提供。",
+                             "资料来源：国信证券研究所"])
+    assert sources._verify_pdf(path, _layered_candidate())["institution_matched"]
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="国信证券"))
+
+
+def test_a_share_discovery_excludes_foreign_listing_and_english_filing_scope(tmp_path):
+    company = Company("688981", "中芯国际集成电路制造有限公司", "中芯国际", "上交所", "gshk0000981")
+    stamp = int(datetime(2026, 4, 9, tzinfo=timezone.utc).timestamp() * 1000)
+    titles = ["中芯国际2025年年度报告", "港股公告：2025年年报", "2025年年报（英文版）",
+              "2025年年度报告（全球存托凭证GDR）", "2025年年度报告（境内存托凭证）"]
+    rows = [{"secCode": company.code, "secName": company.short_name, "orgId": company.org_id,
+             "announcementTime": stamp, "announcementId": str(1000 + index), "announcementTitle": title,
+             "adjunctUrl": f"finalpage/2026/{index}.PDF"} for index, title in enumerate(titles)]
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, json={"announcements": rows, "hasMore": False}))) as client:
+        result = MaterialDiscovery(tmp_path, client=client).search(company, start_date=date(2026, 1, 1))
+    assert {item.title for item in result.candidates} == {titles[0], titles[4]}
+    assert any("港股、境外存托或英文" in warning for warning in result.warnings)

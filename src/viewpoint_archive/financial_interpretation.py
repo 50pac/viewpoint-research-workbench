@@ -24,6 +24,7 @@ LABELS = {
     "current_assets": "流动资产", "current_liabilities": "流动负债", "inventory": "存货",
     "prepayments": "预付款项", "trade_receivables": "应收账款", "trade_payables": "应付账款",
     "total_assets": "资产总计", "total_equity": "所有者权益合计", "cost_of_sales": "营业成本",
+    "parent_profit_ex_nonrecurring": "扣非归母净利润",
 }
 
 
@@ -35,6 +36,9 @@ def rules_digest() -> str:
                  "_research_financial.py", "domain.py"):
         digest.update(name.encode())
         digest.update((directory / name).read_bytes())
+    summary_rules = directory / "financial_dimensions_summary.py"
+    if summary_rules.is_file():
+        digest.update(summary_rules.read_bytes())
     return digest.hexdigest()
 
 
@@ -146,6 +150,52 @@ class _Report:
 
 def _calc(formula, result, unit):
     return {"formula": formula, "result": str(result), "unit": unit, "display_value": _display(result) + unit}
+
+
+def _gross_margin(report):
+    values = report.join([("revenue", "current"), ("cost_of_sales", "current"),
+                          ("revenue", "prior"), ("cost_of_sales", "prior")])
+    revenue, cost, old_revenue, old_cost = [v.amount_cny for v in values]
+    if min(revenue, old_revenue) <= 0 or min(cost, old_cost) < 0:
+        raise _Unavailable("收入分母非正或成本负号口径未明确，未输出普通毛利率变化。")
+    margin, old_margin = (revenue - cost) / revenue * 100, (old_revenue - old_cost) / old_revenue * 100
+    difference = margin - old_margin
+    direction = "提高" if difference > 0 else "下降" if difference < 0 else "不变"
+    text = f"同期间列示毛利率由{_display(old_margin)}%变为{_display(margin)}%，"
+    text += f"{direction}{_display(abs(difference))}个百分点。" if difference else "保持不变。"
+    return report.finding("gross_margin_relationship", "毛利率的同期间变化", text,
+        "收入与营业成本共同决定毛利空间；具体由售价、产品结构、利用率或折旧等何者驱动，仍须业务及附注证据。",
+        values, [_calc("(本期营业收入－本期营业成本)÷本期营业收入×100", margin, "%"),
+                 _calc("(上年同期营业收入－上年同期营业成本)÷上年同期营业收入×100", old_margin, "%"),
+                 _calc("本期列示毛利率－上年同期列示毛利率", difference, "个百分点")],
+        changed=difference != 0,
+        limitations=("仅确认来源列示的同期间算术；未认证跨期范围、重述或会计估计影响，不能据此单独认定原因及持续性。",))
+
+
+def _parent_profit_quality(report):
+    values = report.join([("parent_profit", "current"), ("parent_profit_ex_nonrecurring", "current"),
+                          ("parent_profit", "prior"), ("parent_profit_ex_nonrecurring", "prior")])
+    profit, recurring, old_profit, old_recurring = [v.amount_cny for v in values]
+    contribution, old_contribution = profit - recurring, old_profit - old_recurring
+    calculations = [_calc("本期归母净利润－本期扣非归母净利润", contribution, "元"),
+                    _calc("上年同期归母净利润－上年同期扣非归母净利润", old_contribution, "元")]
+    text = f"归母净利润由{_amount(old_profit)}变为{_amount(profit)}，扣非归母净利润由{_amount(old_recurring)}变为{_amount(recurring)}。"
+    if old_profit > 0 and old_recurring > 0:
+        growth, recurring_growth = (profit / old_profit - 1) * 100, (recurring / old_recurring - 1) * 100
+        text += f"归母增速{_display(growth)}%，扣非增速{_display(recurring_growth)}%。"
+        calculations.extend([_calc("(本期归母净利润÷上年同期归母净利润－1)×100", growth, "%"),
+                             _calc("(本期扣非归母净利润÷上年同期扣非归母净利润－1)×100", recurring_growth, "%")])
+    else:
+        text += "基期非正，保留金额变化，不套用普通增长率。"
+    if min(profit, old_profit) > 0:
+        share, old_share = contribution / profit * 100, old_contribution / old_profit * 100
+        text += f"归母与扣非差额的净贡献占比由{_display(old_share)}%变为{_display(share)}%。"
+        calculations.extend([_calc("(本期归母净利润－本期扣非归母净利润)÷本期归母净利润×100", share, "%"),
+                             _calc("(上年同期归母净利润－上年同期扣非归母净利润)÷上年同期归母净利润×100", old_share, "%")])
+    return report.finding("parent_profit_quality", "扣非利润与归母利润的盈利质量对照", text,
+        "同时观察利润增长与非经常项目净贡献，防止仅依据归母增速推断经营收益的持续性；具体构成、税项及可持续性另核附注。",
+        values, calculations, changed=profit != old_profit or recurring != old_recurring,
+        limitations=("扣非口径只采用原文明示数值；差额是净贡献的列示算术，不代表该部分全部不可持续或存在操纵。",))
 
 
 def _profit(report):
@@ -275,7 +325,8 @@ def _dupont(report):
 
 _ANGLES = (("收入与利润的联动", _profit), ("利润的经营现金支持", _cash_support),
            ("经营现金与资本支出的匹配", _cash_capex), ("贸易营运资金占用", _working_capital),
-           ("流动性与资产构成", _liquidity), ("盈利、周转与权益回报的连接", _dupont))
+           ("流动性与资产构成", _liquidity), ("盈利、周转与权益回报的连接", _dupont),
+           ("毛利率的同期间变化", _gross_margin), ("扣非利润与归母利润的盈利质量对照", _parent_profit_quality))
 
 
 def build_financial_interpretation(financial_result: dict) -> dict:

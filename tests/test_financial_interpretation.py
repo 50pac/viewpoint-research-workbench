@@ -24,7 +24,11 @@ def test_source_bound_relationships_explain_facts_and_changes_without_mutating(t
     result = build_financial_interpretation(data)
     assert json.dumps(data, ensure_ascii=False, sort_keys=True) == before
     findings = by_key(result)
-    assert len(findings) == 6 and not result["gaps"]
+    assert len(findings) == 7
+    assert "40.00%" in findings["gross_margin_relationship"]["conclusion"]
+    assert "44.44%" in findings["gross_margin_relationship"]["conclusion"]
+    assert len(result["gaps"]) == 1
+    assert any("扣非归母净利润" in item for item in result["gaps"][0]["missing_evidence"])
     assert findings["profit_relationship"]["category"] == "confirmed_change"
     assert "8.89%" in findings["profit_relationship"]["conclusion"]
     assert "10.00%" in findings["profit_relationship"]["conclusion"]
@@ -138,7 +142,7 @@ def test_duplicate_same_amount_evidence_is_deduplicated_but_conflict_is_refused(
     duplicate = copy.deepcopy(candidate)
     duplicate["observation_id"] = "duplicate-same-original"
     values.append(duplicate)
-    assert len(build_financial_interpretation(data)["conclusions"]) == 6
+    assert len(build_financial_interpretation(data)["conclusions"]) == 7
     duplicate["statement"] = "bound_bundle"
     duplicate["adjustment"] = "restated"
     result = build_financial_interpretation(data)
@@ -182,6 +186,6 @@ def test_single_relationship_is_never_called_a_change_without_comparison(tmp_pat
     data = bundle(report(tmp_path))
     result = build_financial_interpretation(data)
     for row in result["conclusions"]:
-        if row["key"] not in {"profit_relationship", "trade_working_capital"}:
+        if row["key"] not in {"profit_relationship", "trade_working_capital", "gross_margin_relationship"}:
             assert row["category"] == "verified_fact"
     assert build_financial_interpretation({})["conclusions"] == []

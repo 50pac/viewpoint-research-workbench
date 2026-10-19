@@ -1,0 +1,142 @@
+{
+  "as_of": "2026-10-20",
+  "scope": "五项优化、冻结代码相关回归与隔离真实样本验收",
+  "source_commit": "18090793daffc8118422e2ab5f6330901f20ff94",
+  "rows": [
+    {
+      "area": "财报漏读、漏分析",
+      "before": "中芯两份半年报均仅4/17项维度可计算",
+      "after": "均提升至14/17；修复重复表头续页、归母利润跨页标签；扣非利润须与主表三项目、两期间六原格勾稽后进入分析。",
+      "verification": "126个金额、289个去重证据坐标从原PDF重验；28项维度算术独立重算；财报单篇、双篇完整任务均完成。"
+    },
+    {
+      "area": "图表局部证据覆盖",
+      "before": "海尔综合样本64点中6点近似支撑，2/16幅财务图最新端点获支撑",
+      "after": "同一批读数重新核验：33点近似一致、1点来源版本冲突、30点未核；12/16幅财务图最新端点至少一个系列获支撑。物理候选共18幅，另2幅市场走势图未读。",
+      "verification": "重放既有读数，没有降低容差；20组可用日期和67条来源子结论重算。另修复市场图公司与基准系列混计：新规则下8个实际读数计8点，均未核；旧归档5点仍按旧版本重放。"
+    },
+    {
+      "area": "研报历史时点取材",
+      "before": "只有较晚半年报，缺当时已公开的季度及年度材料",
+      "after": "自动按每篇研报日期补充官方原件；真实取得2026年一季报（5月15日）与2025年年报（3月27日）。参考材料单独组织，不混入主财报比较。",
+      "verification": "完整联网综合任务完成：2主财报、2研报、2历史参考；所有步骤完成、错误为空。24处引用、指纹与严格前日核验通过；交叉验证8项一致、0冲突、26项不足。新参考确实用于产能利用率93.1%及中国区85.6%的局部事实核对。"
+    },
+    {
+      "area": "成稿篇幅与原文",
+      "before": "旧财报阅读版58页、旧综合阅读版83页",
+      "after": "同一旧结果重新排版：财报3页、综合4页；阅读版选列核心结论、重要分歧、缺口与定位，全部底稿另存完整附录。",
+      "verification": "PDF、Word、HTML阅读版与六格式完整输出检查；CSV/Excel保留完整结论行，JSON保持完整原始结果。PDF逐页目视检查；Word检查结构和文字，不宣称独立渲染目视。原句与核验正文分开，已核一项指标不认证整段归因。"
+    },
+    {
+      "area": "结论数量口径",
+      "before": "历史变化、重复指标与派生关系混在总数中",
+      "after": "新增独立当期核心发现、当期事实、研报预测／评级修订、历史对照、派生关系、重复印证和待核的独立统计。按主体、指标、期间、数值和证据去重，旧分类不变。",
+      "verification": "中文期间与ISO期间一致识别，2025年关系不混入2026年当期；原始收入与总收入仅在数值、口径一致时合并。预测修订不计为实际业绩实现。"
+    }
+  ],
+  "final_related_tests": {
+    "tests": 1044,
+    "passed": 1042,
+    "skipped": 2,
+    "failures": 0,
+    "errors": 0
+  },
+  "first_full_suite": {
+    "passed": 2160,
+    "skipped": 4,
+    "failed": 1,
+    "failed_test": "test_reading_and_full_appendix_are_explicit_and_never_share_cached_files",
+    "note": "首轮全量收集发生在并行更新前，载入了阅读版旧L001断言；冻结源代码后，最新篇幅与缓存断言已在新进程及本轮相关集合通过。"
+  },
+  "real_trials": {
+    "financial_single_and_pair": "completed",
+    "online_comprehensive": "completed",
+    "online_run_id": "8c1fe6338431447e8cd4b34653caf73e",
+    "online_errors": [],
+    "online_model_attempts": 6
+  },
+  "reading_pages": {
+    "financial": 3,
+    "comprehensive": 4,
+    "legacy_comparison": 3,
+    "new_financial_pair": 3,
+    "new_online": 4
+  },
+  "production_tables": {
+    "documents": {
+      "count": 18,
+      "sha256": "fe91f33e097e83ec6da08c4962ab1253222d07badd7002c31f01228671ff89b4",
+      "same": true
+    },
+    "runs": {
+      "count": 14,
+      "sha256": "8f135b9eadd85fd6e19c5479b754c2e2d707001a9a5067b8c6a0281413fe2bcb",
+      "same": true
+    },
+    "snapshots": {
+      "count": 234,
+      "sha256": "5b21273b852ace22cd3fecafad5362d570c682b21068489ace69b94289492eec",
+      "same": true
+    },
+    "attempts": {
+      "count": 30,
+      "sha256": "5c32a9ecfa1c6b2b3e367e2736a848ca90a67b37c0b10f4ea8c81971f711af49",
+      "same": true
+    }
+  },
+  "limitations": [
+    "三项财务维度仍缺明确有息债务细分或采购口径，不补零。",
+    "图表局部近似支撑不能证明全图准确；30个读取点及2幅市场图仍未核。",
+    "研报发表前未取得的完整半年报仍列缺口，较晚财报不进入当时观点的证明。",
+    "336个已注册财务事实不等于336条研报判断已核实；本例研报的美元口径、运营指标及部分未明确期间的主张仍需专门依据。"
+  ],
+  "test_evidence_paths": [
+    "financial/independent-source-and-arithmetic.json",
+    "financial-workflow/workflow-receipt.json",
+    "charts/final-chart-receipt.json",
+    "charts/independent-online-review.json",
+    "charts/series-identity-receipt.json",
+    "historical/live-receipt.json",
+    "online-receipt.json",
+    "presentation/acceptance-receipt.json",
+    "production-preservation.json",
+    "final-health-and-preservation.json",
+    "final-focused-tests.xml",
+    "final-literal-tests.xml"
+  ],
+  "evidence_note": "详细测试与样本在本地tmp/five-optimizations-20261020隔离目录；原文及试跑数据库不加入源码提交，生产原件仍由原资料快照保管。",
+  "rule_source_sha256": {
+    "financial_dimensions.py": "9005212a157c072190de961dfccbd95bbb406739faac68078722ddbfea92b372",
+    "financial_dimensions_summary.py": "06a2bdb13ff02364c1e49f253774e4841148bc282d0d4142fb41b4d155b09c49",
+    "financial_interpretation.py": "36e93e8419c63cae9ad93287a7c8b3082f0e8ff135c4a20ec222f8cf1db96f40",
+    "online_analysis.py": "8d025504db604ec5a1c17710f05e0b94f87515d7b09fd93deb6150504ddbbdb8",
+    "temporal_material_plan.py": "e842e75d3f7085877c8c781e27cf1ed4fde2a144eb1866103e9ccf77fed01582",
+    "chart_analysis.py": "f0aee9afad9632b300a5b5eae0e2b020e241beb1c2bc189ac92100ae787fb1e1",
+    "chart_coverage.py": "25e8492d158a28bb18bcb9e8b4db21cb0c72a2063dfa25adabe34acff7d00439",
+    "chart_financial_sources.py": "de7665d942a1db8d19219c2c39afff66335e6ad4f3f59592ac3eb76704109e9c",
+    "chart_grounding.py": "f1cf16235e3f8dcc72319336c16a4eb7b3a5064d5bb81d90ab52a67cc8cd6e69",
+    "core_findings.py": "4e13b20a99d65016f6761237756f63c13c4bf88d2a51b0eea3dcf3a7171e612d",
+    "reading_brief.py": "ee3ab2c57122af2f4afe1011584dcad947ca2309298970814b8d4c688ed6b7f8",
+    "report_presentation.py": "0544622346823c46e9dc795935fd46386532d69221eb15bfa39561fd74b78759",
+    "report_exports.py": "511c1c709091ffaf34ebfab95472f185e137c3c3e21156f8db598be4977c61f5",
+    "result_editorial.py": "5a7baea21697dcc87fd5f99a4a92c6ff4c30719a4853c53c43445c07a0db24ce",
+    "result_brief_page.py": "f011ae2e7f8c2ffaa5ccc368359f5a28000015dd30ec8ebab536127af5492c2f"
+  },
+  "deployment": {
+    "health": [
+      {
+        "status": 200,
+        "body": "ok"
+      },
+      {
+        "status": 200,
+        "body": "ok"
+      },
+      {
+        "status": 200,
+        "body": "ok"
+      }
+    ],
+    "source": "托管服务按最终源码重启；模型CLI登录探针通过，未更换模型。"
+  }
+}

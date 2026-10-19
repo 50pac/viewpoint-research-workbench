@@ -22,6 +22,25 @@ GIT_DATA = {"data/sample_manifest.json", "data/pairing_checks.json"}
 ACCOUNT_FILES = {"auth.json", "credentials.json", "credentials", "cookies.txt", "cookies.json", "secrets.toml"}
 
 
+def _windows_long_path(path):
+    path = Path(path).resolve()
+    value = str(path)
+    if os.name == "nt" and not value.startswith("\\\\?\\"):
+        return Path("\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value)
+    return path
+
+
+def _readonly_database_uri(path):
+    value = str(path)
+    # The filesystem namespace prefix is not part of SQLite's URI path. Quoting
+    # it as %3F makes SQLite look for a different file on Windows.
+    if value.startswith("\\\\?\\UNC\\"):
+        value = "\\\\" + value[8:]
+    elif value.startswith("\\\\?\\"):
+        value = value[4:]
+    return Path(value).as_uri() + "?mode=ro"
+
+
 def digest(path):
     result = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -144,7 +163,7 @@ def database_fingerprint(connection):
 
 def backup_database(source, target):
     # Connection.__exit__ ends a transaction but does not close its Windows file handle.
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=30)) as original:
+    with closing(sqlite3.connect(_readonly_database_uri(source), uri=True, timeout=30)) as original:
         tables = {row[0] for row in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table in sorted(tables & {"runs", "material_jobs", "jobs", "uploads", "import_jobs", "material_tasks", "online_analysis_jobs"}):
             quoted = '"' + table + '"'
@@ -164,7 +183,7 @@ def backup_database(source, target):
 
 
 def build(root, output, *, context=False):
-    root, output = root.resolve(), output.resolve()
+    root, output = _windows_long_path(root), output.resolve()
     if output.exists() or output.with_suffix(".zip.partial").exists():
         raise ValueError("Refusing to overwrite a prior snapshot")
     selected, excluded = inventory(root, include_context=context)
@@ -215,7 +234,7 @@ def build(root, output, *, context=False):
                 if digest(source) != expected:
                     raise ValueError("Source content changed after being archived: " + relative)
             else:
-                with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as connection:
+                with closing(sqlite3.connect(_readonly_database_uri(source), uri=True)) as connection:
                     if database_fingerprint(connection) != database_receipts[relative]:
                         raise ValueError("Database changed after its verified backup: " + relative)
         if partial.stat().st_size >= 2 * 1024**3:

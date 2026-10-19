@@ -309,3 +309,20 @@ def test_existing_output_is_never_replaced(tmp_path, tools):
     with pytest.raises(ValueError, match="overwrite"):
         package.build(root, output)
     assert output.read_bytes() == before
+
+
+def test_long_historical_evidence_path_is_archived_with_database_integrity(tmp_path, tools):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    relative = ".audit/durable-history/" + "nested-" * 12 + "/" + "preparation-" * 14 + ".json"
+    source = _write(package._windows_long_path(root), relative, b'{"historical":"immutable"}')
+    assert len(str(source)) > 260
+    database = root / "data/history.sqlite3"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE history (id INTEGER, value TEXT)")
+        connection.execute("INSERT INTO history VALUES (1,'original')")
+    receipt = package.build(root, output)
+    with zipfile.ZipFile(output) as archive:
+        assert archive.read(relative) == b'{"historical":"immutable"}'
+        assert relative in {entry["path"] for entry in json.loads(archive.read(package.MANIFEST))["files"]}
+    assert receipt["sqlite_backups"] == 1 and receipt["file_set"] == "passed"

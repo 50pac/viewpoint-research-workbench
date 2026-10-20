@@ -541,6 +541,8 @@ def _build_story(model, styles):
 
 def _reading_story(model, styles):
     """A decision brief, without reproducing the complete working-paper index."""
+    from .reading_brief import reading_metrics
+
     brief = model["reading_brief"]
     story = [Spacer(1, 4 * mm), _p("研究阅读版", styles, "small"),
              _p(model.get("company") or "投研分析", styles, "cover"),
@@ -553,9 +555,7 @@ def _reading_story(model, styles):
     if model.get("materials"):
         story.extend(_materials(model["materials"], styles))
     counts = brief.get("counts") or {}
-    story.extend(_metrics([{"label": label, "count": counts.get(key, 0)} for key, label in (
-        ("core_total", "独立当期核心发现"), ("current_actual", "当期实际事实"),
-        ("current_forecast", "研报预测修订"), ("derived", "派生关系另列"))], styles))
+    story.extend(_metrics(reading_metrics(brief), styles))
     story.append(_p(brief["scope"], styles, "small"))
     story.append(_p(counts.get("scope") or "核实范围和未来判断分别阅读。", styles, "small"))
     story.append(_p("核心结论", styles, "h1"))

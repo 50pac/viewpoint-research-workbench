@@ -116,7 +116,7 @@ def finding_metadata(raw, module, snapshot, *, kind="", period="", inherited_per
         company = company.get("code") or company.get("name") or company.get("short_name") or ""
     subject = claim.get("subject") or raw.get("subject") or company
     metric = raw.get("metric") or claim.get("metric") or raw.get("key") or ""
-    metrics = {_METRICS.get(str(value.get("metric") or ""), str(value.get("metric") or "")) for value in values} - {""}
+    metrics = {_METRICS.get(str(value.get("metric") or ""), str(value.get("metric") or "")) for value in (values or inputs)} - {""}
     metrics = {"revenue" if name == "total_revenue" else name for name in metrics}
     if not metric and len(metrics) == 1:
         metric = next(iter(metrics))
@@ -152,7 +152,8 @@ def finding_metadata(raw, module, snapshot, *, kind="", period="", inherited_per
             display_period = f"上期：{before}；本期：{after}"
     claim_kind = raw.get("claim_kind") or claim.get("kind") or ""
     derived = module in {"财务维度", "财务关系研判"} or kind == "financial_interpretation" or len(metrics) > 1 or str(raw.get("id", "")).startswith(("financial-insight-", "financial-ratio-"))
-    fact_kind = ("derived" if derived else "forecast" if kind == "forecast" or claim_kind == "forecast"
+    fact_kind = ("legacy_observation" if kind == "legacy_angle" else "disclosure" if kind == "reported_disclosure"
+                 else "derived" if derived else "forecast" if kind == "forecast" or claim_kind == "forecast"
                  else "actual" if module == "财报分析" or kind == "financial" or claim_kind in _FLOW_KINDS
                  else "judgment")
     if kind == "chart_conclusion":
@@ -177,6 +178,7 @@ def finding_metadata(raw, module, snapshot, *, kind="", period="", inherited_per
             "period_grain": grain, "fact_kind": fact_kind, "relation": relation, "vector": vector,
             "measure": str(raw.get("claim_measure") or claim.get("measure") or ""),
             "modality": str(claim.get("modality") or point.get("modality") or ""),
+            "disclosure_side": str(raw.get("side") or "") if kind == "reported_disclosure" else "",
             "historical_support": raw.get("fact_type") == "historical_chart_support" or claim.get("fact_type") == "historical_chart_support"
                 or raw.get("comparison_type") == "historical_source_comparison",
             "proof": _proof_identity(raw, snapshot), "institution": str(institution), "document_id": str(doc),
@@ -203,6 +205,31 @@ def build_core_findings(snapshot, items):
     latest_reports = set((snapshot.get("analysis_spec") or {}).get("report_document_ids") or [])
     if snapshot.get("new_document_id"):
         latest_reports = {snapshot["new_document_id"]}
+    # A dimension's exact arithmetic may also be saved as a broader pending
+    # financial conclusion. Present one card with both boundaries; never let
+    # the arithmetic label promote the pending economic interpretation.
+    arithmetic = OrderedDict()
+    for item in items:
+        meta = item.get("meta") or {}
+        if (item.get("module") in {"财报分析", "财务维度"} and meta.get("fact_kind") == "derived"
+                and meta.get("vector") and meta.get("proof")):
+            key = (meta.get("subject"), meta.get("endpoint"), item.get("title"), item.get("text"),
+                   _json(meta.get("vector")), meta.get("proof"))
+        else:
+            key = ("unmerged", len(arithmetic))
+        arithmetic.setdefault(key, []).append(item)
+    items = []
+    for matches in arithmetic.values():
+        if len(matches) == 1:
+            items.append(matches[0])
+            continue
+        primary = next((row for row in matches if row.get("category") not in _ACCEPTED), matches[0])
+        states = list(dict.fromkeys(row.get("category") for row in matches if row.get("category")))
+        scopes = list(dict.fromkeys(row.get("scope") for row in matches if row.get("scope")))
+        explanation = "同一原格算术合并展示；原记录状态分别为" + "、".join(states) + "。计算成立不提升待核判断，原分类均保留。"
+        items.append({**primary, "scope": "\n".join([explanation, *scopes]),
+                      "semantic_states": states, "_related_refs": [row.get("ref") for row in matches if row.get("ref")],
+                      "_merged_refs": [row.get("ref") for row in matches if row is not primary and row.get("ref")]})
     for item in items:
         meta = item.get("meta") or {}
         if item.get("module") in {"附注分析", "重要主题原文", "原格复核修订"}:
@@ -230,8 +257,15 @@ def build_core_findings(snapshot, items):
         row = {key: value for key, value in item.items() if key != "meta"}
         fact_kind = meta.get("fact_kind") or "judgment"
         accepted = item.get("category") in _ACCEPTED
-        if meta.get("historical_support"):
+        if fact_kind == "legacy_observation":
+            bucket = "legacy_observation" if item.get("category") == "原记录列示观察" else "unresolved"
+        elif fact_kind == "disclosure":
+            bucket = "reported_disclosure"
+        elif meta.get("historical_support"):
             bucket = "historical" if accepted else "unresolved"
+        elif (accepted and fact_kind == "actual" and meta.get("metric") == "liabilities_equity_total"
+              and meta.get("endpoint") and meta["endpoint"] == target_end):
+            bucket = "reconciliation"
         elif fact_kind == "derived":
             bucket = ("historical" if target_end and meta.get("endpoint") and meta["endpoint"] < target_end
                       else "derived") if accepted else "unresolved"
@@ -244,18 +278,26 @@ def build_core_findings(snapshot, items):
                       if target_end and meta["endpoint"] < target_end else "current_actual")
         else:
             bucket = "current_judgment"
-        row.update(related_refs=[item["ref"]] if item.get("ref") else [], fact_kind=fact_kind,
+        row.pop("_related_refs", None)
+        row.pop("_merged_refs", None)
+        row.update(related_refs=item.get("_related_refs") or ([item["ref"]] if item.get("ref") else []), fact_kind=fact_kind,
                    target_scope=bucket, metric=meta.get("metric") or "", subject=meta.get("subject") or "",
+                   modality=meta.get("modality") or "",
+                   disclosure_side=meta.get("disclosure_side") or "",
                    period=re.sub(r"^\d{6}-(20\d{2}(?:FY|H[12]|Q[1-4]|9M))$", r"\1", meta.get("display_period") or meta.get("period") or item.get("period") or "期间未记录"),
                    is_historical=bool(meta.get("historical_support") or target_end and meta.get("endpoint") and meta["endpoint"] < target_end),
                    evidence_fingerprints=[hashlib.sha256(_json(meta.get("proof")).encode()).hexdigest()] if meta.get("proof") else [],
                    identity=hashlib.sha256(_json(identity).encode()).hexdigest()[:20])
         groups[identity] = row
+        for ref in item.get("_merged_refs") or []:
+            duplicates.append({"ref": ref, "primary_ref": item.get("ref", ""),
+                               "reason": "同一算术与原始证据合并成一个主项，分别保留计算状态和待核边界。"})
     values = list(groups.values())
     counts = Counter(row["target_scope"] for row in values)
-    labels = ("current_actual", "current_forecast", "current_judgment", "historical", "derived", "unresolved")
+    labels = ("current_actual", "current_forecast", "current_judgment", "historical", "derived", "unresolved",
+              "reconciliation", "legacy_observation", "reported_disclosure")
     result = {key: counts[key] for key in labels}
     result.update(core_total=counts["current_actual"] + counts["current_forecast"],
                   duplicate_corroborations=len(duplicates), target_period=target_period,
-                  scope="独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、历史对照、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。")
+                  scope="独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。")
     return {"items": values, "counts": result, "duplicates": duplicates}

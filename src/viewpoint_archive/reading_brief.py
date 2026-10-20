@@ -9,13 +9,25 @@ from __future__ import annotations
 import re
 from collections import Counter, OrderedDict
 
-from .result_editorial import natural_text
+from .result_editorial import natural_text, select_disclosure_highlights
 
 _IMPORTANT = re.compile(r"分红|回购|评级|估值|目标价|扣非|非经常|盈利质量|持续经营|违约|诉讼|担保|减值|受限|冲突|分歧")
 _MATERIAL = re.compile(r"失败|超时|中断|未完成|不足|未取得|尚未|缺少|缺失|无法|未能|不能|待核|未核|未覆盖|不利|错|扫描|无缓存")
 _BUCKET_LABELS = {"current_actual": "当期实际事实", "current_forecast": "研报预测修订",
                   "derived": "派生财务关系", "current_judgment": "观点与综合判断",
-                  "historical": "历史对照", "unresolved": "可能判断／待核"}
+                  "historical": "历史对照", "unresolved": "可能判断／待核",
+                  "reconciliation": "会计勾稽对照", "legacy_observation": "历史记录列示观察",
+                  "reported_disclosure": "研报原文披露"}
+
+
+def reading_metrics(brief):
+    """Use legacy saved states instead of empty modern classification totals."""
+    if brief.get("status_overview"):
+        return brief["status_overview"]
+    counts = brief.get("counts") or {}
+    return [{"label": label, "count": counts.get(key, 0)} for key, label in (
+        ("core_total", "独立当期核心发现"), ("current_actual", "当期实际事实"),
+        ("current_forecast", "研报预测修订"), ("derived", "派生关系另列"))]
 
 
 def _whole_lines(text, *, budget=300):
@@ -73,14 +85,15 @@ def _locators(model, refs):
 
 def _card(item, row_by_ref, model):
     row = row_by_ref.get(item.get("ref"), {})
-    refs = row.get("evidence_refs") or []
+    related = item.get("related_refs") or [item.get("ref", "")]
+    refs = list(dict.fromkeys(ref for identifier in related for ref in (row_by_ref.get(identifier) or {}).get("evidence_refs") or []))
     return {"ref": item.get("ref", ""), "title": natural_text(item.get("title") or row.get("topic") or "分析结论"),
             "text": item.get("text") or natural_text(row.get("display_conclusion") or row.get("conclusion")),
             "category": item.get("category") or row.get("category") or "待核",
             "period": natural_text(item.get("period") or row.get("period") or "期间未记录"),
             "bucket": _BUCKET_LABELS.get(item.get("target_scope"), "研究结论"),
             "scope": _reading_scope(item.get("scope") or row.get("scope") or ""),
-            "related_refs": item.get("related_refs") or [item.get("ref", "")],
+            "related_refs": related,
             "evidence_refs": list(refs), "locators": _locators(model, refs)}
 
 
@@ -89,7 +102,8 @@ def build_reading_brief(model):
     all_rows = [row for section in model.get("sections", []) for row in section.get("rows", [])] + list(model.get("topics") or [])
     row_by_ref = {row["ref"]: row for row in all_rows}
     core = editorial.get("core_findings") or editorial.get("conclusions") or []
-    rank = {"current_actual": 0, "current_forecast": 1, "derived": 2, "current_judgment": 3, "historical": 4, "unresolved": 5}
+    rank = {"current_actual": 0, "current_forecast": 1, "reported_disclosure": 1, "derived": 2,
+            "current_judgment": 3, "legacy_observation": 3, "historical": 4, "reconciliation": 4, "unresolved": 5}
     ordered = sorted(enumerate(core), key=lambda value: (
         rank.get(value[1].get("target_scope"), 3),
         -bool(_IMPORTANT.search(value[1].get("title", "") + value[1].get("text", ""))), value[0]))
@@ -102,14 +116,21 @@ def build_reading_brief(model):
     # Preserve the analysis chain in a combined brief: a dense collection of
     # balance-sheet amounts must not crowd out profitability quality, a broker
     # disagreement, or the boundary of the comprehensive judgment.
-    for bucket, limit in (("current_actual", 4), ("current_forecast", 2), ("derived", 2),
-                          ("current_judgment", 1), ("unresolved", 1)):
-        for item in [item for item in eligible if item.get("target_scope") == bucket][:limit]:
+    for bucket, limit in (("current_actual", 4), ("current_forecast", 2), ("reported_disclosure", 2), ("derived", 2),
+                          ("current_judgment", 1), ("legacy_observation", 4), ("unresolved", 1)):
+        bucket_items = [item for item in eligible if item.get("target_scope") == bucket]
+        if bucket == "reported_disclosure":
+            bucket_items = select_disclosure_highlights(bucket_items, limit=limit)
+        for item in bucket_items[:limit]:
+            if len(selected) >= 10:
+                break
             selected.append(_card(item, row_by_ref, model))
             selected_refs.add(item.get("ref"))
     for item in eligible:
         if len(selected) >= 10:
             break
+        if item.get("target_scope") == "reported_disclosure":
+            continue  # The theme quota above also applies to the fill pass.
         if item.get("ref") not in selected_refs:
             selected.append(_card(item, row_by_ref, model))
             selected_refs.add(item.get("ref"))
@@ -130,6 +151,10 @@ def build_reading_brief(model):
             # Select the complete analytical conclusion.  A source paragraph is
             # not rewritten into a shorter apparently verbatim quotation.
             risk(row.get("topic") or "重要分歧", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
+        elif str(row.get("conclusion") or "").startswith(("来源版本差异待核。", "图表仍有具体未核范围。")):
+            risk(row.get("topic") or "图表未核范围", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
+        elif row.get("module") == "历史财务分析" and row.get("category") != "原记录列示观察":
+            risk(row.get("topic") or "历史分析依据待补", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
     for notice in model.get("notices") or []:
         risk("本次分析边界", notice)
     for question in editorial.get("questions") or []:
@@ -186,7 +211,8 @@ def build_reading_brief(model):
              "工作台的完整附录版保留全部分类、附注线索、精确引文和证据索引；CSV／Excel保留全部结论行，JSON保留完整原始结果。")
     scope += "原格算术一致不等于经济口径、原因及未来可持续性均获证明。"
     return {"findings": selected, "risks": compact_risks, "coverage": coverage,
-            "counts": counts, "scope": scope, "sources": model.get("sources") or [],
+            "counts": counts, "status_overview": editorial.get("status_overview") or [],
+            "scope": scope, "sources": model.get("sources") or [],
             "evidence": [{"text": text, "refs": list(dict.fromkeys(refs))} for text, refs in evidence.items()],
             "selected_count": len(selected), "total_count": editorial.get("original_count", len(all_rows)),
             "omitted_count": max(0, len(all_rows) - len(selected_refs)),

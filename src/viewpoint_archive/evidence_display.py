@@ -265,7 +265,7 @@ def _native_location(item, source):
     return ""
 
 
-def format_evidence(snapshot, value):
+def format_evidence(snapshot, value, *, source_aliases=None):
     """Resolve source-bound native locators without exposing object dictionaries."""
     found = []
 
@@ -281,6 +281,17 @@ def format_evidence(snapshot, value):
             if location:
                 title = ("来源文档（指纹未匹配）" if digest and not source else
                          source.get("title") or item.get("title") or format_document(document_id, snapshot))
+                if source_aliases is not None:
+                    registered_sources = (snapshot or {}).get("sources") or {}
+                    identities = ([key for key, registered in registered_sources.items() if registered.get("sha256") == digest]
+                                  if digest else [document_id] if document_id in registered_sources else [])
+                    aliases = {source_aliases[key] for key in identities if key in source_aliases}
+                    if len(aliases) == 1:
+                        title = next(iter(aliases)) + " · " + str(title)
+                    elif source:
+                        title = "来源文档（身份映射缺失或不唯一） · " + str(title)
+                    elif not digest:
+                        title = "来源文档（身份未绑定） · " + str(title)
                 text = str(title) + " · " + location
                 if item.get("role") == "value" and item.get("exact_text") is not None:
                     text += " · 原格值 " + str(item["exact_text"])

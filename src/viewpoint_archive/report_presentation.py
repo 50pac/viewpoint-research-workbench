@@ -146,13 +146,9 @@ def build_report_model(snapshot):
             line = _tidy(line)
             if not line:
                 continue
-            # Replace only a complete source-title prefix; native sheet/cell,
-            # paragraph, text-line or physical-page locators stay untouched.
-            for identifier, source in (snapshot.get("sources") or {}).items():
-                prefix = str(source.get("title") or identifier) + " · "
-                if line.startswith(prefix):
-                    line = source_alias[identifier] + " · " + line[len(prefix):]
-                    break
+            # report_rows binds the public source number while the original
+            # document ID/SHA is still available. A title can belong to two
+            # institutions, so rendered prose is never reverse-matched here.
             if line not in evidence_index:
                 ref = f"E{len(evidence)+1:03d}"
                 evidence_index[line] = ref
@@ -256,6 +252,15 @@ def build_report_model(snapshot):
         for label in ("已核实事实", "可能判断／待核"):
             if not any(item["label"] == label for item in counts):
                 counts.append({"label": label, "count": 0})
+    legacy_overview = bool(snapshot.get("legacy") and not core_rows)
+    if legacy_overview:
+        old_rows = [row for section in sections.values() for row in section["rows"]]
+        observed = sum(row["category"] == "原记录列示观察" for row in old_rows)
+        calculated = sum(row["module"] == "财务维度" and row["category"] in {"已计算核验", "已计算"} for row in old_rows)
+        pending = sum(row["module"] in {"历史财务分析", "财务维度"}
+                      and row["category"] not in {"原记录列示观察", "已计算核验", "已计算"} for row in old_rows)
+        counts = [{"label": label, "count": count} for label, count in (
+            ("原记录列示观察", observed), ("原记录已计算维度", calculated), ("原记录待补条目", pending))]
     # A complete, saved statement must say something substantive before it
     # occupies the opening brief. Pure working notes are grouped separately;
     # every original row/classification remains in the detailed sections.
@@ -268,7 +273,9 @@ def build_report_model(snapshot):
             text = source["ref"] + " 原件解析缺口：" + gap
             if text not in notices:
                 notices.append(text)
-    if not core_rows:
+    if legacy_overview:
+        notices.insert(0, "历史记录按原状态只读展示；列示观察、已计算维度与待补条目分别统计，可能相互引用，不相加为独立发现。未补造新版已确认变化。")
+    elif not core_rows:
         notices.insert(0, "本记录尚无可导出的分类结论；只展示已经保存的分析、来源与缺口。")
     partial = snapshot.get("status") not in {"complete", "completed"}
     if partial:
@@ -288,4 +295,5 @@ def build_report_model(snapshot):
                        "scope_note": (chart_coverage or {}).get("scope_note", "")},
             "sources": source_rows, "evidence": evidence,
             "scopes": [{"refs": refs, "text": text} for text, refs in scopes.items()], "excerpts": excerpts, "notices": notices,
-            "count_scope": "条目可能描述同一变化；不同模块及重要主题存在重叠，数量不代表独立投资机会或结论正确率。"}
+            "count_scope": ("历史记录状态概览；列示观察与计算维度可能重叠，不表示已确认经营变化，也不代表重新核验已完成。"
+                            if legacy_overview else "条目可能描述同一变化；不同模块及重要主题存在重叠，数量不代表独立投资机会或结论正确率。")}

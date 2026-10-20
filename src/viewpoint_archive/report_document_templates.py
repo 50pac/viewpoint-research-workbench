@@ -287,6 +287,8 @@ def render_html(model, *, print_button=True) -> bytes:
 # OOXML helpers use only the standard library so report downloads work in the
 # deployed environment even if an Office package has not been installed.
 def _render_reading_html(model, *, print_button=True):
+    from .reading_brief import reading_metrics
+
     brief = model["reading_brief"]
     counts = brief.get("counts") or {}
     css = '''body{margin:0;background:#e9eff4;color:#152b45;font:14px/1.8 "Microsoft YaHei",sans-serif}main{max-width:920px;margin:32px auto;padding:44px 52px;background:#fff;box-shadow:0 12px 46px #152b4512}h1{font-size:30px;margin:10px 0}h2{font-size:21px;border-bottom:2px solid #087f79;padding-bottom:6px;margin-top:28px}h3{font-size:15px;color:#087f79;margin:16px 0 5px}p{margin:7px 0}.small{font-size:12px;color:#536578}.meta{font-size:11px;color:#536578}.metrics{display:flex;gap:10px;margin:20px 0}.metric{flex:1;background:#f3f6f9;padding:12px;text-align:center;border-top:3px solid #087f79}.metric b{display:block;font-size:26px;color:#087f79}article{padding:5px 0 12px;border-bottom:1px solid #dce4eb}.scope{background:#f3f6f9;padding:12px 15px;font-size:12px}.source{padding:8px 0;border-bottom:1px solid #dce4eb;font-size:12px;overflow-wrap:anywhere}button{background:#087f79;color:white;border:0;border-radius:5px;padding:10px 18px;cursor:pointer}a{color:#087f79}.footer{margin-top:26px;border-top:2px solid #087f79;padding-top:10px;font-size:10px;color:#536578}@page{size:A4;margin:17mm 16mm}@media print{body{background:white;font-size:10pt}main{margin:0;padding:0;box-shadow:none}button{display:none}h1{font-size:23pt}h2{font-size:16pt;break-after:avoid}h3{break-after:avoid}article{break-inside:avoid}.small,.scope,.source{font-size:8.5pt}.meta{font-size:8pt}.metric b{font-size:21pt}}'''
@@ -298,8 +300,8 @@ def _render_reading_html(model, *, print_button=True):
     for line in _items(model.get('metadata')):
         if '历史截止日' in _text(line) or '任务创建时间' in _text(line):
             out.append('<p class="meta">' + _h(re.sub(r'分析任务：[^·]+·\s*', '', _text(line))) + '</p>')
-    out.append('<div class="metrics">' + ''.join('<div class="metric"><b>' + _h(counts.get(key, 0)) + '</b>' + label + '</div>'
-        for key, label in (('core_total', '独立当期核心发现'), ('current_actual', '当期实际事实'), ('current_forecast', '研报预测修订'), ('derived', '派生关系另列'))) + '</div>')
+    out.append('<div class="metrics">' + ''.join('<div class="metric"><b>' + _h(item['count']) + '</b>' + _h(item['label']) + '</div>'
+        for item in reading_metrics(brief)) + '</div>')
     out.append('<p class="scope">' + _h(brief['scope']) + '</p><p class="small">' + _h(counts.get('scope')) + '</p><h2>核心结论</h2>')
     for index, item in enumerate(brief.get('findings') or [], 1):
         out.append('<article><h3>' + _h(f"{index:02d}  {item['title']}  [{item['ref']}]") + '</h3><div class="meta">' + _h(' · '.join(item[key] for key in ('bucket', 'category', 'period'))) + '</div><p>' + _h(item['text']) + '</p>')
@@ -324,6 +326,8 @@ def _render_reading_html(model, *, print_button=True):
 
 
 def _reading_docx_body(model):
+    from .reading_brief import reading_metrics
+
     brief = model['reading_brief']
     counts = brief.get('counts') or {}
     body = [_paragraph('研究阅读版', style='Small'), _paragraph(model.get('company') or _title(model), style='Title'),
@@ -332,8 +336,9 @@ def _reading_docx_body(model):
     for line in _items(model.get('metadata')):
         if '历史截止日' in _text(line) or '任务创建时间' in _text(line):
             body.append(_paragraph(re.sub(r'分析任务：[^·]+·\s*', '', _text(line)), style='Small'))
-    body.append(_table(['独立当期核心发现', '当期实际事实', '研报预测修订', '派生关系另列'],
-        [[counts.get(key, 0) for key in ('core_total', 'current_actual', 'current_forecast', 'derived')]], [2465] * 4))
+    metrics = reading_metrics(brief)
+    body.append(_table([item['label'] for item in metrics], [[item['count'] for item in metrics]],
+                       [9860 // len(metrics)] * len(metrics)))
     body += [_paragraph(brief['scope'], style='Small'), _paragraph(counts.get('scope') or '', style='Small'), _paragraph('核心结论', style='Heading1')]
     for index, item in enumerate(brief.get('findings') or [], 1):
         body += [_paragraph(f"{index:02d}  {item['title']}  [{item['ref']}]", style='Heading2'),

@@ -34,7 +34,8 @@ _LABELS = {"confirmed_change": "已确认变化", "possible_change": "可能变�
            "not_mentioned": "未见明确原文", "compared": "已形成严格对照", "calculated": "已计算核验",
            "computed": "已计算", "missing": "证据缺失", "insufficient_data": "数据不足", "supported": "证据支持",
            "needs_evidence": "待补证据", "needs_context": "上下文待核", "reported_absence": "原文披露未发生／不适用",
-           "reported_adverse": "原文披露不利事项", "reported_fact": "原文事项陈述"}
+           "reported_adverse": "原文披露不利事项", "reported_fact": "原文事项陈述",
+           "reported_disclosure": "研报原文披露", "observed": "原记录列示观察"}
 _TOPICS = {"dividends": "分红规划", "buybacks": "股份回购", "valuation": "评级与估值", "guidance": "盈利预测与经营指引", "risks": "风险提示"}
 _QUALIFIERS = {"point": "明确数值", "range": "区间", "lower_bound": "下限", "upper_bound": "上限",
                "approximate": "约数", "conditional": "附条件", "proposed": "拟议计划", "planned_or_forecast": "规划或预测",
@@ -77,17 +78,22 @@ def report_filename(snapshot, extension, *, profile="full"):
     return f"{name}_{_result_title(snapshot)}_{snapshot.get('id', 'result')[:8]}_v{snapshot.get('result_version', 1)}{suffix}.{extension}"
 
 
-def _citations(snapshot, value):
+def _citations(snapshot, value, *, source_aliases=None):
     """Keep native locators and cells, never relabel non-PDF material as a page."""
-    return format_evidence(snapshot, value)
+    return format_evidence(snapshot, value, source_aliases=source_aliases)
 
 
 def report_rows(snapshot, *, presentation=False):
     rows = []
+    source_aliases = None
+    if presentation:
+        from .report_presentation import _source_catalog
+
+        _, source_aliases = _source_catalog(snapshot)
 
     def add(module, category, topic, conclusion, period="", proof=None, scope="", *, kind="", primary="", highlight_identity="", fact_period="", primary_verbatim=False):
         row = dict(zip(HEADERS, map(_text, (module, _LABELS.get(category, category), topic, conclusion,
-                                           period, _citations(snapshot, proof or {}), scope)), strict=True))
+                                           period, _citations(snapshot, proof or {}, source_aliases=source_aliases), scope)), strict=True))
         if presentation:
             from .core_findings import finding_metadata
 
@@ -128,6 +134,21 @@ def report_rows(snapshot, *, presentation=False):
             row.get("conclusion", ""), row.get("current_period") or row.get("period") or "；".join(periods), row, scope,
             kind="financial_interpretation" if row.get("fact_type") == "financial_operating_context" else "")
     for report in financial.get("reports", []):
+        if snapshot.get("legacy") and not financial.get("conclusions"):
+            analysis = report.get("analysis") or {}
+            comparisons = analysis.get("comparisons") or []
+            for angle in analysis.get("angles") or []:
+                ids = set(angle.get("observation_ids") or [])
+                values = [value for comparison in comparisons for side in ("prior", "current")
+                          if isinstance((value := comparison.get(side)), dict)
+                          and value.get("observation_id") in ids]
+                proof = {**angle, "source_values": values, "filing_id": report.get("filing_id", "")}
+                scope = "历史记录只读展示，沿用原来的列示观察或待补状态；未重新核实经济可比性，也不据此新增已确认经营变化。"
+                if angle.get("next_checks"):
+                    scope += "\n原记录后续检查：" + _text(angle["next_checks"])
+                add("历史财务分析", angle.get("status") or "needs_evidence", angle.get("name") or "历史财务观察",
+                    angle.get("conclusion", ""), report.get("filing_id", ""), proof, scope,
+                    kind="legacy_angle", primary=angle.get("conclusion", ""))
         dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
         for row in dimensions.get("dimensions", []):
             add("财务维度", row.get("status", ""), row.get("name", ""), row.get("conclusion", ""),
@@ -181,6 +202,9 @@ def report_rows(snapshot, *, presentation=False):
                 conclusion = row.get("conclusion") or row.get("explanation") or row.get("reading", "")
                 if isinstance(conclusion, dict):
                     conclusion = "\n".join(_text(conclusion.get(k)) for k in ("comparison", "historical_basis", "business_meaning") if conclusion.get(k))
+                pending = row.get("pending_review") or {}
+                if entry["type"] == "chart" and pending:
+                    conclusion = (entry.get("classification") or {}).get("reason") or pending.get("reason") or conclusion
                 primary = conclusion
                 for side, label in (("old", "旧研报"), ("new", "新研报")):
                     point = row.get(side) or {}
@@ -192,6 +216,19 @@ def report_rows(snapshot, *, presentation=False):
                 add("研报对比", category, row.get("title") or (row.get("new") or row.get("old") or {}).get("topic") or entry.get("topic") or entry["type"],
                     conclusion, row.get("current_period") or row.get("period") or row.get("year"), row, scope,
                     kind=entry["type"], primary=primary)
+    if single and snapshot.get("chart_review"):
+        from .conclusion_groups import group_results
+
+        for category, entries in group_results(snapshot).items():
+            for entry in entries:
+                row = entry.get("row") or {}
+                if entry["type"] != "chart" or not row.get("pending_review"):
+                    continue
+                pending = row["pending_review"]
+                reason = (entry.get("classification") or {}).get("reason") or pending.get("reason") or "图表尚有未核范围。"
+                add("图表核验", category, row.get("title") or "图表待核范围", reason, row.get("period"), row,
+                    (entry.get("classification") or {}).get("scope") or pending.get("scope") or "",
+                    kind="chart", primary=reason)
     synthesis = snapshot.get("research_synthesis") or {}
     if synthesis.get("mode") != "cross_institution":
         synthesis = {}  # Single/same-broker source views are already listed above.
@@ -230,9 +267,18 @@ def report_rows(snapshot, *, presentation=False):
             highlight_identity="institution-source:" + row["id"].removeprefix("comprehensive-reports-")
                 if row.get("status") == "reported_difference" and str(row.get("id", "")).startswith("comprehensive-reports-") else "")
     for topic in (snapshot.get("critical_topic_review") or {}).get("topics", []):
+        unpaired_materials = (snapshot.get("critical_topic_review") or {}).get("review_mode") in {"single", "collection"}
+        for disclosure in topic.get("disclosures") or []:
+            side = "该研报" if unpaired_materials else {"new": "新研报", "old": "旧研报"}.get(disclosure.get("side"), "研报")
+            add("重要主题披露", "reported_disclosure", topic.get("label") or _TOPICS.get(topic.get("topic"), "重要主题"),
+                disclosure.get("conclusion") or "", disclosure.get("period") or "", disclosure,
+                "\n".join(filter(None, (side + "原文披露；不等于实际发生、计划执行或新增经营变化。",
+                                            disclosure.get("scope"), _text(disclosure.get("unresolved"))))),
+                kind="reported_disclosure", primary=disclosure.get("conclusion") or "")
         comparisons = topic.get("comparisons") or []
         observations = []
         for side, label in (("old", "旧研报"), ("new", "新研报")):
+            label = "该研报" if unpaired_materials else label
             for observation in (topic.get("observations") or {}).get(side, []):
                 quote = observation.get("quote") or {}
                 if quote.get("text"):

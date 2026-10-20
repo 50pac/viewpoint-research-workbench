@@ -52,13 +52,20 @@ def render_result_brief(snapshot, *, key_prefix=""):
     key = key_prefix or str(snapshot.get("id") or "result")
     st.subheader("本次分析要点")
     counts = brief["finding_counts"]
-    columns = st.columns(4)
-    for column, label, field in zip(columns,
-            ("独立当期核心发现", "当期已核实事实", "研报预测／评级修订", "历史对照"),
-            ("core_total", "current_actual", "current_forecast", "historical"), strict=True):
-        column.metric(label, counts[field])
+    overview = brief.get("status_overview")
+    if overview:
+        for column, item in zip(st.columns(len(overview)), overview, strict=True):
+            column.metric(item["label"], item["count"])
+        st.caption("历史记录按原状态展示；观察与计算维度可能重叠，未据此新增已确认经营变化。")
+    else:
+        columns = st.columns(4)
+        for column, label, field in zip(columns,
+                ("独立当期核心发现", "当期已核实事实", "研报预测／评级修订", "历史对照"),
+                ("core_total", "current_actual", "current_forecast", "historical"), strict=True):
+            column.metric(label, counts[field])
     st.caption("核心发现统计期间：" + format_period(counts["target_period"]) + "。" + counts["scope"])
     st.caption(f"另列：派生关系 {counts['derived']} 项、重复印证 {counts['duplicate_corroborations']} 项、"
+               f"勾稽对照 {counts.get('reconciliation', 0)} 项、研报原文披露 {counts.get('reported_disclosure', 0)} 项、"
                f"待核 {counts['unresolved']} 项。完整底稿保留所有来源。")
     core = [item for item in brief["core_findings"]
             if item.get("target_scope") in {"current_actual", "current_forecast"}]

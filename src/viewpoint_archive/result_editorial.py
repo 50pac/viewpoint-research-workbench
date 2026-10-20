@@ -31,7 +31,8 @@ _CATEGORY_LABELS = {
 _PRIORITIES = {"有冲突": 10, "机构分歧": 10, "已确认变化": 8, "已核实事实": 7,
                "已核实财务关系": 7, "共同认识": 7, "一致": 6, "独家观点": 5,
                "机构共同认识": 7, "独家关注": 5, "可能变化／待核": 3,
-               "可能判断／待核": 3, "未变化对照": 2}
+               "可能判断／待核": 3, "未变化对照": 2, "研报原文披露": 7,
+               "原记录列示观察": 5}
 
 
 def natural_text(value, *, source_quote=False):
@@ -141,6 +142,9 @@ def _row_view(row):
     return {
         "ref": str(row.get("ref") or row.get("id") or ""),
         "highlight_identity": str(row.get("_highlight_identity") or ""),
+        "metric": str((row.get("_fact") or {}).get("metric") or row.get("metric") or ""),
+        "modality": str((row.get("_fact") or {}).get("modality") or row.get("modality") or ""),
+        "disclosure_side": str((row.get("_fact") or {}).get("disclosure_side") or row.get("disclosure_side") or ""),
         "title": natural_text(row.get("topic") or row.get("title") or row.get("主题") or "分析结论"),
         "text": _saved_text(row), "category": category,
         "period": natural_text(row.get("period") or row.get("期间") or ""),
@@ -148,6 +152,42 @@ def _row_view(row):
         "scope": "\n".join(dict.fromkeys(natural_text(row.get("scope") or row.get("适用范围与缺口") or "").splitlines())),
         "evidence": evidence,
     }
+
+
+def select_disclosure_highlights(items, *, limit=2):
+    """Spread bounded disclosure cards across themes, preserving each period."""
+    def family(item):
+        metric, title = item.get("metric", ""), item.get("title", "")
+        if metric == "buyback_budget" or "回购" in title:
+            return "buybacks"
+        if metric.startswith("dividend_") or "分红" in title or "股东回报" in title:
+            return "dividends"
+        if metric == "investment_rating":
+            return "rating"
+        return metric or title
+
+    def priority(item):
+        planned = item.get("modality") in {"proposed", "planned_or_forecast"}
+        match = re.search(r"20\d{2}", item.get("period") or "")
+        metric = item.get("metric")
+        return (item.get("disclosure_side") == "old", not planned, not bool(match),
+                0 if metric == "dividend_payout_ratio" else 1,
+                int(match[0]) if match else 9999)
+
+    ordered = sorted(items, key=priority)
+    selected = []
+    for theme in ("dividends", "buybacks", "rating"):
+        item = next((row for row in ordered if family(row) == theme), None)
+        if item is not None and len(selected) < limit:
+            selected.append(item)
+    used = {family(row) for row in selected}
+    for item in ordered:
+        if len(selected) >= limit:
+            break
+        if family(item) not in used:
+            selected.append(item)
+            used.add(family(item))
+    return selected
 
 
 def _identity(row):
@@ -258,11 +298,18 @@ def build_result_editorial(snapshot, rows=None):
         view["_score"], view["_order"] = score, index
         candidates.append(view)
     candidates.sort(key=lambda row: (-row["_score"], row["_order"]))
+    disclosure_refs = {row["ref"] for row in select_disclosure_highlights(
+        [row for row in candidates if row["category"] == "研报原文披露"], limit=3)}
     # Two passes keep a note-dense financial module from displacing every
     # research and cross-validation conclusion from a combined brief.
     selected, used, selected_facts = [], set(), set()
+    for row in select_disclosure_highlights([row for row in candidates if row["category"] == "研报原文披露"], limit=2):
+        selected.append(row)
+        used.add((row["module"], row["category"]))
     for diverse in (True, False):
         for row in candidates:
+            if row["category"] == "研报原文披露" and row["ref"] not in disclosure_refs:
+                continue
             identity = (row["module"], row["category"])
             fact_key = row.get("highlight_identity")
             if row in selected or fact_key and fact_key in selected_facts or (diverse and (identity in used or row["_score"] < 7 or row["category"] == "未变化对照")):
@@ -283,6 +330,9 @@ def build_result_editorial(snapshot, rows=None):
         first = next((value["text"] for value in values if value["text"]), "尚未形成可核验的结论。")
         questions.append({"title": label, "text": first, "count": len(values),
                           "refs": [value["ref"] for value in values if value["ref"]]})
+    if snapshot.get("legacy") and not snapshot.get("sources"):
+        questions.append({"title": "旧资料来源信息待补", "text": "该旧记录没有完整的来源身份映射；已保留原格指纹与物理页定位，不把未匹配的来源视为重新核实通过。",
+                          "count": 1, "refs": []})
     for field in ("financial_interpretation", "comprehensive_interpretation"):
         for gap in _complete_items((snapshot.get(field) or {}).get("gaps")):
             text = natural_text(gap.get("reason") or gap.get("missing_evidence"))
@@ -294,11 +344,40 @@ def build_result_editorial(snapshot, rows=None):
 
     metadata = {str(row.get("ref") or ""): row.get("_fact") or {} for row in unique.values()}
     core = build_core_findings(snapshot, [{**item, "meta": metadata.get(item["ref"], {})} for item in candidates])
+    # Opening highlights use the same read-only arithmetic projection as the
+    # reading edition, so one amount cannot occupy two cards with apparently
+    # contradictory statuses. Complete rows below keep every original state.
+    core_by_ref = {ref: item for item in core["items"] for ref in item.get("related_refs") or []}
+    projected, seen_refs, seen_highlights = [], set(), set()
+    for candidate in [*selected, *candidates]:
+        if candidate["category"] == "研报原文披露" and candidate["ref"] not in disclosure_refs:
+            continue
+        item = core_by_ref.get(candidate.get("ref"), candidate)
+        refs = set(item.get("related_refs") or [item.get("ref")])
+        highlight = item.get("highlight_identity")
+        if refs & seen_refs or highlight and highlight in seen_highlights:
+            continue
+        projected.append(item)
+        seen_refs.update(refs)
+        if highlight:
+            seen_highlights.add(highlight)
+        if len(projected) == 6:
+            break
+    selected = projected
+    status_overview = []
+    if snapshot.get("legacy"):
+        views = [_row_view(row) for row in unique.values()]
+        status_overview = [{"label": label, "count": count} for label, count in (
+            ("原记录列示观察", sum(row["category"] == "原记录列示观察" for row in views)),
+            ("原记录已计算维度", sum(row["module"] == "财务维度" and row["category"] in {"已计算核验", "已计算"} for row in views)),
+            ("原记录待补条目", sum(row["module"] in {"历史财务分析", "财务维度"} and row["category"]
+                                not in {"原记录列示观察", "已计算核验", "已计算"} for row in views)))]
     return {"highlights": selected, "conclusions": candidates,
             "working_notes": working, "questions": questions,
             "counts": dict(counts), "original_count": len(rows), "duplicate_count": duplicates,
             "conclusion_count": len(candidates), "working_note_count": len(working),
             "core_findings": core["items"], "finding_counts": core["counts"], "duplicate_corroborations": core["duplicates"],
+            "status_overview": status_overview,
             "financial_meaning": meaning, "research_groups": research_groups,
             "scope": "摘要摘取本次已保存的完整结论，不改变核验状态。所有分类、原文、证据和复核记录仍保留在完整分析底稿及导出文件中。"}
 

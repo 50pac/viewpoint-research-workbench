@@ -44,3 +44,17 @@ def test_verified_fact_detail_names_the_supported_metric_before_the_mixed_origin
     assert any("AI虹吸" in item.value for item in app.text)
     assert any(item.label == "研报原文与原因表述（未整段核实）" for item in app.expander)
 
+
+def test_legacy_brief_shows_original_status_overview_without_inventing_confirmed_changes():
+    from test_report_readonly_compatibility import legacy_snapshot
+
+    snapshot = legacy_snapshot()
+    script = "from viewpoint_archive.result_brief_page import render_result_brief\nimport json\n"
+    script += "render_result_brief(json.loads(" + repr(json.dumps(snapshot)) + "), key_prefix='legacy-test')\n"
+    app = AppTest.from_string(script).run()
+    assert not app.exception
+    assert {item.label: item.value for item in app.metric} == {
+        "原记录列示观察": "1", "原记录已计算维度": "0", "原记录待补条目": "1"}
+    assert any("未据此新增已确认经营变化" in item.value for item in app.caption)
+    assert any("3,260,063,000元" in item.value for item in app.markdown)
+

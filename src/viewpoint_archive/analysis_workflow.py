@@ -916,9 +916,14 @@ def _history_summaries(archive):
 
 def analysis_runs(archive, *, company=None, mode=None):
     rows = []
+    with archive._db() as db:
+        retention = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_retention_hidden'").fetchone()
+        hidden = {row[0] for row in db.execute("SELECT id FROM history_retention_hidden")} if retention else set()
     company_keys = ({company.get("code"), company.get("name"), company.get("short_name")} - {None, ""}
         if isinstance(company, dict) else {company} if company else set())
     for row in _history_summaries(archive):
+        if row["id"] in hidden:
+            continue
         if not row.get("mode"):
             row.update(mode="research", research_submode="comparison", legacy=True, result_version=1,
                 company={"name": row.get("legacy_company") or "未知公司", "code": "", "exchange": ""})

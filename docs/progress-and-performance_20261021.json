@@ -1,0 +1,214 @@
+{
+  "date": "2026-10-21",
+  "status": "verified_feature_only",
+  "source_commit": "cba999e5b3259f783331f0f893d83979bae79073",
+  "branch": "feature/material-period-analysis",
+  "main_reference": "715a7dc5473ccb38739147a3e0873d0032802e54",
+  "merged_or_pushed_main": false,
+  "changes": [
+    "第3步持续显示本次任务的阶段、真实处理进度、资料份数和已用时间；约3秒只刷新进度卡。",
+    "完成、部分完成、失败或取消后，第4步可进入相应结果与复核；刷新、切换公司及模式仍可恢复，重新选材不改变正在执行的任务。",
+    "活动任务的结果查询使用轻量状态；完整底稿及证据明细在展开后生成，原内容和导出来源核验保留。",
+    "没有改变的草稿不重复写入，减少页面和后台存档争锁；进度缓存变更失效、异常降级不妨碍核心结果保存。"
+  ],
+  "eta": "未建立足够可靠的同类耗时样本；本版显示阶段进度与已用时间，并明确暂不能可靠预计剩余时间。时间流逝、超时上限和模型额度不会推进进度条。",
+  "measurements": {
+    "before": {
+      "run_id": "2ad2d11c7bfe4d829fdbae5159637e8e",
+      "read_only": true,
+      "measurements": {
+        "history_cold": 0.757942,
+        "history_hot": 0.003001,
+        "read_json": 0.359422,
+        "build_editorial": 1.330444,
+        "brief_page_runs": [
+          5.597686,
+          2.552803,
+          2.452188
+        ],
+        "brief_page_median": 2.552803
+      },
+      "conclusions": 427,
+      "rendered_elements": {
+        "markdown": 2280,
+        "caption": 584,
+        "expander": 439,
+        "checkbox": 1,
+        "metric": 4
+      }
+    },
+    "after": {
+      "run_id": "2ad2d11c7bfe4d829fdbae5159637e8e",
+      "read_only": true,
+      "measurements": {
+        "history_cold": 0.774091,
+        "history_hot": 0.002983,
+        "read_json": 0.354166,
+        "build_editorial": 1.293146,
+        "brief_page_runs": [
+          4.52295,
+          1.490413,
+          1.646082
+        ],
+        "brief_page_median": 1.646082
+      },
+      "conclusions": 427,
+      "rendered_elements": {
+        "markdown": 20,
+        "caption": 20,
+        "expander": 17,
+        "checkbox": 1,
+        "metric": 4
+      }
+    },
+    "progress_api": {
+      "read_only": true,
+      "run_id": "2ad2d11c7bfe4d829fdbae5159637e8e",
+      "cold_progress_seconds": 0.34700249999877997,
+      "hot_progress_median_seconds": 0.0025465000071562827,
+      "progress_bytes": 1506,
+      "cache_limit": 8,
+      "status": "completed",
+      "invalidation": "Latest seq, task status, DB/WAL identity, mtime_ns, ctime_ns and size. Cold full-read SHA verification unchanged."
+    },
+    "scope": "同机同一份427条结论的默认阅读版，3次页面渲染中位数；进度热查询9次中位数。不是所有页面、设备、首次启动或真实模型分析的统一提速比例。",
+    "save_warmup_tradeoff_seconds_at_65mb": 0.159
+  },
+  "test_batches": [
+    {
+      "label": "原有分析、历史、导出、服务与界面回归",
+      "tests": 147,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 248.648,
+      "file": "tmp\\ui-progress-20261021\\root-regression.xml",
+      "sha256": "e367cdc9102a895dfacb16e845ecd6fedf6ff0c45c57da230b3978ea385b61d4"
+    },
+    {
+      "label": "新建分析与联网、结果查询界面",
+      "tests": 40,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 165.579,
+      "file": "tmp\\ui-progress-20261021\\ui-final.xml",
+      "sha256": "77000bd7e68d92bfd5477ad8eff4cc28f1e129c35bc82a01314c8e510a857ce4"
+    },
+    {
+      "label": "阶段进度与计时规则",
+      "tests": 30,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 8.682,
+      "file": "tmp\\ui-progress-20261021\\projection-tests.xml",
+      "sha256": "92ac158ad51d178b3bc334fab9365eec96eeeaa3559528caaebe816c531205d2"
+    },
+    {
+      "label": "轻量缓存、草稿和惰性显示",
+      "tests": 13,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 12.122,
+      "file": "tmp\\ui-progress-20261021\\speed-unit.xml",
+      "sha256": "1850434cbf581602a20ce8992fe5bcf12304c2b90d0e9e4f72180b86cb88f67b"
+    },
+    {
+      "label": "既有阅读版与完整内容",
+      "tests": 12,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 7.131,
+      "file": "tmp\\ui-progress-20261021\\editorial-regression.xml",
+      "sha256": "6b11bf00dbf1965eb91a15df64097669ec0be17bf75189205647a821d28b3b7e"
+    },
+    {
+      "label": "独立缓存竞态与界面复核",
+      "tests": 33,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 36.405,
+      "file": "tmp\\ui-progress-20261021\\review\\independent-final.xml",
+      "sha256": "27b09d044299a9cd00041945b8c055090c2d1bda83fb70f048f46ed6f4eee678"
+    },
+    {
+      "label": "最终缓存、旧入口路由与北京时间复验",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 14.383,
+      "file": "tmp\\ui-progress-20261021\\root-final-targeted.xml",
+      "sha256": "9b66ccaaf007b308953179169356ca0ce0ea11749bf928f44cd3c6c49022f79a"
+    }
+  ],
+  "count_note": "批次存在交集，不相加为独立测试数量；最后缓存预热保护、旧研报路由字段及时间显示调整后另做定向复验。",
+  "browser": {
+    "task_id": "b697a4bae00241f68af4087be40c3f8f",
+    "mode": "comprehensive",
+    "status": "completed",
+    "elapsed_seconds": 17.109,
+    "errors": [],
+    "financial_reports": 2,
+    "research_extractions": 2,
+    "source_count": 4,
+    "browser_observed": {
+      "running_progress_percent": 42,
+      "running_stage": "检索公告并核查证据",
+      "active_step_three": true,
+      "terminal_auto_updated_to_100": true,
+      "step_four_opened_result": true,
+      "pdf_download_button_generated_and_clicked": true
+    },
+    "archive_replay": "passed",
+    "verified_reading_pdf_bytes": 250267,
+    "verified_reading_pdf_sha256": "2ba7fbd0f5227f22fdec7915e0ff3392f48efadfccad7120960479deba010447",
+    "production_archive_used": false,
+    "model": "deterministic delayed synthetic provider",
+    "network_calls": 0,
+    "browser_restart_restored_same_task": true,
+    "submitted_time_beijing_verified": true,
+    "terminal_polling_check": {
+      "observed_seconds": 35.12,
+      "calls_before": 1,
+      "calls_after": 1,
+      "terminal_polling_stopped": true
+    }
+  },
+  "service": {
+    "http": 200,
+    "body": "ok",
+    "managed_restart": "verified"
+  },
+  "source_sha256": {
+    "src/viewpoint_archive/archive.py": "fdac4b278ea5ff03081aa415b6f14282d6cee1ffd407996308219b3fbca22290",
+    "src/viewpoint_archive/result_brief_page.py": "62e471544f973060def0319ab036d95592c2b4a47f6a3c97b9a474de1b8a6011",
+    "src/viewpoint_archive/workflow_page.py": "d0f9a9798ff968578285c3ebee76a35539b5a1a9e1950b31b1379f3909ba7614",
+    "src/viewpoint_archive/workflow_progress.py": "087365e24b0a4d30c7650101c7aa918bb10e73eaacadad6e726a53e7773ff48b",
+    "src/viewpoint_archive/workflow_state.py": "36856b87654fc695ff855b43f713a19bccff5191b08311c6382d1ce21bd18195",
+    "tests/test_live_progress.py": "59a3a97810da91c496757fdac92135c75cd84647bdac7393c89784c49a3d2357",
+    "tests/test_live_progress_archive.py": "8a1017fa391fede081f523fd72e9e8e4c62c0ca3442a3f6996e329322790fd36",
+    "tests/test_live_workflow_ui.py": "298350139d2eca2f86c29e1c9cac38abf1d3ea992d20b7aa98462e526fd9ea6b",
+    "tests/test_online_analysis_ui.py": "df7d2edd9bd83548b87d3ed3c839805223692dc0e0cd9e96dc461ad437c62f2b",
+    "tests/test_progress_legacy_routing.py": "9507528b2243057ff093e13a251aafedd91468126a30e5ccc9f0a05ffe116077",
+    "tests/test_result_brief_lazy.py": "8fc1e0baf5f970c8cb5b783c96ca58132b038aaef785febb44a06547d72b7a4a"
+  },
+  "production_preservation": {
+    "passed": true,
+    "visible_results": 8,
+    "hidden_dependencies": 2,
+    "sqlite_integrity": "ok",
+    "file_references": 98,
+    "unique_files_hashed": 80,
+    "comparison": "runs/spec、snapshots、documents、attempts、lookups与2026-10-20强基线一致；当前8条可见结果与2个隐藏依赖一致。草稿、事件等无同等基线的表未宣称逐字节不变。"
+  },
+  "limitations": [
+    "浏览器运行使用隔离PDF和延迟模型替身，未调用生产模型或联网取材，17秒样例不是实际研报任务耗时承诺。",
+    "没有重写生产旧结论、删除原件或清理历史；本轮没有新增数据库结构或改变模型配置。",
+    "独立脚本仅只读核验生产；测试通过和字节校验不代表财务材料完整率或投资判断准确率。"
+  ]
+}

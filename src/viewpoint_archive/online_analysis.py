@@ -466,6 +466,12 @@ class OnlineAnalysisManager:
 
         self._event(job, "按研报时点补充证据", "正在为每篇研报选择其公开日前已披露的季度财报和年报。")
         candidates = self._search(job, "disclosure", deadline)
+        if job["spec"].get("financial_comparison_type") == "annual_interim":
+            from .temporal_material_plan import period_end
+            main_periods = [_filing_period(Candidate(**row["candidate"])) for row in job["materials"]
+                            if row.get("document_id") in financial]
+            focus = max(map(period_end, main_periods))
+            candidates = [row for row in candidates if period_end(_filing_period(row)) <= focus]
         documents = {doc.id: doc for doc in self.archive.documents(ids=reports)} if callable(getattr(self.archive, "documents", None)) else {}
         report_rows = []
         for identifier in reports:
@@ -529,6 +535,8 @@ class OnlineAnalysisManager:
         if not years:
             return []
         target = max(years)
+        from .temporal_material_plan import period_end
+        focus = max(period_end(_filing_period(Candidate(**row["candidate"]))) for row in selected_materials)
         candidates = self._search(job, "disclosure", deadline)
         self._event(job, "补充季度经营序列", "按所选公开日期范围，补充当年及前两年的季报与年报；缺少期间会在结果中列明。")
         used_ids = set(financial)
@@ -537,7 +545,8 @@ class OnlineAnalysisManager:
         chosen = []
         for candidate in candidates:
             period = _filing_period(candidate)
-            if not period or not target - 2 <= period[0] <= target or period in used_periods:
+            if (not period or not target - 2 <= period[0] <= target or period in used_periods
+                    or period_end(period) > focus):
                 continue
             self._checkpoint(job["id"], deadline)
             material = self._material(job, candidate, deadline)

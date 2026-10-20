@@ -44,6 +44,13 @@ def by_key(result):
     return {row["key"]: row for row in result["cards"]}
 
 
+def test_impossibly_early_publication_is_not_used_as_known_operating_data():
+    value = filing(2025, "H1", cumulative(2025, (100, 250)), published_at="2025-01-01")
+    result = analyze_operating_trends([value], "2025-09-01")
+    assert result["cards"] == [] and result["quarterly_series"] == []
+    assert any("公开日早于" in gap["reason"] for gap in result["gaps"])
+
+
 def test_ytd_annual_context_ttm_and_single_quarter_are_distinct_and_immutable():
     annual = filing(2024, "FY", cumulative(2024, (100, 250, 450, 700)))
     interim = filing(2025, "Q3", cumulative(2025, (120, 300, 540)))

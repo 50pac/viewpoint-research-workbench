@@ -19,7 +19,7 @@ from test_archive import finish
 
 from viewpoint_archive.analysis_workflow import normalize_spec
 from viewpoint_archive.archive import RunArchive
-from viewpoint_archive.domain import DocumentMeta
+from viewpoint_archive.domain import Document, DocumentMeta
 
 COMPANY = {"name": "北辰股份有限公司", "short_name": "北辰股份", "code": "600001", "exchange": "SSE"}
 
@@ -106,6 +106,25 @@ def test_annual_interim_is_comprehensive_without_research_but_cannot_be_financia
         normalize_spec(owner, _spec([annual, same_year], mode="comprehensive", policy="annual_interim"))
 
 
+@pytest.mark.parametrize("title,published", [("2025年第三季度报告", "2025-10-20"), ("2026年第一季度报告", "2026-04-20")])
+def test_annual_interim_rejects_auxiliary_period_newer_than_selected_main_interim(owner, tmp_path, title, published):
+    annual = _document(owner, tmp_path, "2024年年度报告", "2025-03-20")
+    interim = _document(owner, tmp_path, "2025年半年度报告", "2025-08-20")
+    later = _document(owner, tmp_path, title, published)
+    with pytest.raises(ValueError, match="辅助|主季报|晚于|主财报"):
+        normalize_spec(owner, _spec([annual, interim], mode="comprehensive", policy="annual_interim",
+            supporting=[later], cutoff="2026-05-01"))
+
+
+@pytest.mark.parametrize("early_role", ["primary", "auxiliary"])
+def test_normalize_rejects_main_or_auxiliary_publication_before_its_period_end(owner, tmp_path, early_role):
+    annual = _document(owner, tmp_path, "2024年年度报告", "2025-03-20")
+    interim = _document(owner, tmp_path, "2025年半年度报告", "2025-01-20" if early_role == "primary" else "2025-08-20")
+    quarter = _document(owner, tmp_path, "2025年第一季度报告", "2025-01-20" if early_role == "auxiliary" else "2025-04-20")
+    with pytest.raises(ValueError, match="公开日期早于报告期"):
+        normalize_spec(owner, _spec([annual, interim], mode="comprehensive", policy="annual_interim", supporting=[quarter]))
+
+
 @pytest.mark.parametrize("outside", ["financial", "report", "supporting"])
 def test_publication_range_applies_to_every_selected_source(owner, tmp_path, outside):
     annual = _document(owner, tmp_path, "2024年年度报告", "2025-03-19" if outside == "financial" else "2025-03-20")
@@ -187,6 +206,107 @@ def test_online_auxiliary_verified_date_outside_window_is_rejected_without_losin
     assert len(submission["financial_document_ids"]) == 2 and submission["supporting_document_ids"] == []
     rejected = next(row for row in job["materials"] if row["candidate"]["id"] == "outside-after-verification")
     assert rejected["status"] != "ready" and not rejected.get("document_id")
+
+
+def _period_validation_case():
+    """Small in-memory original witnesses isolate archive scope verification."""
+    from test_financial_operating_trends import filing
+
+    from viewpoint_archive.financial_dimensions import DimensionValue
+    from viewpoint_archive.financial_operating_trends import analyze_operating_trends
+
+    annual = filing(2024, "FY", [("revenue", "2024-01-01", "2024-12-31", 1000)], published_at="2025-03-20")
+    interim = filing(2025, "H1", [("revenue", "2025-01-01", "2025-06-30", 700),
+        ("revenue", "2024-01-01", "2024-06-30", 550)], published_at="2025-08-20")
+    extra = filing(2025, "Q1", [("revenue", "2025-01-01", "2025-03-31", 300),
+        ("revenue", "2024-01-01", "2024-03-31", 250)], published_at="2025-08-25")
+    documents = {}
+    for report, title in ((annual, "2024年年度报告"), (interim, "2025年半年度报告"), (extra, "2025年第一季度报告")):
+        report["company"] = COMPANY["name"]
+        report["dimensions"]["values"] = [DimensionValue.model_validate(value).model_dump(mode="json")
+            for value in report["dimensions"]["values"]]
+        documents[report["document_id"]] = Document(id=report["document_id"], sha256=report["source_sha256"],
+            text_sha256=report["source_sha256"], pages=[], acquired_at="2025-09-01", parser="synthetic-bound-witness",
+            meta=DocumentMeta(company=COMPANY["name"], institution=COMPANY["name"], title=title, kind="disclosure",
+                published_at=date.fromisoformat(report["published_at"])))
+    primary = [annual, interim]
+    selected = _spec([documents[row["document_id"]] for row in primary], mode="comprehensive", policy="annual_interim",
+        material_start="2025-03-01", material_end="2025-08-20")
+    selected["source_versions"] = {row["document_id"]: {"sha256": row["source_sha256"],
+        "text_sha256": row["source_sha256"], "parser": "synthetic-bound-witness"} for row in primary}
+    period = analyze_operating_trends(primary, selected["cutoff"])
+    snapshot = {"mode": "comprehensive", "company": COMPANY, "cutoff": selected["cutoff"], "analysis_spec": selected,
+        "source_ids": list(selected["source_versions"]), "financial_result": {"reports": primary,
+            "supporting_reports": [], "period_analysis": period, "conclusions": copy.deepcopy(period["cards"])}}
+    return snapshot, documents, extra
+
+
+def test_operating_replay_rejects_untracked_extra_conclusion():
+    from viewpoint_archive.analysis_integrity import validate_operating_period_analysis
+
+    snapshot, documents, _ = _period_validation_case()
+    validate_operating_period_analysis(snapshot, documents)
+    false_card = copy.deepcopy(snapshot["financial_result"]["period_analysis"]["cards"][0])
+    false_card.update(id="untracked-extra-card", conclusion="营业收入增长999999%，已经核实。")
+    snapshot["financial_result"]["conclusions"].append(false_card)
+    with pytest.raises(ValueError, match="经营分析|分类结论|经营结论"):
+        validate_operating_period_analysis(snapshot, documents)
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_operating_replay_rejects_unselected_or_out_of_window_auxiliary(selected):
+    from viewpoint_archive.analysis_integrity import validate_operating_period_analysis
+    from viewpoint_archive.financial_operating_trends import analyze_operating_trends
+
+    snapshot, documents, extra = _period_validation_case()
+    if selected:
+        snapshot["analysis_spec"]["supporting_document_ids"] = [extra["document_id"]]
+        snapshot["analysis_spec"]["source_versions"][extra["document_id"]] = {"sha256": extra["source_sha256"],
+            "text_sha256": extra["source_sha256"], "parser": "synthetic-bound-witness"}
+        snapshot["source_ids"].append(extra["document_id"])
+    financial = snapshot["financial_result"]
+    financial["supporting_reports"] = [extra]
+    period = analyze_operating_trends(financial["reports"] + [extra], snapshot["cutoff"])
+    financial["period_analysis"] = period
+    financial["conclusions"] = copy.deepcopy(period["cards"])
+    assert any(card["key"] == "quarter-yoy-revenue" for card in period["cards"])
+    with pytest.raises(ValueError, match="经营分析|所选|范围|辅助"):
+        validate_operating_period_analysis(snapshot, documents)
+
+
+def test_operating_replay_rejects_swapping_primary_and_auxiliary_roles():
+    from viewpoint_archive.analysis_integrity import validate_operating_period_analysis
+
+    snapshot, documents, _ = _period_validation_case()
+    financial = snapshot["financial_result"]
+    financial["supporting_reports"] = [financial["reports"].pop()]
+    with pytest.raises(ValueError, match="经营分析|所选|范围|辅助|主财报"):
+        validate_operating_period_analysis(snapshot, documents)
+
+
+def test_operating_replay_rejects_duplicate_operating_card_ids():
+    from viewpoint_archive.analysis_integrity import validate_operating_period_analysis
+
+    snapshot, documents, _ = _period_validation_case()
+    card = copy.deepcopy(snapshot["financial_result"]["period_analysis"]["cards"][0])
+    snapshot["financial_result"]["period_analysis"]["cards"].append(card)
+    snapshot["financial_result"]["conclusions"].append(copy.deepcopy(card))
+    with pytest.raises(ValueError, match="经营分析|结论|重复"):
+        validate_operating_period_analysis(snapshot, documents)
+
+
+def test_operating_partial_replay_allows_completed_subset_of_selected_sources():
+    from viewpoint_archive.analysis_integrity import validate_operating_period_analysis
+    from viewpoint_archive.financial_operating_trends import analyze_operating_trends
+
+    snapshot, documents, _ = _period_validation_case()
+    financial = snapshot["financial_result"]
+    financial["reports"] = financial["reports"][:1]
+    period = analyze_operating_trends(financial["reports"], snapshot["cutoff"])
+    financial["period_analysis"] = period
+    financial["conclusions"] = copy.deepcopy(period["cards"])
+    snapshot["status"] = "partial"
+    validate_operating_period_analysis(snapshot, documents)
 
 
 def _statement(path, year, kind, revenue, prior_revenue, cost, prior_cost):

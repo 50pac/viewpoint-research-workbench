@@ -80,6 +80,17 @@ def test_latest_annual_with_no_next_year_interim_does_not_run_older_pair(resourc
     assert "尚未启动综合经营分析" in job["error"]
 
 
+def test_operating_supplement_does_not_advance_a_fallback_primary_period(resources):
+    archive, _, make = resources
+    manager = make([filing("fy25"), filing("h126", 2026, "半年度", "2026-08-28"),
+        filing("q126", 2026, "第一季度", "2026-04-25")], downloader=Downloader(failures={"h126"}))
+    job = run(manager, spec("comprehensive", financial_comparison_type="annual_interim", report_count=0))
+    assert job["status"] == "completed"
+    assert manager.downloader.calls == ["h126", "q126", "fy25"]
+    assert not archive.submissions()[0]["supporting_document_ids"]
+    assert any("2026Q1" in note for note in archive.submissions()[0]["online_acquisition"]["notes"])
+
+
 @pytest.mark.parametrize("updates", [{"material_start": "2027-01-01"}, {"material_end": "2026-09-02"}, {"financial_comparison_type": "bad"},
     {"research_selection": "bad"}, {"report_count": 0},
     {"financial_comparison_type": "annual_interim", "mode": "financial"}])

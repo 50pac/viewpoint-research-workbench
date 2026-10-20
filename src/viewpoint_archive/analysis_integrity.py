@@ -39,6 +39,13 @@ def validate_operating_period_analysis(snapshot, docs):
             or spec.get("financial_comparison_type") != "annual_interim"):
         raise ValueError("年度与季度经营分析的任务范围或规则版本不一致")
     reports = financial.get("reports", []) + financial.get("supporting_reports", [])
+    primary_ids = set(spec.get("financial_document_ids", []))
+    supporting_ids = set(spec.get("supporting_document_ids", []))
+    primary_rows = [row.get("document_id") for row in financial.get("reports", [])]
+    auxiliary_rows = [row.get("document_id") for row in financial.get("supporting_reports", [])]
+    if (not primary_ids or not set(primary_rows) <= primary_ids or not set(auxiliary_rows) <= supporting_ids
+            or len(set(primary_rows + auxiliary_rows)) != len(primary_rows + auxiliary_rows)):
+        raise ValueError("经营分析的主财报或辅助原件不属于本次选材角色")
     raw_values = {}
     for report in reports:
         identifier = report.get("document_id")
@@ -47,6 +54,11 @@ def validate_operating_period_analysis(snapshot, docs):
             raise ValueError("经营分析引用的财报不属于本次原件")
         if str(source.meta.published_at) != report.get("published_at"):
             raise ValueError("经营分析引用的财报公开日期与原文记录不一致")
+        disclosed = str(source.meta.published_at or "")
+        if (not disclosed or source.meta.date_conflict
+                or disclosed > min(spec.get("material_end") or snapshot["cutoff"], snapshot["cutoff"])
+                or spec.get("material_start") and disclosed < spec["material_start"]):
+            raise ValueError("经营分析的财报公开日期超出本次材料范围")
         dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
         for raw in dimensions.get("values", []):
             value = DimensionValue.model_validate(raw)
@@ -54,7 +66,13 @@ def validate_operating_period_analysis(snapshot, docs):
                 raise ValueError("经营分析输入原格与所属财报不一致")
             raw_values[identifier, value.observation_id] = _canonical(raw)
     indexed = {row.get("id"): row for row in financial.get("conclusions", [])}
-    for card in period.get("cards", []):
+    projected = [row for row in financial.get("conclusions", []) if row.get("fact_type") == "financial_operating_context"]
+    cards = period.get("cards", [])
+    if (len({row.get("id") for row in cards}) != len(cards)
+            or len(projected) != len(cards)
+            or sorted(map(_canonical, projected)) != sorted(map(_canonical, cards))):
+        raise ValueError("经营分析的分类结论集合与计算原结果不一致")
+    for card in cards:
         if indexed.get(card.get("id")) != card:
             raise ValueError("经营分析的分类结论与计算原结果不一致")
         checked = []

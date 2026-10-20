@@ -184,6 +184,8 @@ class _Series:
                 published = raw.get("published_at")
                 if published and date.fromisoformat(str(published)[:10]) > cutoff:
                     raise _Unavailable("原件公开日晚于本次截止日，未纳入经营分析。")
+                if published and report.end > date.fromisoformat(str(published)[:10]):
+                    raise _Unavailable("所填公开日早于原件报告期末，未将该材料作为已披露经营数据。")
                 if report.end > cutoff:
                     raise _Unavailable("财报期间晚于本次截止日，未纳入经营分析。")
             except (ValueError, TypeError, AttributeError) as error:

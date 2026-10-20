@@ -129,6 +129,11 @@ def normalize_spec(archive, supplied):
     if financial:
         from .temporal_material_plan import filing_period
         periods = [filing_period(docs[key].meta.title) for key in financial]
+        from .temporal_material_plan import period_end
+        for identifier in financial + supporting:
+            declared = filing_period(docs[identifier].meta.title)
+            if declared and period_end(declared) > docs[identifier].meta.published_at:
+                raise ValueError("财报公开日期早于报告期结束日，请核实日期与期别，不能用尚未结束期间的财报作依据")
         if policy != "auto" and any(period is None for period in periods):
             raise ValueError("无法确认所选财报的报告期，请核实原文标题和期别后再按类型比较")
         if policy == "same_annual" and any(p[1] != "FY" for p in periods):
@@ -143,6 +148,11 @@ def normalize_spec(archive, supplied):
             interim = [p for p in known if p[1] != "FY"]
             if len(annual) != 1 or len(interim) != 1 or interim[0][0] != annual[0][0] + 1:
                 raise ValueError("综合经营分析须选择一份完整年报和其下一会计年的一份季报或中报")
+            focus_end = period_end(interim[0])
+            for identifier in supporting:
+                extra_period = filing_period(docs[identifier].meta.title)
+                if extra_period and period_end(extra_period) > focus_end:
+                    raise ValueError("辅助财报期末晚于所选主季报，不能替换本次经营分析期间；请把较新季报设为主财报另建分析")
     reports.sort(key=lambda identifier: (docs[identifier].meta.published_at, docs[identifier].meta.institution, identifier))
     if len(reports) > 1:
         if any(not docs[key].meta.institution.strip() for key in reports):

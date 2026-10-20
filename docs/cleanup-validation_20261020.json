@@ -1,0 +1,329 @@
+{
+  "schema_version": "workbench-slim-validation-v1",
+  "date": "2026-10-20",
+  "branch": "feature/material-period-analysis",
+  "core_source_commit": "fe0540dd65d06ff03d1ffaf20a674518150ca6da",
+  "preserved_results": [
+    {
+      "company": {
+        "code": "000630",
+        "exchange": "深交所",
+        "name": "铜陵有色金属集团股份有限公司",
+        "short_name": "铜陵有色"
+      },
+      "created_at": "2026-10-20T05:03:19.885841+00:00",
+      "id": "2ad2d11c7bfe4d829fdbae5159637e8e",
+      "mode": "financial",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "name": "海尔智家"
+      },
+      "created_at": "2026-10-18T06:04:27.989727+00:00",
+      "id": "738d49f2866949b29b738da7e936a55f",
+      "mode": "research",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "code": "000630",
+        "exchange": "深交所",
+        "name": "铜陵有色金属集团股份有限公司",
+        "short_name": "铜陵有色"
+      },
+      "created_at": "2026-10-20T05:03:08.774742+00:00",
+      "id": "e57fedb79d3145ea9e9904235c911611",
+      "mode": "financial",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "code": "",
+        "exchange": "",
+        "name": "美的集团"
+      },
+      "created_at": "2026-10-17T09:23:46.825969+00:00",
+      "id": "legacy-financial-43ff7039f567abde235658a808e13b26",
+      "mode": "financial",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "code": "",
+        "exchange": "",
+        "name": "海尔智家"
+      },
+      "created_at": "2026-10-18T06:05:28.433018+00:00",
+      "id": "legacy-financial-6a9f7153a98d4157b99893ec99561331",
+      "mode": "financial",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "code": "",
+        "exchange": "",
+        "name": "海尔智家"
+      },
+      "created_at": "2026-10-18T06:05:07.315149+00:00",
+      "id": "legacy-financial-821203bb19d3ecdb19c8bbf90f26c288",
+      "mode": "financial",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "code": "",
+        "exchange": "",
+        "name": "美的集团"
+      },
+      "created_at": "2026-10-17T09:23:08.139431+00:00",
+      "id": "legacy-financial-993ffbb4db117e703b5b87aedab26ebf",
+      "mode": "financial",
+      "status": "completed"
+    },
+    {
+      "company": {
+        "code": "",
+        "exchange": "",
+        "name": "美的集团"
+      },
+      "created_at": "2026-10-17T09:23:22.794922+00:00",
+      "id": "legacy-financial-a10c737c2a87321466dcb157bdb7eb79",
+      "mode": "financial",
+      "status": "completed"
+    }
+  ],
+  "hidden_dependency_ids": [
+    "597583dfd6aa489487b02258f8f2fcef",
+    "8668d2643ae34c8e812e9e87731dbee1"
+  ],
+  "history": {
+    "before_visible_entries": 106,
+    "after_visible_entries": 8,
+    "removed_runs": 12,
+    "removed_legacy_index_rows": 84,
+    "snapshots_before": 262,
+    "snapshots_after": 5
+  },
+  "database": {
+    "before_bytes": 948760576,
+    "after_bytes": 243609600,
+    "integrity": "ok",
+    "source_and_evidence_files_unchanged": true
+  },
+  "cache": {
+    "directories": 191,
+    "files": 61986,
+    "bytes": 10450562115,
+    "gib": 9.733,
+    "physical_free_space_not_inferred_from_logical_bytes": true,
+    "readonly_test_object_recovery": "One synthetic Git test copy caused a readonly-file pause. Remaining targets were revalidated; readonly flags were cleared only inside the validated target. All191 planned paths are absent."
+  },
+  "unreferenced_derived_analyses": {
+    "deleted_files": 33,
+    "bytes": 36485470,
+    "backup": "before-cleanup-runtime.zip",
+    "policy": "仅移除无保留结果引用的旧analysis派生JSON；保留原格回执和阅读包。"
+  },
+  "checks": {
+    "material_checklist_ui": 36,
+    "existing_result_callbacks": 21,
+    "retention_tool": 15,
+    "workflow_and_review_regressions": 24,
+    "legacy_relocation": 12,
+    "batches_overlap": true,
+    "full_suite_rerun": false,
+    "retained_results_replay_export": {
+      "phase": "after",
+      "results": [
+        {
+          "id": "2ad2d11c7bfe4d829fdbae5159637e8e",
+          "status": "completed",
+          "snapshot_sha256": "7122a2a67b2f22e1eb21644e2913f4af6c9a9a6e46cc22d6c1f620292486fe75",
+          "exports": {
+            "html": {
+              "bytes": 19729,
+              "sha256": "77fb0647bce812cb9f66910f5bafed3fdcf30a031dbe3411fd0530d53b2d3dd7"
+            },
+            "pdf": {
+              "bytes": 261556,
+              "sha256": "330bc071236f2e82ffafd451ef02b0c4e914f94ca622a4745fc14170097d76e9"
+            },
+            "docx": {
+              "bytes": 7441,
+              "sha256": "870649141a7a39f0877ed5efeba6f8a66cd1e1f0c93fa3a2245af397f56637ce"
+            }
+          }
+        },
+        {
+          "id": "738d49f2866949b29b738da7e936a55f",
+          "status": "completed",
+          "snapshot_sha256": "b9055f16663656d7465a4dcef2dc9144a61690a54affe83c4a13718ec7e53de3",
+          "exports": {
+            "html": {
+              "bytes": 13502,
+              "sha256": "f1aeb3ffe4b0cb8b5a360bfd9165573b62fd297c67b9a99b38e82f37d06ccd1b"
+            },
+            "pdf": {
+              "bytes": 246884,
+              "sha256": "5d6f3eb430f102613c6bcbaffc2ddc6f8bd7746125ca0274bd34b26ac8439d25"
+            },
+            "docx": {
+              "bytes": 6895,
+              "sha256": "901dacdeeb172fa8e5ffc9246bac6011f706c315d2b40920c2702947f9cf1c66"
+            }
+          }
+        },
+        {
+          "id": "e57fedb79d3145ea9e9904235c911611",
+          "status": "completed",
+          "snapshot_sha256": "144bf92e524385d3742608a8d5958def1c7d963ccc9c07abe74dcc991731716c",
+          "exports": {
+            "html": {
+              "bytes": 19729,
+              "sha256": "e5d56f1980dbe2f73e3f07d23088f3324be69fb44f01976c883cd865050c9924"
+            },
+            "pdf": {
+              "bytes": 261551,
+              "sha256": "7dab0a16e3d07cbd4b7a3a3feab2a34c8e7a7c4b6ab8c4f6b38b6bd0ad9a0728"
+            },
+            "docx": {
+              "bytes": 7437,
+              "sha256": "79e1d5567d4b83822a24251faeffdc8c5f76c4f1a99606236849288d0fcb576b"
+            }
+          }
+        },
+        {
+          "id": "legacy-financial-43ff7039f567abde235658a808e13b26",
+          "status": "completed",
+          "snapshot_sha256": "42180b47ff0512ab6dc0a31c39a75bd73a9c3b01f2e6028bfca51a93abc6518f",
+          "exports": {
+            "html": {
+              "bytes": 3856,
+              "sha256": "1527d0b44d3086b54eba0c0c367041b9a9942b13201ee6b28a1e0c0622e0cc2b"
+            },
+            "pdf": {
+              "bytes": 142227,
+              "sha256": "028d57ea7b954e17ca13edd2a4d21e2be53d0c5e17a75a5dac7fd059c2a23e8d"
+            },
+            "docx": {
+              "bytes": 4336,
+              "sha256": "d6ac1d3c95a62a529053aea563212e3427115a2b2512f4b1a5bc6feb58655f51"
+            }
+          }
+        },
+        {
+          "id": "legacy-financial-6a9f7153a98d4157b99893ec99561331",
+          "status": "completed",
+          "snapshot_sha256": "cdf16c5f922dafa15c94cf575b79b9c6c40764ebae7d94031342667719f9abc6",
+          "exports": {
+            "html": {
+              "bytes": 11138,
+              "sha256": "effe36fd973e43153cdd78ad5d2def09564dd2088fe0590b4156ce2011bc2575"
+            },
+            "pdf": {
+              "bytes": 224300,
+              "sha256": "2e5e6e94e07c9ecfc62d2fcb462da63a96c0cd73c11dfcf6195ac6a02399527f"
+            },
+            "docx": {
+              "bytes": 6030,
+              "sha256": "98086bd7d0b465e83c2eb221fffba4a822a9e987d85dfb24ca29932a12d7d56f"
+            }
+          }
+        },
+        {
+          "id": "legacy-financial-821203bb19d3ecdb19c8bbf90f26c288",
+          "status": "completed",
+          "snapshot_sha256": "299840bfc6dc261f9f632929cac0eb64dc6c55c561daa62efd7f971e380f9688",
+          "exports": {
+            "html": {
+              "bytes": 11175,
+              "sha256": "8c532440f4d427692034a3f3ee71edad51ebbc6fceeb323c9fa4e0c25ad8ce11"
+            },
+            "pdf": {
+              "bytes": 224058,
+              "sha256": "783e48f6ad1c2c674c7869bc9d9c6486b0faed439b60b0fd376ff05272ffa48f"
+            },
+            "docx": {
+              "bytes": 6013,
+              "sha256": "02db2dfc2bea614c9778c3a42b6ec9161e15fdf22d62cb1c7b037720a869d0f0"
+            }
+          }
+        },
+        {
+          "id": "legacy-financial-993ffbb4db117e703b5b87aedab26ebf",
+          "status": "completed",
+          "snapshot_sha256": "6935c08ee87950388378b99283347959b6b5e140b5ee990cc3162b5587d1b1b2",
+          "exports": {
+            "html": {
+              "bytes": 3856,
+              "sha256": "daffdf04932ce3d127c4943cbdbff642a3f9149d69de3f50f55b432eea73acde"
+            },
+            "pdf": {
+              "bytes": 142230,
+              "sha256": "078693226762123c5240aa4ba9f7494ada0be81369636a1a914c79d8378a4ddb"
+            },
+            "docx": {
+              "bytes": 4334,
+              "sha256": "eb2687cdaf49f0016ef555c8e55bae714413db67caa78a0b2ded412b1da3aa11"
+            }
+          }
+        },
+        {
+          "id": "legacy-financial-a10c737c2a87321466dcb157bdb7eb79",
+          "status": "completed",
+          "snapshot_sha256": "a2f794259a2d444e1893639d18a4c12cccf59dadfa0f4e523dba5159b55e25d7",
+          "exports": {
+            "html": {
+              "bytes": 3856,
+              "sha256": "0a641f04de31c4cf8b384dcd658c307de5a40764a2b5d00d670c31f3e2c1ed20"
+            },
+            "pdf": {
+              "bytes": 142226,
+              "sha256": "229c4b59872dcacbc0e834fe13ee8abb55e1079caf592698b97d649f8ea8997e"
+            },
+            "docx": {
+              "bytes": 4336,
+              "sha256": "89135f077d456977230a0a4c4a80d0bfafb103b5f3a87d101b6ae66c2540d911"
+            }
+          }
+        }
+      ],
+      "unchanged": true,
+      "new_model_calls": 0
+    }
+  },
+  "code": {
+    "removed_unused_entry_lines": 139,
+    "net_core_runtime_lines_removed": 71,
+    "preserved_current_callbacks": 12,
+    "maintenance_and_tests_accounted_separately": true
+  },
+  "backup": {
+    "folder": "C:\\Users\\lenovo\\Desktop\\工作台清理备份_20261020",
+    "complete_runtime": {
+      "zip": "C:\\Users\\lenovo\\Desktop\\工作台清理备份_20261020\\before-cleanup-runtime.zip",
+      "bytes": 1589231412,
+      "sha256": "2b471f4a731bc67e7586c1b462fe5776e71e150f94cc00c2175db668f7e3bcc2",
+      "files": 4574,
+      "git_files": 0,
+      "runtime_files": 4574,
+      "sqlite_backups": 19,
+      "uncompressed_bytes": 5519868284,
+      "secret_pattern_findings": 0,
+      "zip_crc": "passed",
+      "file_set": "passed"
+    },
+    "production_database": "C:\\Users\\lenovo\\Desktop\\工作台清理备份_20261020\\history-before\\archive.sqlite3",
+    "audit_diagnostics_in_precleanup_backup": true
+  },
+  "release": "https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020",
+  "notes": [
+    "All original documents, reading packets, source proofs and configurations remain.",
+    "Hidden ancestors remain directly readable for revision and budget traceability.",
+    "The public workflow does not schedule automatic deletion of future analyses.",
+    "Unique old-copy sources and the collaborator peer-runtime remain protected.",
+    "Final managed-service checks are recorded in the release verification attachment."
+  ],
+  "changes_merged_or_pushed_to_main": false
+}

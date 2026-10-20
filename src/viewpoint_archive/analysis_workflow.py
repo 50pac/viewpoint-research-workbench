@@ -1013,13 +1013,38 @@ def _legacy_summaries(db):
     return results
 
 
+def _legacy_artifact_path(archive, stored_path):
+    """Resolve restored project outputs without consulting an old workspace."""
+    parts = re.split(r"[\\/]+", str(stored_path))
+    if ".." in parts:
+        raise ValueError("旧财务记录路径不能越出项目目录")
+    config = getattr(archive, "financial_config", None)
+    path = Path(stored_path)
+    if config is None:
+        return path
+    root = Path(config).resolve().parent
+    output = next((index for index in range(len(parts) - 1, -1, -1)
+                   if parts[index].casefold() == "outputs"), None)
+    if path.is_absolute() and path.is_relative_to(root):
+        path = path.resolve()
+    elif output is not None:
+        path = root.joinpath(*parts[output:]).resolve()
+    elif not path.is_absolute():
+        path = (root / path).resolve()
+    else:
+        return path
+    # A copied output that is a symlink outside this project is not its original.
+    path.relative_to(root)
+    return path
+
+
 def read_legacy(archive, run_id):
     legacy_financial_runs(archive)
     with archive._db() as db:
         row = db.execute("SELECT value,path,sha256 FROM legacy_analysis_index WHERE id=?", (run_id,)).fetchone()
     if row is None:
         raise ValueError("旧财务记录不存在")
-    if _hash(Path(row[1])) != row[2]:
+    if _hash(_legacy_artifact_path(archive, row[1])) != row[2]:
         raise ValueError("旧财务记录内容与历史索引不一致，未显示可能被改变的结果")
     return json.loads(row[0])
 

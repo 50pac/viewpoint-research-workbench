@@ -17,7 +17,8 @@ from viewpoint_archive.prepared_ledger import (
 )
 
 
-def source(tmp_path, year, *, code="600001", revenue="1000", identity=True, half=False, header_padding=False):
+def source(tmp_path, year, *, code="600001", revenue="1000", prior_revenue="1000", identity=True,
+           half=False, header_padding=False):
     original_canvas = canvas.Canvas
 
     class YearCanvas(original_canvas):
@@ -28,9 +29,20 @@ def source(tmp_path, year, *, code="600001", revenue="1000", identity=True, half
                 text = re.sub(r"(20\d{2})年度", r"\1年1—6月", text).replace("年年度报告", "年半年度报告")
             if text == "1000":
                 text = revenue
+            # Normal restart/cache scenarios use a coherent comparative base:
+            # the next report's prior column repeats the old original's values.
+            # A deliberate differing prior is tested separately below.
+            if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+                if 300 <= x < 430:
+                    self.current_rows = {**getattr(self, "current_rows", {}), y: text}
+                elif x >= 430:
+                    label = getattr(self, "row_labels", {}).get(y)
+                    text = prior_revenue if label == "营业收入" else getattr(self, "current_rows", {}).get(y, text)
+            elif x < 300:
+                self.row_labels = {**getattr(self, "row_labels", {}), y: text}
             return super().drawString(x, y, text, *args, **kwargs)
 
-    raw = tmp_path/f"raw-{year}-{code}-{revenue}.pdf"
+    raw = tmp_path/f"raw-{year}-{code}-{revenue}-{prior_revenue}.pdf"
     with patch.object(canvas, "Canvas", YearCanvas):
         statement_pdf(raw, header_padding=header_padding)
     cover = tmp_path/f"cover-{year}-{code}.pdf"
@@ -40,7 +52,7 @@ def source(tmp_path, year, *, code="600001", revenue="1000", identity=True, half
     if identity:
         c.drawString(40,720,f"证券代码：{code}")
     c.save()
-    combined = tmp_path/f"combined-{year}-{code}-{revenue}.pdf"
+    combined = tmp_path/f"combined-{year}-{code}-{revenue}-{prior_revenue}.pdf"
     with pdfium.PdfDocument.new() as output, pdfium.PdfDocument(cover) as first, pdfium.PdfDocument(raw) as rest:
         output.import_pages(first)
         output.import_pages(rest)
@@ -79,6 +91,17 @@ def test_prepare_survives_session_restart_and_automatically_enters_comparison_le
     assert revenue["old"]["evidence"] and revenue["new"]["evidence"]
     assert c.read_bytes() == before
     assert not (tmp_path/"outputs/publication-history-20261016").exists()
+
+
+def test_conflicting_latest_comparative_is_retained_as_source_version_conflict(tmp_path):
+    c = config(tmp_path)
+    old, _ = add(c, source(tmp_path, 2024), 2024)
+    new, _ = add(c, source(tmp_path, 2025, revenue="1500", prior_revenue="900"), 2025)
+    result = compare_prepared_filings(c, old.id, new.id, cutoff=date(2026, 10, 18))
+    revenue = next(row for row in result["comparisons"] if row["metric"] == "revenue")
+    assert revenue["status"] == "not_comparable" and "difference_cny" not in revenue
+    assert revenue["comparative_version_check"]["status"] == "conflict"
+    assert revenue["old"]["amount_cny"] == "1000" and revenue["new"]["amount_cny"] == "1500"
 
 
 @pytest.mark.parametrize("case",["wrong_company","missing_code","wrong_period","prior_column_as_current","date_conflict","future_cutoff","early_date"])

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
@@ -24,7 +23,6 @@ from viewpoint_archive.conclusion_groups import (
     group_results,
     model_usage,
 )
-from viewpoint_archive.domain import DocumentMeta
 from viewpoint_archive.evidence_display import (
     display_term,
     format_calculation,
@@ -41,8 +39,6 @@ from viewpoint_archive.exports import (
     STATUS_LABELS,
     can_revise_snapshot,
     claim_summary,
-    export_csv,
-    export_pdf,
     finding_for_display,
     is_atomic_snapshot,
     number_summary,
@@ -66,144 +62,9 @@ def get_archive(root: str) -> RunArchive:
     return get_local_archive(root, str(ROOT))
 
 
-@st.cache_data(show_spinner=False)
-def download_bundle(frozen_json: bytes) -> dict[str, bytes]:
-    snapshot = json.loads(frozen_json)
-    return {"json": frozen_json, "csv": export_csv(snapshot), "pdf": export_pdf(snapshot)}
-
-
 def go_to_results(run_id: str) -> None:
     st.session_state["workflow-next-run"] = run_id
     st.rerun()
-
-
-def document_label(document) -> str:
-    published = document.meta.published_at
-    return (f"{document.meta.company} · {document.meta.institution} · "
-            f"{published or '日期待核实'} · {document.meta.title}")
-
-
-def show_documents(archive: RunArchive) -> None:
-    documents = archive.documents()
-    if not documents:
-        st.info("还没有资料。先导入两份同公司、同券商的连续研报，也可加入公告作为证据。")
-        return
-    st.subheader("已导入资料")
-    st.dataframe([{
-        "标题": doc.meta.title,
-        "公司": doc.meta.company,
-        "机构": doc.meta.institution or "公司资料",
-        "类型": "券商研报" if doc.meta.kind == "report" else "公告或定期报告",
-        "公开日期": str(doc.meta.published_at or "未知"),
-        "页数": len(doc.pages),
-        "需 OCR 页数": sum(page.status == "needs_ocr" for page in doc.pages),
-    } for doc in documents], hide_index=True, width="stretch")
-
-
-def import_page(archive: RunArchive) -> None:
-    st.subheader("导入研报与证据资料")
-    st.caption("页码均指 PDF 物理页，封面也计入。请填写实际公开日期，并保留日期依据。")
-    with st.form("import-document", clear_on_submit=False):
-        uploaded = st.file_uploader("PDF 文件", type=["pdf"])
-        left, right = st.columns(2)
-        company = left.text_input("公司", placeholder="例如：海尔智家")
-        institution = right.text_input("券商或资料发布机构", placeholder="研报需填写券商名称")
-        title = st.text_input("标题", placeholder="留空时采用文件名")
-        kind_label = st.selectbox("资料类型", ["券商研报", "公司公告或定期报告"])
-        published = st.date_input("实际公开日期；未知可留空", value=None, format="YYYY-MM-DD")
-        date_note = st.text_area("日期依据", placeholder="例如：报告封面日期，以及下载页面公开时间")
-        conflict = st.checkbox("日期依据存在尚未解决的冲突")
-        source_url = st.text_input("来源网址，可选", placeholder="保留原下载页面或文件地址")
-        filing_id = st.text_input("定期财报编号，可选", placeholder="例如600690-2025FY；不明确可留空，登记为待确认期间")
-        submitted = st.form_submit_button("保存资料", type="primary")
-    if submitted:
-        if uploaded is None or not company.strip():
-            st.error("请选择 PDF 并填写公司。")
-        elif kind_label == "券商研报" and not institution.strip():
-            st.error("券商研报需要填写券商名称，才能进行同一券商的连续比较。")
-        elif published is not None and not date_note.strip():
-            st.error("请填写日期依据，便于核查历史时点。")
-        else:
-            try:
-                meta = DocumentMeta(
-                    company=company.strip(), institution=institution.strip(),
-                    title=title.strip() or uploaded.name,
-                    kind="report" if kind_label == "券商研报" else "disclosure",
-                    published_at=published, source_url=source_url.strip(),
-                    date_conflict=conflict, date_note=date_note.strip() or "公开日期未知",
-                )
-                with tempfile.TemporaryDirectory(prefix="viewpoint-import-") as folder:
-                    path = Path(folder) / "source.pdf"
-                    path.write_bytes(uploaded.getvalue())
-                    with st.spinner("正在保存并读取 PDF…"):
-                        document = archive.ingest(path, meta)
-                        if meta.kind == "disclosure":
-                            from viewpoint_archive.filing_intake import register_filing
-                            config = Path(os.environ.get("VIEWPOINT_FINANCIAL_CONFIG") or ROOT / "financial-workspace.json")
-                            try:
-                                register_filing(config, path, meta, filing_id=filing_id.strip() or None, document_id=document.id)
-                                st.caption("已登记到财报阅读与新材料准备入口。期间、原格和会计口径分别检查后才生成财务结论。")
-                            except (ValueError, OSError) as registration_error:
-                                st.warning(f"原PDF已保存；财报准备登记未完成：{registration_error}。原件仍可在资料库查看，不必重复上传。")
-                unreadable = sum(page.status == "needs_ocr" for page in document.pages)
-                if unreadable:
-                    st.warning(f"已保存文件，共 {len(document.pages)} 页，其中 {unreadable} 页需要 OCR。"
-                               "这些页尚不能自动核验，不能视为已完成全文抽取。")
-                else:
-                    st.success(f"已保存 {len(document.pages)} 页文字型资料。原文仍需结合页面复核。")
-                reading = archive.reading_record(document.id)
-                if reading is not None:
-                    st.caption(f"已保留全部 {reading.pages} 页的逐字坐标，"
-                               f"字符分配遗漏 {reading.unassigned_glyphs}；旧版本原文不会被覆盖。")
-                    if reading.review_pages:
-                        st.warning(f"另有 {len(reading.review_pages)} 页包含图片、未决字符或数字边界，"
-                                   "仍需复核，不能视为全部内容已读懂。")
-            except Exception as exc:
-                st.error(f"资料未能导入：{exc}")
-    show_documents(archive)
-
-
-def analysis_page(archive: RunArchive) -> None:
-    st.subheader("比较两份连续研报")
-    documents = archive.documents()
-    reports = sorted(
-        (doc for doc in documents if doc.meta.kind == "report"
-         and doc.meta.published_at is not None and not doc.meta.date_conflict),
-        key=lambda doc: (doc.meta.company, doc.meta.institution, doc.meta.published_at, doc.meta.title),
-    )
-    if len(reports) < 2:
-        st.info("需要至少两份公开日期明确、无日期冲突的券商研报。请先导入资料。")
-        return
-    by_id = {doc.id: doc for doc in reports}
-    old_id = st.selectbox("旧研报", list(by_id), format_func=lambda key: document_label(by_id[key]))
-    old = by_id[old_id]
-    newer = {doc.id: doc for doc in reports
-             if doc.meta.company == old.meta.company
-             and doc.meta.institution == old.meta.institution
-             and doc.meta.published_at > old.meta.published_at}
-    if not newer:
-        st.info("尚无同公司、同券商且日期更晚的研报。可选择其他旧研报或补充资料。")
-        return
-    new_id = st.selectbox("新研报", list(newer), format_func=lambda key: document_label(newer[key]))
-    st.caption(f"比较范围：{old.meta.company} · {old.meta.institution}")
-    st.info("开始分析会联网调用 Codex，并消耗你的 Codex 额度。每份新增研报最多 8 次模型尝试，"
-            "失败尝试和纠正后的重算共享额度。任务在后台运行，可随时请求取消。")
-    if archive.catalog is not None:
-        st.caption("证据不足时会按历史时点补查已核验巨潮目录，每轮最多 3 份、最多 2 轮。不是全网搜索。")
-    else:
-        st.caption("当前仅检索已导入的本地资料，官网目录补查不可用。")
-    st.caption("模型逐步限时；抽取最多75秒、配对45秒、每批证据核查50秒，任务执行时限300秒（不含排队与导入）。超时保留已核对原文与明确未决结论。")
-    st.caption("默认按唯一的对象、指标、量度和期间规则配对；多义或语义未确认的条目保留待核。")
-    st.caption("模型选择最多8个线索页、20000字符及18条核心观点；完整原文另行保留。金额变化可先使用本机“财报分析”。")
-    if st.button("开始分析", type="primary"):
-        try:
-            with st.spinner("正在确认两份研报使用当前阅读版本；旧文档和旧任务保留…"):
-                before = archive.ensure_reading_version(old_id)
-                after = archive.ensure_reading_version(new_id)
-            run_id = archive.submit(before.id, after.id, request_id=str(uuid.uuid4()))
-            go_to_results(run_id)
-        except Exception as exc:
-            st.error(f"任务未能开始：{exc}")
 
 
 def evidence_context(snapshot, documents):

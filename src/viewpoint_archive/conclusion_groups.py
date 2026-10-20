@@ -188,14 +188,21 @@ def group_results(snapshot):
         refs = existing["row"].setdefault("chart_refs", [])
         if reference not in refs:
             refs.append(reference)
+    from .chart_pending_review import chart_pending_reviews
+    chart_pending = chart_pending_reviews(review)
     for row in review.get("observations", []):
-        if row.get("grounding", {}).get("confirmed_subclaims"):
-            # Residual historical scope remains visible in chart coverage, not a
-            # second pending conclusion for an already supported chart question.
+        pending = chart_pending.get(row["chart_id"])
+        if row.get("grounding", {}).get("confirmed_subclaims") and not pending:
+            # Generic untested history stays in coverage. Concrete missing or
+            # conflicting points remain actionable beside valid subclaims.
             continue
-        grouped["possible_change"].append({"type": "chart", "id": row["chart_id"], "row": row,
+        displayed = copy.deepcopy(row)
+        if pending:
+            displayed["pending_review"] = pending
+        grouped["possible_change"].append({"type": "chart", "id": row["chart_id"], "row": displayed,
             "classification": {"category": "possible_change", "label": GROUP_LABELS["possible_change"],
-                "reason": row.get("reading", "图表尚待核对。"), "scope": row.get("scope", "图表视觉线索，待原格复核。")}})
+                "reason": pending["reason"] if pending else row.get("reading", "图表尚待核对。"),
+                "scope": pending["scope"] if pending else row.get("scope", "图表视觉线索，待原格复核。")}})
     topic_metrics = {"dividend_per_share", "dividend_payout_ratio", "dividend_yield", "buyback_budget",
                      "target_price", "investment_rating", "disclosed_risk_list"}
     for topic in (snapshot.get("critical_topic_review") or {}).get("topics") or []:

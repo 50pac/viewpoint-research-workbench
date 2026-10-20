@@ -25,7 +25,12 @@ MAX_FINANCIAL_REPORTS = 14
 def model_attempt_limit(spec):
     """Bound a collection's workload while sharing the cap with its revisions."""
     reports = spec.get("report_document_ids") or []
-    return min(24, max(8, len(reports) * 4)) if spec.get("research_submode") == "synthesis" else 8
+    legacy = min(24, max(8, len(reports) * 4)) if spec.get("research_submode") == "synthesis" else 8
+    if spec.get("model_budget_policy") == "chart-batches-v1":
+        # Reserve bounded room for two chart pages per report. A task-wide
+        # deadline still applies, and revisions keep the root's frozen policy.
+        return min(32, max(legacy, len(reports) * 6))
+    return legacy
 
 
 def comparison_category(row):
@@ -197,6 +202,23 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    if isinstance(getattr(archive, "provider", None), CodexProvider) and reports:
+        policy = "chart-batches-v1"
+        if parent and spec.get("finding_id"):
+            with archive._db() as db:
+                root = db.execute("SELECT budget_root FROM runs WHERE id=?", (parent,)).fetchone()
+                root_spec = json.loads(db.execute("SELECT spec FROM runs WHERE id=?", (root[0],)).fetchone()[0])
+            policy = root_spec.get("model_budget_policy")
+        else:
+            # An old in-flight request may be submitted again after an update.
+            # Keep its recorded allowance so idempotency does not become an
+            # accidental request to create a different task.
+            with archive._db() as db:
+                existing = db.execute("SELECT spec FROM runs WHERE request_id=?", (request,)).fetchone()
+            if existing:
+                policy = json.loads(existing[0]).get("model_budget_policy")
+        if policy == "chart-batches-v1":
+            normalized["model_budget_policy"] = policy
     acquisition = spec.get("online_acquisition")
     if acquisition is not None:
         if not isinstance(acquisition, dict) or not re.fullmatch(r"[0-9a-f]{32}", str(acquisition.get("job_id", ""))):
@@ -548,10 +570,11 @@ def _eligible_documents(archive, spec, selected):
 
 
 def single_research(archive, snapshot, spec, docs, deadline):
-    from .critical_topics import _observe_v2
+    from .critical_topics import _observe_v2, build_critical_disclosure_review
     from .fact_registry import attach_fact_checks
     from .shared_evidence import attach_shared_evidence
     document = docs[spec["report_document_ids"][0]]
+    snapshot["critical_topic_review"] = build_critical_disclosure_review([document])
     snapshot["stage"] = "单篇研报：抽取观点、依据及重要主题"
     snapshot.setdefault("single_report_result", {"document_id": document.id, "findings": [],
         "important_topics": _observe_v2(document), "groups": {"verified_fact": [], "possible_judgment": []},
@@ -648,10 +671,11 @@ def finalize_collection(snapshot):
 
 def collection_research(archive, snapshot, spec, docs, deadline):
     """Extract each original first, then assess with that report's own cutoff."""
-    from .critical_topics import _observe_v2
+    from .critical_topics import _observe_v2, build_critical_disclosure_review
     from .fact_registry import attach_fact_checks
     from .shared_evidence import attach_shared_evidence
     reports = [docs[key] for key in spec["report_document_ids"]]
+    snapshot["critical_topic_review"] = build_critical_disclosure_review(reports)
     result = snapshot.setdefault("research_collection_result", {"document_ids": spec["report_document_ids"],
         "findings": [], "groups": {}, "important_topics": {}, "reports": [],
         "scope": "按每篇研报的机构、发表日及原文分别分析，再综合同口径认识与分歧；所选机构不代表全市场。"})

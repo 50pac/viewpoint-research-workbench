@@ -79,7 +79,8 @@ def analysis_revision():
     root = Path(__file__).parent
     names = ("archive.py", "analysis_planning.py", "research_review.py", "provider.py",
              "corpus.py", "pairing.py", "source_rules.py", "domain.py", "numeric_language.py",
-             "conclusion_groups.py", "chart_analysis.py", "research_coverage.py", "_research_financial.py",
+             "conclusion_groups.py", "chart_analysis.py", "chart_batches.py", "chart_pending_review.py",
+             "research_coverage.py", "_research_financial.py",
              "financial_analysis.py", "financial_extended.py", "research_financial_bridge.py",
              "quarterly_facts.py", "chart_grounding.py", "chart_value_inference.py",
              "critical_topics.py", "fact_registry.py", "investment_research.py", "chart_coverage.py",
@@ -92,7 +93,7 @@ def analysis_revision():
         digest.update((root / name).read_bytes())
     for name in ("shared_evidence.py", "investment_inputs.py", "investment_cases.py", "financial_notes.py", "prepared_ledger.py", "historical_quarterly.py",
                  "chart_financial_sources.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
-                 "financial_dimensions_halfyear.py",
+                 "financial_dimensions_halfyear.py", "financial_dimensions_annual.py", "financial_dimensions_annual_summary.py",
                  "financial_proof_codec.py",
                  "financial_operating_trends.py", "material_selection.py", "financial_range_analysis.py"):
         if (root / name).is_file():

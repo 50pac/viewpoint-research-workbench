@@ -14,6 +14,7 @@ from .domain import Quote, verify_quote
 
 VERSION = "critical-topics-v1"
 CURRENT_VERSION = "critical-topics-v3"
+DISCLOSURE_VERSION = "critical-disclosures-v1"
 TOPICS = {
     "dividends": ("分红与股东回报", r"分红|现金股利|股息|派息|每股派"),
     "buybacks": ("股份回购", r"回购"),
@@ -531,7 +532,7 @@ def _single_disclosures(topic):
             metric = observation.get("metric")
             if metric not in _DISCLOSURE_METRICS or observation.get("value") is None or (side, observation["id"]) in paired:
                 continue
-            signature = (side, _comparison_signature(observation), _numeric_key(observation["value"]),
+            signature = (side, observation["quote"]["document_id"], _comparison_signature(observation), _numeric_key(observation["value"]),
                          _numeric_key(observation.get("upper")))
             if signature in seen:
                 continue
@@ -574,6 +575,35 @@ def build_critical_topic_review(old, new):
     for topic in review["topics"]:
         topic["disclosures"] = _single_disclosures(topic)
     return review
+
+
+def build_critical_disclosure_review(documents):
+    """Single and multi-institution materials do not create an invented pair."""
+    documents = sorted(documents, key=lambda doc: (str(doc.meta.published_at or ""), doc.id))
+    if not documents or len({doc.id for doc in documents}) != len(documents):
+        raise ValueError("重要披露必检需要不重复的研报原件")
+    topics = []
+    by_document = {doc.id: _observe_v2(doc) for doc in documents}
+    for key, (label, _) in TOPICS.items():
+        rows = [{**observation, "institution": doc.meta.institution,
+                 "report_title": doc.meta.title, "published_at": str(doc.meta.published_at or "")}
+                for doc in documents for observation in by_document[doc.id][key]]
+        topic = {"key": key, "label": label, "status": "identified_unpaired" if rows else "not_mentioned",
+            "old_state": "not_mentioned", "new_state": "identified" if rows else "not_mentioned",
+            "observations": {"old": [], "new": rows}, "comparisons": [],
+            "note": "按每份原件分别核对披露，不构造不存在的前后变化或跨机构同一方案。"}
+        topic["disclosures"] = _single_disclosures(topic)
+        topics.append(topic)
+    return {"schema_version": DISCLOSURE_VERSION, "review_mode": "single" if len(documents) == 1 else "collection",
+        "source_document_ids": [doc.id for doc in documents], "topics": topics, "budget_independent": True,
+        "checked_pages": {doc.id: [p.number for p in doc.pages if p.status == "text"] for doc in documents},
+        "unread_pages": {doc.id: [p.number for p in doc.pages if p.status != "text"] for doc in documents},
+        "scope": "逐篇全文必检，不受模型观点名额限制；仅核对研报原文披露，计划与预测不当作已实现，单篇与跨机构不制造前后变化。"}
+
+
+def verify_critical_disclosure_review(review, documents):
+    if review != build_critical_disclosure_review(documents):
+        raise ValueError("重要披露记录与所选原件、机构或限定词不一致")
 
 
 def verify_critical_topic_review(review, old, new):

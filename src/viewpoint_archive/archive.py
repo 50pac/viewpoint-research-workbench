@@ -921,43 +921,105 @@ class RunArchive:
     def _review_charts(self, old, new, snapshot, deadline, docs=None, *, report_documents=None):
         snapshot["stage"] = "读取图表系列并核对原表，生成经营含义"
         self._save(snapshot)
+        from .chart_batches import (
+            CHART_BATCH_TIMEOUT,
+            chart_batch,
+            completed_chart_ids,
+            merge_chart_batch,
+            pending_chart_batches,
+            refresh_batch_status,
+            resume_chart_batches,
+        )
         from .materials import source_path
         documents = {document.id: document for document in (report_documents or (old, new))}
         supported = [document for document in documents.values() if source_path(self, document).suffix.lower() == ".pdf"]
         if len(supported) != len(documents):
             snapshot["limitations"].append("非PDF资料的正文和原生单元格已保留；嵌入图片未执行视觉图表读取。")
         review = prepare_charts(self.root, supported, lambda: self._checkpoint(snapshot, deadline))
+        verify_chart_sources(self.root, review, documents)
+        resume_chart_batches(review, snapshot.get("chart_review", {}))
+        review["batching_version"] = "chart-page-batches-v1"
         snapshot["chart_review"] = review
         self._save(snapshot)
         if not review["charts"]:
             return
+        stopped = None
         try:
-            result = self._call(snapshot, "chart", chart_payload(review), ChartReview, deadline)
-            accept_chart_review(review, result)
-            verify_chart_sources(self.root, review, documents)
+            # Complete every first-pass page before retrying a failed page.
+            # Calls and cache hits use the existing shared task budget; neither
+            # a retry nor this stage acquires an independent execution window.
+            for round_number in (1, 2):
+                batches = pending_chart_batches(review)
+                if not batches:
+                    break
+                for batch_index, identities in enumerate(batches):
+                    self._checkpoint(snapshot, deadline)
+                    remaining = deadline - time.monotonic()
+                    if remaining < 5:
+                        raise ModelFailure("timeout", "任务剩余时间不足以启动下一批图表读取")
+                    allocation = min(CHART_BATCH_TIMEOUT, remaining / (len(batches) - batch_index))
+                    if allocation < 5:
+                        raise ModelFailure("timeout", "任务剩余时间不足以为下一批图表分配有效读取时限")
+                    batch = chart_batch(review, identities)
+                    snapshot["stage"] = (f"分批读取图表：已保留{len(completed_chart_ids(review))}／"
+                        f"{len(review['charts'])}幅，第{round_number}轮")
+                    attempt = {"chart_ids": identities, "round": round_number, "status": "running",
+                        "allocated_seconds": round(allocation, 3)}
+                    review.setdefault("batch_attempts", []).append(attempt)
+                    self._save(snapshot)
+                    try:
+                        result = self._call(snapshot, "chart", chart_payload(batch), ChartReview,
+                            min(deadline, time.monotonic() + allocation))
+                        accept_chart_review(batch, result)
+                        verify_chart_sources(self.root, batch, documents)
+                        merge_chart_batch(review, batch)
+                        attempt.update(status="completed" if not batch["unreviewed_chart_ids"]
+                            and not batch.get("rejected_ids") else "partial",
+                            completed_chart_ids=sorted(completed_chart_ids(batch)))
+                    except (ModelFailure, ValidationError) as error:
+                        status = error.status if isinstance(error, ModelFailure) else "invalid_response"
+                        attempt.update(status=status, reason=str(error))
+                        # A page timeout is local; later pages can still finish.
+                        # Cancellation, budget exhaustion and the total deadline
+                        # stop further calls, without erasing successful pages.
+                        if status in {"cancelled", "budget_exhausted"}:
+                            raise
+                        self._checkpoint(snapshot, deadline)
+                        if status not in {"timeout", "provider_error", "unavailable", "invalid_response"}:
+                            raise
+                    finally:
+                        refresh_batch_status(review)
+                        self._save(snapshot)
         except ModelFailure as error:
-            review["status"] = "unreviewed"
-            review["unreviewed_chart_ids"] = [c["chart_id"] for c in review["charts"]]
-            snapshot["errors"].append(f"图表读取未完成：{error}；图页和待核项已保留。")
-            if error.status == "cancelled":
-                raise
-        # Source calculations remain useful even if the visual call omitted a
-        # chart.  Clearly identify that the image itself was not read.
-        observed = {o["chart_id"] for o in review["observations"]}
-        images = {image["image_id"]: image for image in review["images"]}
-        for chart in review["charts"]:
-            if chart["chart_id"] not in observed:
-                review["observations"].append({"chart_id": chart["chart_id"], "title": chart["title"],
-                    "source": images[chart["image_id"]], "series": [], "points": [], "trends": [],
-                    "readable": False, "reading": "图像读取未完成，以下仅为对应原表的独立计算。",
-                    "verification_status": "unreadable", "scope": review["scope"]})
-        if snapshot.get("financial_analysis"):
-            from .chart_grounding import ground_chart_review
-            from .chart_value_inference import build_chart_value_readouts
-            review = ground_chart_review(review, snapshot["financial_analysis"], docs)
-            review["value_readouts"] = build_chart_value_readouts(snapshot["financial_analysis"], docs)
-            snapshot["chart_review"] = review
-        self._save(snapshot)
+            stopped = error
+        finally:
+            refresh_batch_status(review)
+            missing = review["unreviewed_chart_ids"]
+            if missing or review.get("rejected_ids"):
+                reason = str(stopped) if stopped else "部分图页未返回有效读取结果"
+                snapshot["errors"].append(f"图表分批读取未完成：{reason}；已保留"
+                    f"{len(completed_chart_ids(review))}／{len(review['charts'])}幅的读取结果，"
+                    "仅未完成图表仍待核。")
+            # The source-table calculations remain useful for unread figures,
+            # but explicit placeholders must never count as completed batches.
+            observed = {o["chart_id"] for o in review["observations"]}
+            images = {image["image_id"]: image for image in review["images"]}
+            for chart in review["charts"]:
+                if chart["chart_id"] not in observed:
+                    review["observations"].append({"chart_id": chart["chart_id"], "title": chart["title"],
+                        "source": images[chart["image_id"]], "series": [], "points": [], "trends": [],
+                        "readable": False, "reading": "图像读取未完成，以下仅为对应原表的独立计算。",
+                        "verification_status": "unreadable", "reading_status": "not_completed",
+                        "scope": review["scope"]})
+            if snapshot.get("financial_analysis"):
+                from .chart_grounding import ground_chart_review
+                from .chart_value_inference import build_chart_value_readouts
+                review = ground_chart_review(review, snapshot["financial_analysis"], docs)
+                review["value_readouts"] = build_chart_value_readouts(snapshot["financial_analysis"], docs)
+                snapshot["chart_review"] = review
+            self._save(snapshot)
+        if stopped and stopped.status == "cancelled":
+            raise stopped
 
     def _supplement(self, findings: list[dict], old: Document, new: Document,
                     docs: dict[str, Document], snapshot: dict, deadline: float) -> None:
@@ -1206,9 +1268,17 @@ class RunArchive:
             from .analysis_workflow import task_documents
             docs = task_documents(snapshot, docs)
         if snapshot.get("critical_topic_review"):
-            from .critical_topics import verify_critical_topic_review
-            verify_critical_topic_review(snapshot["critical_topic_review"],
-                docs[snapshot["old_document_id"]], docs[snapshot["new_document_id"]])
+            from .critical_topics import (
+                DISCLOSURE_VERSION,
+                verify_critical_disclosure_review,
+                verify_critical_topic_review,
+            )
+            if snapshot["critical_topic_review"].get("schema_version") == DISCLOSURE_VERSION:
+                identifiers = (snapshot.get("analysis_spec") or {}).get("report_document_ids", [])
+                verify_critical_disclosure_review(snapshot["critical_topic_review"], [docs[key] for key in identifiers])
+            else:
+                verify_critical_topic_review(snapshot["critical_topic_review"],
+                    docs[snapshot["old_document_id"]], docs[snapshot["new_document_id"]])
         verify_chart_sources(self.root, snapshot.get("chart_review", {}), docs)
         if snapshot.get("financial_analysis"):
             from .research_financial_bridge import verify_financial_bundle

@@ -83,7 +83,9 @@ def test_single_report_has_no_fabricated_change_or_alignment(tmp_path):
         assert all(f["old"] is None and f["kind"] == "single" for f in result["findings"])
         assert result["single_report_result"]["groups"]["possible_judgment"]
         assert not result["single_report_result"]["groups"]["verified_fact"]
-        assert "forecast_comparisons" not in result and "critical_topic_review" not in result
+        assert "forecast_comparisons" not in result
+        assert result["critical_topic_review"]["review_mode"] == "single"
+        assert all(not item["comparisons"] for item in result["critical_topic_review"]["topics"])
         assert all(task != "align" for task, payload in provider.calls)
     finally:
         archive.close()

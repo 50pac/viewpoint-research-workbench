@@ -7,7 +7,9 @@ from test_critical_topics import document, topic
 
 from viewpoint_archive.critical_topics import (
     _build_review_v2,
+    build_critical_disclosure_review,
     build_critical_topic_review,
+    verify_critical_disclosure_review,
     verify_critical_topic_review,
 )
 
@@ -80,3 +82,51 @@ def test_important_disclosure_conclusions_are_visible_in_the_workbench():
     assert not app.exception
     assert any("30—60" in item.value and "拟议" in item.value for item in app.info)
     assert any("不计入已确认经营变化" in item.value for item in app.caption)
+
+
+def test_single_and_different_institutions_keep_originals_without_inventing_a_pair():
+    first = document("first", "2026年目标价为30元。拟回购30-60亿元。")
+    second = document("second", "2026年目标价为30元。拟回购30-60亿元。")
+    second = second.model_copy(update={"meta": second.meta.model_copy(update={"institution": "另一券商"})})
+    single = build_critical_disclosure_review([first])
+    assert single["review_mode"] == "single"
+    assert all(not item["comparisons"] for item in single["topics"])
+    verify_critical_disclosure_review(single, [first])
+    result = build_critical_disclosure_review([second, first])
+    targets = topic(result, "valuation")["disclosures"]
+    assert len(targets) == 2 and {row["institution"] for row in targets} == {"券商", "另一券商"}
+    assert result["review_mode"] == "collection"
+    assert all(not item["comparisons"] for item in result["topics"])
+    assert build_critical_disclosure_review([first, second]) == result
+    changed = deepcopy(result)
+    topic(changed, "valuation")["disclosures"][0]["institution"] = "错误机构"
+    with pytest.raises(ValueError, match="机构"):
+        verify_critical_disclosure_review(changed, [first, second])
+
+
+@pytest.mark.parametrize("mode,single", [("research", True), ("comprehensive", True), ("research", False)])
+def test_single_or_collection_worker_stores_and_replays_independent_disclosures(tmp_path, mode, single):
+    from contextlib import closing
+
+    from test_analysis_workflow import spec
+    from test_archive import SyntheticProvider, finish, inputs
+
+    from viewpoint_archive.archive import RunArchive
+
+    with closing(RunArchive(tmp_path / "store", SyntheticProvider())) as archive:
+        ids = inputs(archive, tmp_path)
+        selected = spec(mode, ids, "critical-worker", single=single)
+        if not single:
+            from viewpoint_archive.materials import source_path
+            original = archive.documents(ids=[ids[0]])[0]
+            other = archive.ingest(source_path(archive, original),
+                original.meta.model_copy(update={"institution": "Another broker"}))
+            selected["report_document_ids"] = [other.id, ids[1]]
+        result = finish(archive, archive.submit_analysis(selected))
+        # This fixture has no financial workspace; the independent research
+        # disclosure step must still finish and replay in a partial package.
+        assert result["status"] == ("partial" if mode == "comprehensive" else "completed"), result["errors"]
+        review = result["critical_topic_review"]
+        assert review["review_mode"] == ("single" if single else "collection")
+        assert all(not item["comparisons"] for item in review["topics"])
+        assert archive.replay(result["id"]) == result

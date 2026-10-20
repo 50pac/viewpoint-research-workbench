@@ -71,7 +71,13 @@ def add_second_chart(snapshot):
 
 @pytest.mark.parametrize("existing_financial", [False, True])
 def test_two_charts_share_one_subclaim_and_residual_scope_is_not_a_second_pending_result(existing_financial):
-    snapshot = financial_and_chart() if existing_financial else snapshot_for_cost()
+    snapshot = snapshot_for_cost(8520000000)
+    snapshot["chart_review"]["observations"][0]["title"] = "图5：公司毛利率"
+    if existing_financial:
+        claim = snapshot["chart_review"]["chart_conclusions"][0]
+        snapshot["financial_analysis"] = {"conclusions": [{**copy.deepcopy(claim),
+            "id": "financial-ratio-gross_margin", "values": copy.deepcopy(claim["source_values"]),
+            "cutoff": "2026-04-01"}]}
     add_second_chart(snapshot)
     groups = group_results(snapshot)
     assert len(main_entries(groups)) == 1

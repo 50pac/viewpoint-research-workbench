@@ -29,6 +29,7 @@ class ModelProvider(Protocol):
 TASKS = {
     "chart": (
         "schema_version为chart-reading-v2。逐一读取charts注册的图表，不新增或改名chart_id。"
+        "本次为独立图表小批次，标识沿用整项任务编号，不从1重新编号，也不补读未注册的其他图。"
         "附件按images顺序对应；normalized_bbox是该图在附件内的范围，不混用同页另一图。"
         "先看标题、图例、横轴期间和左右纵轴单位，再看不同系列的走势。"
         "每个图例单独放series，保留name原词、metric标准键、period_basis、unit、axis；"

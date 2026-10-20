@@ -38,14 +38,15 @@ class Archive:
 
 
 def test_results_show_verified_chart_value_and_residual_scope_without_pending_duplication():
-    snapshot = snapshot_for_cost()
+    snapshot = snapshot_for_cost(8520000000)
+    snapshot["chart_review"]["observations"][0]["title"] = "图5：公司毛利率"
     snapshot["chart_review"]["value_readouts"] = [{"id": "ui-readout", "title": "毛利结构",
         "conclusion": "毛利留存比例下降，已给出原格计算。"}]
     test = ui_for(snapshot)
     assert not test.exception and not test.error
     assert next(metric.value for metric in test.metric if metric.label == "已确认的证据变化条目") == "1"
     assert next(metric.value for metric in test.metric if metric.label == "可能变化／待核") == "0"
-    assert "下降5.00个百分点" in text_of(test)
+    assert "下降1.00个百分点" in text_of(test)
     assert "毛利环节承压" in text_of(test)
     assert "不是未来盈利预测" in text_of(test)
     assert "毛利结构：毛利留存比例下降" in text_of(test)
@@ -55,6 +56,20 @@ def test_results_show_verified_chart_value_and_residual_scope_without_pending_du
     test.radio(key="conclusion-category-chart-export-v6").set_value("可能变化／待核").run()
     assert not test.exception and not test.error
     assert any("原格局部已核对" in expander.label for expander in test.expander)
+
+
+def test_results_show_source_version_difference_beside_preserved_arithmetic():
+    from test_chart_pending_review import version_difference_snapshot
+    test = ui_for(version_difference_snapshot())
+    assert not test.exception and not test.error
+    assert next(metric.value for metric in test.metric if metric.label == "已确认的证据变化条目") == "2"
+    assert next(metric.value for metric in test.metric if metric.label == "可能变化／待核") == "1"
+    test.radio(key="conclusion-category-chart-export-v6").set_value("可能变化／待核").run()
+    assert not test.exception and not test.error
+    displayed = text_of(test)
+    assert "来源版本差异待核" in displayed
+    assert "29.00%" in displayed and "29.1%" in displayed
+    assert "局部算术结论继续保留" in displayed
 
 
 def test_partial_chart_ui_shows_conflicting_numbers_and_estimation_range():

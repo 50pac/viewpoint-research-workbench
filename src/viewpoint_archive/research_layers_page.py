@@ -23,8 +23,10 @@ def show_research_layers(snapshot, documents=None):
     if review:
         st.subheader("重要主题必检")
         labels = {"compared": "已形成严格对照", "identified_unpaired": "已识别，独立列示", "not_mentioned": "未见明确原文"}
+        collection = review.get("review_mode") in {"single", "collection"}
         st.dataframe([{"主题": t["label"], "检查结果": labels.get(t["status"], t["status"]),
-            "旧研报原句": len(t["observations"]["old"]), "新研报原句": len(t["observations"]["new"]),
+            **({"材料原句": len(t["observations"]["new"])} if collection else {
+                "旧研报原句": len(t["observations"]["old"]), "新研报原句": len(t["observations"]["new"])}),
             "已对照项目": len(t["comparisons"]), "独立披露结论": len(t.get("disclosures", []))}
             for t in review["topics"]], hide_index=True, width="stretch")
         st.caption(review["scope"])
@@ -44,7 +46,7 @@ def show_research_layers(snapshot, documents=None):
                 for comparison in topic["comparisons"]:
                     st.success(comparison["conclusion"])
                     st.caption(comparison["scope"])
-                for side, name in (("old", "旧研报"), ("new", "新研报")):
+                for side, name in (("old", "旧研报"), ("new", "研报原文" if collection else "新研报")):
                     for row in topic["observations"][side]:
                         quote = row["quote"]
                         st.write(name+" · "+quote["text"])

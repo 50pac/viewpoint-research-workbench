@@ -104,7 +104,8 @@ def normalize_spec(archive, supplied):
         raise ValueError("年报结合当年季报请使用综合经营分析模式")
     if mode == "comprehensive" and (not 1 <= len(financial) <= financial_limit or
             not (0 if operating else 1) <= len(reports) <= MAX_RESEARCH_REPORTS):
-        raise ValueError("综合分析需要一份或两份财报，以及一至六份同公司研报")
+        raise ValueError("综合分析需要一至十四份财报，以及一至六份同公司研报" if policy == "range_analysis"
+                         else "综合分析需要一份或两份财报，以及一至六份同公司研报")
     if len(supporting) > 12:
         raise ValueError("单次最多选择12份辅助资料，请缩小范围后分别分析")
     selected = financial + reports + supporting

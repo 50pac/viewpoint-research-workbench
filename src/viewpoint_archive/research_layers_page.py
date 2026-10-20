@@ -25,8 +25,18 @@ def show_research_layers(snapshot, documents=None):
         labels = {"compared": "已形成严格对照", "identified_unpaired": "已识别，独立列示", "not_mentioned": "未见明确原文"}
         st.dataframe([{"主题": t["label"], "检查结果": labels.get(t["status"], t["status"]),
             "旧研报原句": len(t["observations"]["old"]), "新研报原句": len(t["observations"]["new"]),
-            "已对照项目": len(t["comparisons"])} for t in review["topics"]], hide_index=True, width="stretch")
+            "已对照项目": len(t["comparisons"]), "独立披露结论": len(t.get("disclosures", []))}
+            for t in review["topics"]], hide_index=True, width="stretch")
         st.caption(review["scope"])
+        disclosures = [(topic, row) for topic in review["topics"] for row in topic.get("disclosures", [])]
+        if disclosures:
+            st.markdown("**已核研报披露：重要事项与限定条件**")
+            st.caption("以下确认的是研报原文确有该项披露；未配成前后变化，不计入已确认经营变化。")
+            for topic, row in disclosures:
+                st.info(topic["label"] + " · " + row["conclusion"])
+                st.caption(format_evidence(snapshot, row.get("quote") or {}) or "原文定位未记录")
+                for limitation in row.get("unresolved", []):
+                    st.caption(limitation)
         for topic in review["topics"]:
             if not any(topic["observations"].values()):
                 continue

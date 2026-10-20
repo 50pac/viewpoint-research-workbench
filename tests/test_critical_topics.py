@@ -279,7 +279,7 @@ def test_v1_saved_review_remains_verifiable_and_unknown_versions_are_rejected():
     assert legacy["schema_version"] == "critical-topics-v1"
     verify_critical_topic_review(json.loads(json.dumps(legacy)), old, new)
     current = build_critical_topic_review(old, new)
-    assert current["schema_version"] == "critical-topics-v2"
+    assert current["schema_version"] == "critical-topics-v3"
     verify_critical_topic_review(json.loads(json.dumps(current)), old, new)
     current["schema_version"] = "future"
     with pytest.raises(ValueError):

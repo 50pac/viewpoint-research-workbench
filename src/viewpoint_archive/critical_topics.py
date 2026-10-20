@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from .domain import Quote, verify_quote
 
 VERSION = "critical-topics-v1"
-CURRENT_VERSION = "critical-topics-v2"
+CURRENT_VERSION = "critical-topics-v3"
 TOPICS = {
     "dividends": ("分红与股东回报", r"分红|现金股利|股息|派息|每股派"),
     "buybacks": ("股份回购", r"回购"),
@@ -442,9 +442,9 @@ def _comparison_signature(row):
     return base
 
 
-def build_critical_topic_review(old, new):
+def _build_review_v2(old, new):
     values = {"old": _observe_v2(old), "new": _observe_v2(new)}
-    review = {"schema_version": CURRENT_VERSION,
+    review = {"schema_version": "critical-topics-v2",
         "checked_pages": {"old": [p.number for p in old.pages if p.status == "text"],
                           "new": [p.number for p in new.pages if p.status == "text"]},
         "unread_pages": {"old": [p.number for p in old.pages if p.status != "text"],
@@ -514,8 +514,71 @@ def build_critical_topic_review(old, new):
     return review
 
 
+_DISCLOSURE_METRICS = {
+    "dividend_per_share": "每股分红", "dividend_payout_ratio": "现金分红率",
+    "dividend_yield": "股息率", "buyback_budget": "回购预算",
+    "target_price": "目标价", "investment_rating": "投资评级",
+}
+
+
+def _single_disclosures(topic):
+    """Publish supported report statements without inventing a before/after change."""
+    paired = {(side, comparison[side]["id"]) for comparison in topic["comparisons"]
+              for side in ("old", "new")}
+    seen, result = set(), []
+    for side in ("new", "old"):
+        for observation in topic["observations"][side]:
+            metric = observation.get("metric")
+            if metric not in _DISCLOSURE_METRICS or observation.get("value") is None or (side, observation["id"]) in paired:
+                continue
+            signature = (side, _comparison_signature(observation), _numeric_key(observation["value"]),
+                         _numeric_key(observation.get("upper")))
+            if signature in seen:
+                continue
+            seen.add(signature)
+            qualifier = {"lower_bound": "下限", "upper_bound": "上限", "range": "区间",
+                         "approximate": "近似值", "conditional": "条件值"}.get(observation.get("relation"), "")
+            value = str(observation["value"]) + (
+                "—" + str(observation["upper"]) if observation.get("upper") is not None else "")
+            modality = {"proposed": "拟议", "planned_or_forecast": "规划／预测",
+                        "implemented": "已实施表述", "cancelled_or_negated": "取消或否定表述",
+                        "conditional_or_negated": "条件或否定表述"}.get(observation.get("modality"), "原文列示")
+            if "conditional" in observation.get("comparison_blockers", []):
+                modality = "附条件的" + modality
+            unresolved = []
+            if not observation.get("period"):
+                unresolved.append("原句未唯一注明适用期间，不推断为报告当年。")
+            if observation.get("comparison_blockers"):
+                unresolved.append("原文存在条件、用途、币种或口径限制，未据此比较变化；限定内容见原句。")
+            if metric == "buyback_budget":
+                unresolved.append("预算不等于实际投入，员工持股用途不等于注销。")
+            if metric == "dividend_yield":
+                unresolved.append("股息率受价格时点影响，不能直接视为分红金额变化。")
+            result.append({**observation, "id": "topic-disclosure-" + hashlib.sha256(
+                (side + observation["id"]).encode()).hexdigest()[:18],
+                "side": side, "status": "reported_disclosure", "category": "reported_disclosure",
+                "observation_id": observation["id"], "unresolved": unresolved,
+                "conclusion": f"{'本篇' if side == 'new' else '前篇'}研报披露："
+                    f"{str(observation['period']) + '年' if re.fullmatch(r'20\d{2}', str(observation.get('period'))) else observation.get('period') or '期间未明确的'}"
+                    f"{_DISCLOSURE_METRICS[metric]}"
+                    f"{qualifier}为{value}{observation.get('unit') or ''}（{modality}）。"
+                    "已核对原文；未形成可比前后变化。",
+                "scope": "仅确认本篇研报确有该项披露，不证明公司已实施、方案获批或预测将实现；"
+                    "缺少同期间同口径旧值不等于该事项首次出现或被撤回。"})
+    return result
+
+
+def build_critical_topic_review(old, new):
+    review = _build_review_v2(old, new)
+    review["schema_version"] = CURRENT_VERSION
+    for topic in review["topics"]:
+        topic["disclosures"] = _single_disclosures(topic)
+    return review
+
+
 def verify_critical_topic_review(review, old, new):
-    builders = {VERSION: _build_review_v1, CURRENT_VERSION: build_critical_topic_review}
+    builders = {VERSION: _build_review_v1, "critical-topics-v2": _build_review_v2,
+                CURRENT_VERSION: build_critical_topic_review}
     builder = builders.get(review.get("schema_version"))
     if builder is None or review != builder(old, new):
         raise ValueError("重要主题必检记录与冻结原文或限定词不一致")

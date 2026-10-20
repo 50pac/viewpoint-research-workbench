@@ -245,6 +245,48 @@ def test_environment_account_cache_service_and_prior_packages_excluded_with_reas
     assert manifest["excluded"] == excluded
 
 
+@pytest.mark.parametrize("relative,excluded", [
+    ("outputs/github-release-20261019", True),
+    ("outputs/github-release-20261020", True),
+    ("outputs/github-slim-20261020", True),
+    ("outputs/github-slim-20240229", True),
+    ("outputs/github-slim-20260229", False),
+    ("outputs/github-release-20261301", False),
+    ("outputs/github-release-20261000", False),
+    ("outputs/github-slim-2026102", False),
+    ("outputs/github-slim-202610200", False),
+    ("outputs/github-release-20261020-notes", False),
+    ("outputs/github-release-analysis", False),
+    ("outputs/github-slim-2026-10-20", False),
+    ("github-release-20261020", False),
+    ("data/github-release-20261020", False),
+    ("outputs/research/github-slim-20261020", False),
+    ("project-context/outputs/github-slim-20261020", False),
+])
+def test_generated_snapshot_directory_rule_is_date_validated_and_exactly_two_levels(tools, relative, excluded):
+    package, _ = tools
+    assert bool(package.directory_exclusion(Path(relative))) is excluded
+
+
+def test_repeated_release_and_slim_snapshots_do_not_nest_but_business_materials_are_preserved(tmp_path, tools):
+    package, _ = tools
+    root, _, content = _project(tmp_path)
+    prior = ["outputs/github-release-20261018/prior.zip", "outputs/github-slim-20261020/slim.zip"]
+    business = ["outputs/research/github-slim-20261020/review.txt",
+                "outputs/github-release-20261020-notes/review.txt",
+                "outputs/github-slim-20261320/review.txt"]
+    for relative in prior + business:
+        _write(root, relative)
+    output = root / "outputs/github-slim-20261021/current.zip"
+    output.parent.mkdir(parents=True)
+    receipt = package.build(root, output)
+    manifest = _manifest(package, output)
+    assert {entry["path"] for entry in manifest["files"]} == set(content) | set(business)
+    for relative in prior + ["outputs/github-release-20261019/foo.zip", str(output.relative_to(root)).replace("\\", "/")]:
+        assert any(relative.startswith(row["path"]) and row["reason"] for row in manifest["excluded"])
+    assert receipt["zip_crc"] == "passed" and receipt["file_set"] == "passed"
+
+
 def test_service_and_pytest_fixture_databases_excluded_but_durable_history_preserved(tmp_path, tools):
     package, _ = tools
     root, output, content = _project(tmp_path)

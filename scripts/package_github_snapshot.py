@@ -59,8 +59,15 @@ def channel(relative):
 def directory_exclusion(relative):
     name = relative.name
     posix = relative.as_posix()
-    if posix in {".audit/service", "outputs/github-release-20261019"}:
+    if posix == ".audit/service":
         return "machine service state or this publication's generated output"
+    if len(relative.parts) == 2 and relative.parts[0] == "outputs" and re.fullmatch(r"github-(?:release|slim)-20\d{6}", name):
+        try:
+            datetime.strptime(name.rsplit("-", 1)[1], "%Y%m%d")
+        except ValueError:
+            pass
+        else:
+            return "generated private snapshot publication; exclude previous archives and this publication's output"
     if relative.parts[0] == ".audit" and name.startswith(("result-center-ui-", "ui-", "trial-pref-")):
         return "temporary isolated UI preference store"
     if relative.parts[0] == ".audit" and (

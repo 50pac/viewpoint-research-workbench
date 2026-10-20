@@ -7,7 +7,7 @@ from .evidence_display import format_period
 from .result_editorial import build_result_editorial, natural_text
 
 
-def _show_item(item):
+def _show_item(item, *, key):
     st.markdown("**" + item["title"] + "**")
     st.write(item["text"])
     labels = [item.get("category"), item.get("period")]
@@ -16,30 +16,34 @@ def _show_item(item):
         if len(item["scope"]) <= 180:
             st.caption("适用范围：" + item["scope"])
         else:
-            with st.expander("适用口径与计算方式"):
-                st.write(item["scope"])
+            with st.expander("适用口径与计算方式", key=key + "-scope", on_change="rerun") as section:
+                if section.open:
+                    st.write(item["scope"])
     evidence = item.get("evidence") or []
     if evidence:
-        with st.expander("查看这条结论的证据出处"):
-            for value in evidence:
-                st.write(natural_text(value))
+        with st.expander("查看这条结论的证据出处", key=key + "-evidence", on_change="rerun") as section:
+            if section.open:
+                for value in evidence:
+                    st.write(natural_text(value))
     if item.get("perspectives"):
-        with st.expander("各机构的原文观点与依据"):
-            for perspective in item["perspectives"]:
-                st.markdown("**" + perspective["institution"] + "**")
-                if perspective.get("published_at"):
-                    st.caption(perspective["published_at"])
-                st.write(perspective["statement"])
-                if perspective["quote"] and perspective["quote"] != perspective["statement"]:
-                    st.text(perspective["quote"])
-                if perspective["location"]:
-                    st.caption("出处：" + perspective["location"])
+        with st.expander("各机构的原文观点与依据", key=key + "-perspectives", on_change="rerun") as section:
+            if section.open:
+                for perspective in item["perspectives"]:
+                    st.markdown("**" + perspective["institution"] + "**")
+                    if perspective.get("published_at"):
+                        st.caption(perspective["published_at"])
+                    st.write(perspective["statement"])
+                    if perspective["quote"] and perspective["quote"] != perspective["statement"]:
+                        st.text(perspective["quote"])
+                    if perspective["location"]:
+                        st.caption("出处：" + perspective["location"])
     for value in item.get("follow_up", []):
         st.caption("区分这些观点需要跟踪：" + value)
     if item.get("unverified_explanations"):
-        with st.expander("可能造成分歧的原因（尚待验证）"):
-            for value in item["unverified_explanations"]:
-                st.write(value)
+        with st.expander("可能造成分歧的原因（尚待验证）", key=key + "-explanations", on_change="rerun") as section:
+            if section.open:
+                for value in item["unverified_explanations"]:
+                    st.write(value)
 
 
 def render_result_brief(snapshot, *, key_prefix=""):
@@ -70,40 +74,49 @@ def render_result_brief(snapshot, *, key_prefix=""):
     core = [item for item in brief["core_findings"]
             if item.get("target_scope") in {"current_actual", "current_forecast"}]
     if core:
-        with st.expander(f"查看独立当期核心发现（{len(core)}项）"):
-            for item in core:
-                _show_item(item)
+        with st.expander(f"查看独立当期核心发现（{len(core)}项）",
+                         key=key + "-core-findings", on_change="rerun") as section:
+            if section.open:
+                for index, item in enumerate(core):
+                    _show_item(item, key=f"{key}-core-{index}")
     if brief["highlights"]:
-        for item in brief["highlights"]:
-            _show_item(item)
+        for index, item in enumerate(brief["highlights"]):
+            _show_item(item, key=f"{key}-highlight-{index}")
     else:
         st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
-    for group in brief["research_groups"]:
+    for group_index, group in enumerate(brief["research_groups"]):
         st.subheader(group["title"])
-        for item in group["items"][:4]:
-            _show_item(item)
+        for index, item in enumerate(group["items"][:4]):
+            _show_item(item, key=f"{key}-research-{group_index}-{index}")
         if len(group["items"]) > 4:
-            with st.expander("展开本类其余结论"):
-                for item in group["items"][4:]:
-                    _show_item(item)
+            with st.expander("展开本类其余结论", key=f"{key}-research-extra-{group_index}",
+                             on_change="rerun") as section:
+                if section.open:
+                    for index, item in enumerate(group["items"][4:], start=4):
+                        _show_item(item, key=f"{key}-research-{group_index}-{index}")
     if brief["financial_meaning"]:
         st.subheader("财务关系与经营含义")
-        for item in brief["financial_meaning"][:4]:
-            _show_item(item)
+        for index, item in enumerate(brief["financial_meaning"][:4]):
+            _show_item(item, key=f"{key}-financial-{index}")
         if len(brief["financial_meaning"]) > 4:
-            with st.expander("展开其余财务关系"):
-                for item in brief["financial_meaning"][4:]:
-                    _show_item(item)
+            with st.expander("展开其余财务关系", key=key + "-financial-extra", on_change="rerun") as section:
+                if section.open:
+                    for index, item in enumerate(brief["financial_meaning"][4:], start=4):
+                        _show_item(item, key=f"{key}-financial-{index}")
     if brief["questions"]:
-        with st.expander(f"待补依据与复核重点（{brief['working_note_count']}项记录）"):
-            for question in brief["questions"]:
-                st.markdown("**" + question["title"] + "**")
-                st.write(question["text"])
-                if question["count"] > 1:
-                    st.caption(f"同主题共有 {question['count']} 项底稿记录，完整条目见下方。")
-    with st.expander(f"全部结论底稿（{brief['conclusion_count']}条，含历史与派生关系）"):
-        for item in brief["conclusions"]:
-            _show_item(item)
+        with st.expander(f"待补依据与复核重点（{brief['working_note_count']}项记录）",
+                         key=key + "-questions", on_change="rerun") as section:
+            if section.open:
+                for question in brief["questions"]:
+                    st.markdown("**" + question["title"] + "**")
+                    st.write(question["text"])
+                    if question["count"] > 1:
+                        st.caption(f"同主题共有 {question['count']} 项底稿记录，完整条目见下方。")
+    with st.expander(f"全部结论底稿（{brief['conclusion_count']}条，含历史与派生关系）",
+                     key=key + "-all-conclusions", on_change="rerun") as section:
+        if section.open:
+            for index, item in enumerate(brief["conclusions"]):
+                _show_item(item, key=f"{key}-conclusion-{index}")
     st.caption(brief["scope"])
     st.caption("需要纠正某条观点或重新核对时，可展开下方全部底稿；每次修订都会保留原结果。")
     return st.checkbox("展开全部分析底稿与逐项复核", key=key + "-full-workpaper")

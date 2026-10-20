@@ -32,6 +32,11 @@ class DraftStore:
             row = db.execute("SELECT value FROM workflow_drafts WHERE scope=?", (scope,)).fetchone()
             current = json.loads(row[0]) if row else {}
             current.update(updates)
-            db.execute("INSERT OR REPLACE INTO workflow_drafts(scope,value) VALUES(?,?)",
-                       (scope, json.dumps(current, ensure_ascii=False, default=str)))
+            value = json.dumps(current, ensure_ascii=False, default=str)
+            # A page rerun often persists the same company, filters and selected
+            # task. Reading those drafts must not turn every poll into a write
+            # transaction while the analysis worker is saving a checkpoint.
+            if row is None or json.loads(value) != json.loads(row[0]):
+                db.execute("INSERT OR REPLACE INTO workflow_drafts(scope,value) VALUES(?,?)",
+                           (scope, value))
         return current

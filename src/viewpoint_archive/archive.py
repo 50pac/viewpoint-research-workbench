@@ -76,6 +76,40 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _progress_file_revision(root):
+    """Cheap invalidation for an external edit or replacement of the database."""
+    result = []
+    for filename in ("archive.sqlite3", "archive.sqlite3-wal"):
+        try:
+            stat = (Path(root) / filename).stat()
+            result.append((stat.st_dev, stat.st_ino, stat.st_size,
+                           stat.st_mtime_ns, stat.st_ctime_ns))
+        except FileNotFoundError:
+            result.append(None)
+    return tuple(result)
+
+
+def _progress_projection(snapshot):
+    """Presentation failure must never invalidate a successfully saved result."""
+    try:
+        from .workflow_progress import compact_progress_snapshot
+        result = compact_progress_snapshot(snapshot)
+        if not isinstance(result, dict):
+            raise TypeError("Optional progress projection is not a mapping")
+    except Exception:
+        # Keep this boundary outside serialization, DB writes and verified
+        # source reads. A future poll can retry the optional detailed view.
+        result = {key: snapshot[key] for key in ("id", "status", "stage", "created_at",
+            "started_at", "finished_at", "elapsed_seconds") if key in snapshot}
+        result["progress_notice"] = "进度详情暂时无法整理，任务存档与结果仍保留。可刷新进度，或在结果与复核中查看已保存内容。"
+    # Retain immutable routing identities even when optional projection fails.
+    # This lets a company/mode page reject an unrelated stale draft task.
+    result.update({key: copy.deepcopy(snapshot[key]) for key in ("company", "mode",
+        "research_submode", "result_version", "legacy", "parent", "old_document_id",
+        "new_document_id") if key in snapshot})
+    return result
+
+
 def _source_gap(point, evidence):
     gap = gap_for(point, evidence)
     reused = evidence.get("fact_reuse") or {}
@@ -136,6 +170,8 @@ class RunArchive:
         self.financial_config = financial_config
         self.catalog = catalog
         self._guard = threading.RLock()
+        self._progress_cache = {}
+        self._progress_cache_guard = threading.RLock()
         self._closed = False
         self._lease = (self.root / "service.lock").open("a+b")
         try:
@@ -337,6 +373,51 @@ class RunArchive:
         from .analysis_workflow import analysis_runs
         return analysis_runs(self, company=company, mode=mode)
 
+    def analysis_progress(self, run_id: str) -> dict:
+        """Return a small, current execution view without rereading large results.
+
+        Cache only the pure progress projection, keyed by the latest persisted
+        checkpoint, task state and database-file revision. Full result reads, replay and exports keep their
+        existing content and source verification. An external appended stage
+        or status update is observed on the next poll.
+        """
+        if run_id.startswith("legacy-financial-"):
+            return _progress_projection(self.read(run_id))
+        with self._db() as db:
+            # sha256 follows the potentially huge value in the SQLite record.
+            # Selecting it even on cache hits traverses the result's overflow
+            # pages. Use seq plus cheap DB/WAL metadata instead; an external
+            # edit to an existing row also invalidates the cache. The verified
+            # full read remains the cold-path authority.
+            row = db.execute("SELECT s.seq,r.status FROM snapshots s "
+                "JOIN runs r ON r.id=s.run_id WHERE s.run_id=? ORDER BY s.seq DESC LIMIT 1",
+                (run_id,)).fetchone()
+        if row is None:
+            raise ValueError("任务不存在")
+        revision = (*row, _progress_file_revision(self.root))
+        with self._progress_cache_guard:
+            cached = self._progress_cache.get(run_id)
+            if cached is not None and cached[0] == revision:
+                return copy.deepcopy(cached[1])
+        # Cold reads verify the complete checkpoint once. If a newer one is
+        # saved during this read, the following poll will see a different key.
+        snapshot = self.read(run_id)
+        projected = _progress_projection(snapshot)
+        if snapshot.get("status") != row[1]:
+            projected["progress_notice"] = "任务状态刚有更新，当前展示最近存档的进度；下一次刷新会继续核对。"
+        if _progress_file_revision(self.root) == revision[-1]:
+            self._remember_progress(run_id, revision, projected)
+        return copy.deepcopy(projected)
+
+    def _remember_progress(self, run_id, revision, projected):
+        with self._progress_cache_guard:
+            self._progress_cache.pop(run_id, None)
+            if projected.get("progress_notice"):
+                return
+            while len(self._progress_cache) >= 8:
+                self._progress_cache.pop(next(iter(self._progress_cache)))
+            self._progress_cache[run_id] = (revision, projected)
+
     def revise_analysis(self, run_id: str, reason: str, request_id: str) -> str:
         from .analysis_workflow import revise_analysis
         return revise_analysis(self, run_id, reason, request_id)
@@ -361,9 +442,29 @@ class RunArchive:
     def _save(self, snapshot: dict) -> None:
         value = _json(snapshot)
         with self._db() as db:
-            db.execute("INSERT INTO snapshots(run_id,value,sha256) VALUES(?,?,?)",
-                       (snapshot["id"], value, hashlib.sha256(value.encode()).hexdigest()))
+            digest = hashlib.sha256(value.encode()).hexdigest()
+            cursor = db.execute("INSERT INTO snapshots(run_id,value,sha256) VALUES(?,?,?)",
+                       (snapshot["id"], value, digest))
             db.execute("UPDATE runs SET status=? WHERE id=?", (snapshot["status"], snapshot["id"]))
+        # The worker already has this checkpoint in memory. Pollers need only
+        # its small execution projection, never a second 60 MB JSON copy.
+        projected = _progress_projection(snapshot)
+        try:
+            revision = _progress_file_revision(self.root)
+            # Another connection can replace this very checkpoint after our
+            # commit. Read its stored hash once when prewarming (never on hot
+            # polls), so an old projection is not bound to a newer file stamp.
+            with self._db() as db:
+                stored = db.execute("SELECT sha256 FROM snapshots WHERE seq=? AND run_id=?",
+                                    (cursor.lastrowid, snapshot["id"])).fetchone()
+            if stored == (digest,) and _progress_file_revision(self.root) == revision:
+                self._remember_progress(snapshot["id"],
+                    (cursor.lastrowid, snapshot["status"], revision), projected)
+        except (sqlite3.Error, OSError):
+            # This is optional UI prewarming after a successful commit. A cold
+            # progress read can retry; core serialization/DB errors above still
+            # propagate normally and are never swallowed here.
+            pass
 
     def _validate_pair(self, old_id: str, new_id: str) -> tuple[Document, Document]:
         docs = {d.id: d for d in self.documents()}

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from copy import deepcopy
+from datetime import datetime, timezone
 from html import escape
-
-import streamlit as st
 
 _TERMINAL = {"completed", "complete", "partial", "failed", "cancelled", "interrupted", "blocked"}
 _LABELS = {"completed": "已完成", "running": "进行中", "pending": "等待处理", "partial": "部分完成",
@@ -219,8 +219,176 @@ def _seconds(value):
     return f"{value:.1f} 秒" if math.isfinite(value) and value >= 0 else "未记录"
 
 
+def _duration(value):
+    if value is None:
+        return "尚未记录"
+    seconds = max(0, int(value))
+    if seconds < 60:
+        return f"{seconds} 秒"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} 分 {seconds} 秒"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} 小时 {minutes} 分"
+
+
+def _timestamp(value):
+    """Only compare timestamps with an explicit timezone; old local times stay unknown."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        return None
+    return value.astimezone(timezone.utc)
+
+
+def _finite_seconds(value):
+    try:
+        seconds = float(value)
+    except (ValueError, TypeError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _elapsed_progress(snapshot, terminal, now):
+    elapsed = _finite_seconds(snapshot.get("elapsed_seconds")) if terminal else None
+    label = "已执行" if elapsed is not None else "自提交已过"
+    if elapsed is None:
+        start = _timestamp(snapshot.get("started_at"))
+        created = _timestamp(snapshot.get("created_at"))
+        finish = _timestamp(snapshot.get("finished_at")) if terminal else _timestamp(
+            now if now is not None else datetime.now(timezone.utc))
+        begin = start or created
+        if begin is not None and finish is not None and finish >= begin:
+            elapsed = (finish - begin).total_seconds()
+            label = "已执行" if start else "自提交至结束" if terminal else "自提交已过"
+    return elapsed, label if elapsed is not None else "耗时", _duration(elapsed)
+
+
+def build_live_progress(snapshot, *, now=None):
+    """Cheap, read-only progress from saved processing milestones.
+
+    Equal-size stage segments describe completed processing, not elapsed work,
+    evidence accuracy or the remaining duration. The clock never advances the
+    fraction. A timeout is a limit, so it is deliberately not used as an ETA.
+    """
+    status = str(snapshot.get("status") or "unknown")
+    terminal = status in _TERMINAL
+    if (snapshot.get("progress_schema") == "workflow-progress-v1"
+            and isinstance(snapshot.get("progress_projection"), dict)
+            and snapshot["progress_projection"].get("status") == status):
+        # The archive builds this tiny in-memory projection when it saves a full
+        # snapshot. Polling advances only the clock, without reopening evidence.
+        progress = deepcopy(snapshot["progress_projection"])
+        elapsed, label, text = _elapsed_progress(snapshot, terminal, now)
+        progress.update(elapsed_seconds=elapsed, elapsed_label=label, elapsed_text=text)
+        return progress
+    active = not terminal
+    nodes = build_workflow_progress(snapshot)
+    spec = snapshot.get("analysis_spec") or {}
+    selected = list(dict.fromkeys(spec.get("financial_document_ids") or []))
+    reports = (snapshot.get("financial_result") or {}).get("reports") or []
+    saved_reports = {row.get("document_id") for row in reports if isinstance(row, dict) and row.get("document_id")}
+    financial_count = len(saved_reports.intersection(selected))
+    research = list(dict.fromkeys(spec.get("report_document_ids") or []))
+    extractions = snapshot.get("extractions") or {}
+    research_count = sum(identifier in extractions for identifier in research)
+    for node in nodes:
+        if (node["key"] == "research" and node["status"] == "completed" and
+                not _findings(snapshot) and (snapshot.get("stages") or {}).get("research") not in {"complete", "completed"}):
+            node["status"] = "running" if active and status != "queued" else "partial"
+    required = [node for node in nodes if node["status"] != "not_required"]
+    completed = sum(node["status"] == "completed" for node in required)
+    total = len(required)
+    units = float(completed)
+    for node in required:
+        # Each stage is one segment. Within a reading stage, completed originals
+        # are countable units and the final comparison/assembly is one more unit.
+        # No passage of time or model-call budget changes this measurement.
+        if node["status"] != "completed" and node["key"] == "financial" and selected:
+            units += financial_count / (len(selected) + 1)
+        elif node["status"] != "completed" and node["key"] == "research" and research:
+            units += research_count / (len(research) + 1)
+    fraction = units / total if total else 0.0
+    if status == "queued":
+        fraction = 0.0
+        completed = 0
+    elif status in {"completed", "complete"}:
+        fraction = 1.0
+    elif fraction >= 1:
+        # An unsuccessful terminal state must retain an unfinished archive step.
+        fraction = max(0, total - 1) / total if total else 0.0
+    current = str(snapshot.get("stage") or "").strip()
+    if not current or not any("\u4e00" <= char <= "\u9fff" for char in current):
+        current = next((node["label"] for node in nodes if node["status"] == "running"), "")
+    current = current or ("等待后台开始处理" if status == "queued" else
+        "分析结果已保存" if status in {"completed", "complete"} else
+        "已保留完成部分" if terminal else "后台正在处理本次分析")
+
+    elapsed, elapsed_label, elapsed_text = _elapsed_progress(snapshot, terminal, now)
+    counters = []
+    if selected:
+        counters.append(f"主财报已保留 {financial_count}/{len(selected)} 份结果")
+    if research:
+        # A successfully saved empty extraction is still a processed source.
+        counters.append(f"研报已保留 {research_count}/{len(research)} 份观点抽取结果")
+    chart = snapshot.get("chart_review") or {}
+    charts = chart.get("charts") or []
+    if charts:
+        counters.append(f"本次登记 {len(charts)} 幅图表")
+    if terminal:
+        eta = "本次分析已结束。" if status in {"completed", "complete"} else "本次分析已停止，已完成部分仍保留；查看未完成范围后可重新核对。"
+    else:
+        eta = "暂不能可靠预计剩余时间；资料篇幅、缓存及模型响应会影响耗时。进度只在实际处理完成后更新。"
+    return {"status": status, "active": active, "fraction": fraction,
+        "completed_stages": completed, "total_stages": total, "current_stage": current,
+        "elapsed_seconds": elapsed, "elapsed_label": elapsed_label, "elapsed_text": elapsed_text,
+        "eta_text": eta, "counters": counters, "nodes": nodes}
+
+
+def compact_progress_snapshot(snapshot):
+    """Archive cache payload for polling; never includes findings or source text."""
+    value = {key: deepcopy(snapshot[key]) for key in ("id", "status", "stage", "created_at", "started_at",
+        "finished_at", "elapsed_seconds", "mode", "company", "research_submode", "result_version",
+        "parent", "legacy", "old_document_id", "new_document_id") if key in snapshot}
+    value.update(progress_schema="workflow-progress-v1", progress_projection=build_live_progress(snapshot))
+    return value
+
+
+def render_live_progress(snapshot, key=None):
+    """Render the current task without opening evidence, documents or report files."""
+    import streamlit as st
+
+    progress = build_live_progress(snapshot)
+    status = progress["status"]
+    if status in {"completed", "complete"}:
+        label = "分析完成 · 结果与复核已归档"
+    elif status == "queued":
+        label = "等待后台开始处理"
+    else:
+        label = (f"阶段进度 · 已完成 {progress['completed_stages']}/{progress['total_stages']} 个阶段"
+                 + (" · 已停止" if not progress["active"] else ""))
+    st.progress(progress["fraction"], text=label)
+    st.write(progress["current_stage"])
+    st.caption(f"{progress['elapsed_label']}：{progress['elapsed_text']} · 阶段进度代表处理进展，不代表结论准确率。")
+    if progress["counters"]:
+        st.caption("；".join(progress["counters"]) + "。")
+    if status == "partial":
+        st.warning("本次仅部分完成，可在第 4 步查看已有结果及未完成范围。")
+    elif status in {"failed", "cancelled", "interrupted", "blocked"}:
+        st.warning("本次未完整完成，可在第 4 步查看原因与已保留内容。")
+    elif status in {"completed", "complete"}:
+        st.success("本次结果已保存，可前往第 4 步查看、复核或下载报告。")
+    st.caption(progress["eta_text"])
+    return progress
+
+
 def render_workflow_progress(snapshot, key):
     """Render actual saved progress inside any result panel or polling fragment."""
+    import streamlit as st
+
     st.markdown(_CSS, unsafe_allow_html=True)
     st.markdown("#### 本次分析流程")
     st.caption("这是同一研究流程的处理阶段。节点来自已保存任务记录；完成表示该步已处理，不代表全部内容已核实。")

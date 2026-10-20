@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import streamlit as st
@@ -155,6 +155,92 @@ def _online_company_ready(company, store):
     return identity and _company_selection_confirmed(company, store)
 
 
+def _progress_snapshot(archive, identifier):
+    """The live card never needs the report's full evidence and export payload."""
+    method = getattr(archive, "analysis_progress", None)
+    return method(identifier) if method else archive.read(identifier)
+
+
+def _set_progress_polling(key, active):
+    # A single full rerun enables/disables this fragment's timer. The timer itself
+    # refreshes only the small live card, not the material checklists or reports.
+    widget = key + "-progress-polling"
+    previous = st.session_state.get(widget, False)
+    st.session_state[widget] = active
+    if previous != active:
+        st.rerun()
+
+
+def _validate_progress_scope(snapshot, company, mode):
+    if snapshot.get("mode", mode) != mode or (snapshot.get("company") and
+            company_key(snapshot["company"]) != company_key(company)):
+        raise ValueError("任务公司或分析模式与当前页面不一致")
+
+
+def _submission_time(value):
+    if not value:
+        return ""
+    try:
+        created = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return "时间未能确认"
+    if created.tzinfo is None:
+        return created.strftime("%Y-%m-%d %H:%M") + "（原记录未注明时区）"
+    return created.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M") + "（北京时间）"
+
+
+def _live_analysis_card(archive, snapshot, key, *, result_button=True):
+    from .workflow_progress import render_live_progress
+
+    created = _submission_time(snapshot.get("created_at"))
+    st.caption("本次任务：" + str(snapshot["id"])[:10] + " · " +
+               STATUS.get(snapshot.get("status"), "处理中") + (" · 提交于 " + created if created else ""))
+    if snapshot.get("progress_notice"):
+        st.warning(str(snapshot["progress_notice"]))
+    render_live_progress(snapshot, key=key + "-live")
+    active = snapshot.get("status") not in TERMINAL
+    if active:
+        st.caption("本次任务在后台继续。切换页面、公司或重新选材不会取消它；刷新后可在这里继续查看。")
+    if result_button and st.button("4 · 查看本次结果与复核", disabled=active,
+                                  type="primary", key=key + "-progress-result"):
+        st.session_state["workflow-next-run"] = snapshot["id"]
+        st.rerun()
+    if active and not getattr(archive, "read_only", False):
+        if st.button("取消本次分析", key=key + "-progress-cancel"):
+            archive.cancel(snapshot["id"])
+            st.rerun()
+
+
+def _current_analysis_progress(archive, company, mode, store, key):
+    """Follow the submitted task separately from the user's editable draft."""
+    draft = store.read(key)
+    kind = draft.get("progress_kind")
+    identifier = draft.get("progress_run")
+    # Restore drafts created before live progress existed without rewriting the
+    # selected report or submitting anything on a page refresh.
+    if not kind:
+        if draft.get("selected_online_job"):
+            kind = "online"
+        elif draft.get("selected_run"):
+            kind, identifier = "analysis", draft["selected_run"]
+    if kind == "online":
+        _automatic_material_progress(archive, company, mode, store, key)
+        return
+    if not identifier:
+        st.caption("选择下方资料并开始分析后，本区会显示本次任务的阶段、进度和用时。")
+        _set_progress_polling(key, False)
+        return
+    try:
+        snapshot = _progress_snapshot(archive, identifier)
+        _validate_progress_scope(snapshot, company, mode)
+    except Exception as exc:
+        st.warning(f"本次进度暂时无法读取：{exc}。原任务和历史结果继续保留，可前往查询结果查看。")
+        _set_progress_polling(key, False)
+        return
+    _set_progress_polling(key, snapshot.get("status") not in TERMINAL)
+    _live_analysis_card(archive, snapshot, key)
+
+
 def _automatic_material_progress(archive, company, mode, store, key):
     """Poll only durable job records; rendering never starts network work."""
     from .online_analysis import get_online_analysis_manager
@@ -166,6 +252,7 @@ def _automatic_material_progress(archive, company, mode, store, key):
         st.warning(f"联网任务记录暂时无法读取：{exc}。仍可自主上传或手动选择资料。")
         return
     if not jobs:
+        _set_progress_polling(key, False)
         return
     by_id = {row["id"]: row for row in jobs}
     draft = store.read(key)
@@ -188,13 +275,22 @@ def _automatic_material_progress(archive, company, mode, store, key):
     if not job:
         st.warning("这份联网取材记录暂时无法读取，可刷新后重试。")
         return
-    active = job.get("status") not in TERMINAL
-    if st.session_state.get(key + "-online-polling", False) != active:
-        st.session_state[key + "-online-polling"] = active
-        st.rerun()
+    intake_active = job.get("status") not in TERMINAL
+    run_id = job.get("analysis_run_id")
+    snapshot = None
+    if run_id:
+        try:
+            snapshot = _progress_snapshot(archive, run_id)
+            _validate_progress_scope(snapshot, company, mode)
+        except Exception as exc:
+            snapshot = None
+            st.warning(f"分析进度暂时无法读取：{exc}。已登记的任务继续保留，可稍后刷新。")
+    active = intake_active or bool(snapshot and snapshot.get("status") not in TERMINAL)
+    _set_progress_polling(key, active)
     stage = str(job.get("stage") or "等待联网取材")
-    if active:
+    if intake_active:
         st.info(stage + "。可切换页面或公司，任务在后台继续；刷新后仍可恢复。")
+        st.progress(0, text="正在准备原文 · 下载与解析完成后进入分析")
     elif job.get("status") == "completed":
         st.success("原文取材与解析已完成，已转入" + MODES[mode] + "。这表示分析任务已创建，结论以该任务结果为准。")
     elif job.get("status") == "cancelled":
@@ -224,17 +320,17 @@ def _automatic_material_progress(archive, company, mode, store, key):
             candidate = material.get("candidate") or {}
             if candidate.get("source_url"):
                 st.link_button("查看来源 · " + str(candidate.get("title") or "原文"), candidate["source_url"])
-    run_id = job.get("analysis_run_id")
     if run_id:
         if draft.get("auto_open_online_job") == selected and _company_selection_confirmed(company, store):
-            store.save(key, auto_open_online_job=None)
-            st.session_state["workflow-next-run"] = run_id
-            st.rerun()
-        if st.button("查看本次结果与复核", key=key + "-online-result"):
+            store.save(key, auto_open_online_job=None, progress_run=run_id, selected_run=run_id)
+        if snapshot:
+            _live_analysis_card(archive, snapshot, key + "-online-analysis", result_button=False)
+        if st.button("4 · 查看本次结果与复核", disabled=not snapshot or snapshot.get("status") not in TERMINAL,
+                     key=key + "-online-result"):
             st.session_state["workflow-next-run"] = run_id
             st.rerun()
     left, right = st.columns(2)
-    if left.button("取消本次联网取材", disabled=not active, key=key + "-online-cancel"):
+    if left.button("取消本次联网取材", disabled=not intake_active, key=key + "-online-cancel"):
         manager.cancel(selected)
         store.save(key, auto_open_online_job=None)
         st.rerun()
@@ -245,7 +341,8 @@ def _automatic_material_progress(archive, company, mode, store, key):
     if right.button("重试本次联网取材", disabled=not retryable or not explicit_selection, key=key + "-online-retry") and explicit_selection:
         try:
             new_id = manager.retry(selected)
-            store.save(key, selected_online_job=new_id, auto_open_online_job=new_id)
+            store.save(key, selected_online_job=new_id, auto_open_online_job=new_id,
+                       progress_kind="online", progress_run=None)
             st.session_state.pop(widget, None)
             st.rerun()
         except Exception as exc:
@@ -328,8 +425,6 @@ def _automatic_materials(archive, company, mode, store, key, cutoff):
                 st.success(f"找到 {len(collected)} 份候选。请在下方清单中查看并勾选，尚未下载或分析。")
             elif not warnings:
                 st.info("所选范围内暂未找到公开原文候选，可调整日期或补充上传。")
-        interval = "2s" if st.session_state.get(key + "-online-polling", False) else None
-        st.fragment(run_every=interval)(_automatic_material_progress)(archive, company, mode, store, key)
 
 
 def _material_rows(archive, company):
@@ -622,8 +717,10 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
             try:
                 manager = get_online_analysis_manager(archive, _library(archive))
                 job_id = manager.submit({"request_id": request, **spec})
-                store.save(key, selected_online_job=job_id, auto_open_online_job=job_id, pending_online_request=None)
+                store.save(key, selected_online_job=job_id, auto_open_online_job=job_id, pending_online_request=None,
+                           progress_kind="online", progress_run=None, panel="新建分析")
                 st.session_state.pop(key + "-online-job", None)
+                st.session_state.pop(key + "-panel", None)
                 st.rerun()
             except Exception as exc:
                 st.error(f"本次任务未能登记：{exc}。可重试同一次请求，尚未启动重复分析。")
@@ -632,7 +729,8 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
             store.save(key, pending_request=request)
             try:
                 run_id = archive.submit_analysis({"request_id": request, **spec})
-                store.save(key, selected_run=run_id, panel="结果与复核", pending_request=None)
+                store.save(key, selected_run=run_id, progress_kind="analysis", progress_run=run_id,
+                           panel="新建分析", pending_request=None)
                 st.session_state.pop(key + "-panel", None)
                 st.rerun()
             except Exception as exc:
@@ -954,15 +1052,28 @@ def _result_panel(archive, company, mode, store, key, callbacks):
                           format_func=lambda k: f"{by_id[k].get('created_at', '')} · {STATUS.get(by_id[k].get('status'), by_id[k].get('status'))} · {k[:10]}",
                           key=widget)
     store.save(key, selected_run=chosen)
+    snapshot = None
     try:
-        snapshot = archive.read(chosen)
+        if by_id[chosen].get("status") in TERMINAL:
+            snapshot = archive.read(chosen)
+            progress = snapshot
+        else:
+            progress = _progress_snapshot(archive, chosen)
     except Exception as exc:
         st.error(f"这份结果暂时无法读取：{exc}。可选择其他历史记录。")
         return
-    polling = snapshot["status"] not in TERMINAL
+    polling = progress["status"] not in TERMINAL
     if st.session_state.get(key + "-polling", False) != polling:
         st.session_state[key + "-polling"] = polling
         st.rerun()
+    if polling:
+        _live_analysis_card(archive, progress, key + "-history", result_button=False)
+        return
+    try:
+        snapshot = snapshot if snapshot is not None else archive.read(chosen)
+    except Exception as exc:
+        st.error(f"这份结果暂时无法读取：{exc}。可选择其他历史记录。")
+        return
     _display_result(archive, snapshot, key, callbacks, rows, store=store)
 
 
@@ -1170,15 +1281,28 @@ def _query_results(archive, store, callbacks, reports_only=False):
     selected_id = st.selectbox("选择结果／历史版本", list(indexed), format_func=lambda key: _result_label(indexed[key][1]), key=widget)
     store.save(scope, selected=selected_id)
     owner, row = indexed[selected_id]
+    snapshot = None
     try:
-        snapshot = owner.read(row["id"])
+        if row.get("status") in TERMINAL:
+            snapshot = owner.read(row["id"])
+            progress = snapshot
+        else:
+            progress = _progress_snapshot(owner, row["id"])
     except Exception as exc:
         st.error(f"这份结果暂时无法读取：{exc}。可选择其他结果或历史版本。")
         return
-    polling = snapshot.get("status") not in TERMINAL
+    polling = progress.get("status") not in TERMINAL
     if st.session_state.get(scope + "-polling", False) != polling:
         st.session_state[scope + "-polling"] = polling
         st.rerun()
+    if polling:
+        _live_analysis_card(owner, progress, scope, result_button=False)
+        return
+    try:
+        snapshot = snapshot if snapshot is not None else owner.read(row["id"])
+    except Exception as exc:
+        st.error(f"这份结果暂时无法读取：{exc}。可选择其他结果或历史版本。")
+        return
     # Use the selected archive for immutable evidence; UI preferences stay in the user's main archive.
     _display_result(owner, snapshot, scope, callbacks,
                     [item for candidate, item in entries if candidate is owner], store=store)
@@ -1191,7 +1315,7 @@ def workflow_page(archive, callbacks):
         st.session_state["workflow-mode"] = next_mode
     pending = st.session_state.pop("workflow-next-run", None)
     if pending:
-        snapshot = archive.read(pending)
+        snapshot = _progress_snapshot(archive, pending)
         company = snapshot.get("company")
         if not isinstance(company, dict):
             docs = {d.id: d for d in archive.documents()}
@@ -1203,7 +1327,10 @@ def workflow_page(archive, callbacks):
         st.session_state["workflow-mode"] = mode
         st.session_state.pop("workflow-company", None)
         key = scope_key(mode, company)
-        store.save(key, selected_run=pending, panel="结果与复核")
+        if snapshot.get("status") not in TERMINAL:
+            store.save(key, selected_run=pending, panel="新建分析", progress_kind="analysis", progress_run=pending)
+        else:
+            store.save(key, selected_run=pending, panel="结果与复核")
         for suffix in ("-panel", "-selected-run"):
             st.session_state.pop(key + suffix, None)
     global_draft = store.read("global")
@@ -1221,7 +1348,7 @@ def workflow_page(archive, callbacks):
             st.rerun()
     view = st.session_state["workflow-view"]
     if view != "新建分析":
-        interval = "2s" if st.session_state.get("result-query-polling", False) else None
+        interval = "3s" if st.session_state.get("result-query-polling", False) else None
         st.fragment(run_every=interval)(_query_results)(archive, store, callbacks, view == "报告下载与打印")
         return
     if st.session_state.get("workflow-mode") not in MODES:
@@ -1240,11 +1367,16 @@ def workflow_page(archive, callbacks):
     if panel == "结果与复核":
         from .workbench_style import render_steps
         render_steps(3)
-        interval = "2s" if st.session_state.get(key + "-polling", False) else None
+        interval = "3s" if st.session_state.get(key + "-polling", False) else None
         st.fragment(run_every=interval)(_result_panel)(archive, company, mode, store, key, callbacks)
         return
     from .workbench_style import render_steps
-    render_steps(1)
+    has_task = bool(draft.get("progress_kind") or draft.get("selected_run") or draft.get("selected_online_job"))
+    render_steps(2 if has_task else 1)
+    with st.container(border=True, key=key + "-current-analysis"):
+        st.subheader("3 · 本次分析进度")
+        interval = "3s" if st.session_state.get(key + "-progress-polling", False) else None
+        st.fragment(run_every=interval)(_current_analysis_progress)(archive, company, mode, store, key)
     st.subheader("资料准备")
     st.caption("上传资料与网上原文共用资料库；每次分析只使用本次选定的材料与版本。")
     cutoff = _analysis_preferences(mode, store, key)

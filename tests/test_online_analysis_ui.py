@@ -436,7 +436,7 @@ def test_task_creation_failure_reuses_pending_request(online_ui):
     assert len(manager.records) == 1
 
 
-def test_completed_intake_enters_its_analysis_result_without_repeating_downloads(online_ui):
+def test_completed_intake_tracks_analysis_then_opens_result_without_repeating_downloads(online_ui):
     owner, manager, store, tmp_path = online_ui
     source = tmp_path / "financial.txt"
     source.write_text("示例股份有限公司2025年度财报\n收入增长，测试材料。", encoding="utf-8")
@@ -452,10 +452,13 @@ def test_completed_intake_enters_its_analysis_result_without_repeating_downloads
     manager.records[identifier].update(status="completed", stage="已转入分析", analysis_run_id=run)
     ui.run()
     assert_clean(ui)
-    assert ui.radio(key=key + "-panel").value == "结果与复核"
+    assert ui.radio(key=key + "-panel").value == "新建分析"
     assert store.read(key)["selected_run"] == run
     assert store.read(key)["auto_open_online_job"] is None
     assert len(manager.submissions) == 1
+    ui.button(key=key + "-online-result").click().run()
+    assert_clean(ui)
+    assert ui.radio(key=key + "-panel").value == "结果与复核"
     assert any(item.value == "本次分析要点" for item in ui.subheader)
 
 

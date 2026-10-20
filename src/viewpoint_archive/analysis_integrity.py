@@ -25,6 +25,50 @@ def _projection(assessment):
             "remaining": reused.get("unproven_components", []), "conclusion": assessment.get("explanation", "")}
 
 
+def validate_operating_period_analysis(snapshot, docs):
+    """Verify multi-source quarterly arithmetic independently of single-file cards."""
+    from .financial_operating_trends import analyze_operating_trends, rules_digest
+
+    financial = snapshot.get("financial_result") or {}
+    period = financial.get("period_analysis")
+    if not period:
+        return
+    spec = snapshot.get("analysis_spec") or {}
+    if (period.get("schema_version") != "financial-operating-trends-v1"
+            or period.get("policy") != "annual_interim" or period.get("cutoff") != snapshot.get("cutoff")
+            or spec.get("financial_comparison_type") != "annual_interim"):
+        raise ValueError("年度与季度经营分析的任务范围或规则版本不一致")
+    reports = financial.get("reports", []) + financial.get("supporting_reports", [])
+    raw_values = {}
+    for report in reports:
+        identifier = report.get("document_id")
+        source = docs.get(identifier)
+        if source is None or source.sha256 != report.get("source_sha256"):
+            raise ValueError("经营分析引用的财报不属于本次原件")
+        if str(source.meta.published_at) != report.get("published_at"):
+            raise ValueError("经营分析引用的财报公开日期与原文记录不一致")
+        dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
+        for raw in dimensions.get("values", []):
+            value = DimensionValue.model_validate(raw)
+            if value.pdf_sha256 != source.sha256 or value.filing_id != report.get("filing_id"):
+                raise ValueError("经营分析输入原格与所属财报不一致")
+            raw_values[identifier, value.observation_id] = _canonical(raw)
+    indexed = {row.get("id"): row for row in financial.get("conclusions", [])}
+    for card in period.get("cards", []):
+        if indexed.get(card.get("id")) != card:
+            raise ValueError("经营分析的分类结论与计算原结果不一致")
+        checked = []
+        for value in card.get("values", []):
+            raw = {k: v for k, v in value.items() if k != "document_id"}
+            if raw_values.get((value.get("document_id"), value.get("observation_id"))) != _canonical(raw):
+                raise ValueError("经营分析卡片的输入金额不属于本次原格")
+            checked.append(raw)
+        if card.get("inputs") != checked:
+            raise ValueError("经营分析卡片的公式输入与来源金额不一致")
+    if period.get("rules_sha256") == rules_digest() and period != analyze_operating_trends(reports, snapshot["cutoff"]):
+        raise ValueError("经营分析与同版本原格重算结果不一致")
+
+
 def _cross_inputs(snapshot, documents):
     """A derived decision cannot substitute a different assessment/claim row."""
     findings = {f.get("id"): f for f in snapshot.get("findings", [])}

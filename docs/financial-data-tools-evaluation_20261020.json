@@ -1,0 +1,40 @@
+{
+  "checked_date": "2026-10-20",
+  "purpose": "为A股原件驱动的财报与研报分析评估官方维护的技能和MCP，不以工具名称或安装数量替代证据质量。",
+  "method_reference": "financial-methods-reference_20261020.json",
+  "current_use": "参考已审阅的官方财务技能改进期间比较、三表关系与证据复核；本轮继续使用工作台既有巨潮和交易所原件通道。",
+  "mcp_candidates": [
+    {
+      "name": "OpenBB MCP",
+      "repository": "https://github.com/openbq-org/OpenBB",
+      "documentation": "https://github.com/openbq-org/OpenBB/tree/develop/openbb_platform/extensions/mcp_server",
+      "maintainer_scope": "OpenBB项目自身提供的MCP扩展；工具受安装的provider影响。",
+      "useful_design": "按能力发现和provider枚举选择数据，区分不同接口的字段、市场覆盖、日期粒度及授权失败。",
+      "limitations": "A股财务原格、历史版本及研报全文覆盖需要逐provider验证；不能把结构化API返回视为PDF原格证明。部分provider需要独立密钥。",
+      "status": "已审阅官方文档，未安装、未连接、未发起数据请求。"
+    },
+    {
+      "name": "Financial Datasets MCP",
+      "repository": "https://github.com/financial-datasets/mcp-server",
+      "maintainer_scope": "Financial Datasets数据服务维护的接口封装，不是中国官方披露源。",
+      "useful_design": "利润表、资产负债表、现金流量表分别使用工具与期间参数，返回数据后仍需来源、单位、主体和披露时点核查。",
+      "limitations": "实时接口要求Financial Datasets API密钥；当前未核验其对铜陵有色的A股原始财报和研报覆盖。",
+      "status": "已审阅README及server.py，未安装、未连接、未配置密钥。"
+    },
+    {
+      "name": "FinancialReports / FinancialFilings MCP",
+      "repository": "https://github.com/financial-reports/financial-reports-mcp-server",
+      "maintainer_scope": "FinancialReports服务维护的接口，原始监管资料经其服务提供。",
+      "useful_design": "区分材料目录、原件全文、访问失败和身份认证，不用摘要代替原文。",
+      "limitations": "需要其账户及可用授权；A股目标公司、历史原件与券商研报覆盖尚未验收。",
+      "status": "已审阅官方仓库，未安装、未连接、未调用付费服务。"
+    }
+  ],
+  "integration_gate": [
+    "核验目标A股和需要的历史期间确有覆盖。",
+    "保留原网址、原始发布者、披露时间及文件指纹，结构化API作为补充核数。",
+    "样例金额逐项与已保存原件对照；重述和单位冲突保留。",
+    "连接或依赖增加须在隔离环境检查，不替换当前可工作的模型及资料库。"
+  ],
+  "privacy": "没有向上述外部MCP上传用户财报、研报、原件或历史结果。"
+}

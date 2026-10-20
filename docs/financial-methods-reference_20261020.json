@@ -1,0 +1,137 @@
+{
+  "title": "财报跨期经营分析的方法依据与落实边界",
+  "reviewed_on": "2026-10-20",
+  "purpose": "支撑最新同类财报选材、年报结合当年季报、单季经营变化与季节分布分析。此记录描述方法映射，不代表完成独立投资预测或估值。",
+  "source_policy": "会计口径优先适用中国准则与原件披露；IAS与CFA作为方法参考。GitHub官方财务skills作为工程参考，不能替代会计准则，也不引入外部审批流程、宏执行或独立估值入口。",
+  "sources": [
+    {
+      "id": "cas32",
+      "publisher": "中华人民共和国财政部",
+      "title": "企业会计准则第32号——中期财务报告",
+      "url": "https://kjs.mof.gov.cn/zt/kjzzss/kuaijizhunzeshishi/200806/t20080618_46249.htm",
+      "applicable_market": "采用中国企业会计准则的公司；本项目A股财报的优先会计依据",
+      "methods": ["第5条区分中期末余额、单一中期利润、年初累计利润和累计现金流", "第8条结合季节性、合并范围及会计政策变更阅读附注", "第12至13条区分实际确认的收入费用与季节分布，不将中期直接线性年化"]
+    },
+    {
+      "id": "ias34",
+      "publisher": "IFRS Foundation",
+      "title": "IAS 34 Interim Financial Reporting",
+      "url": "https://www.ifrs.org/issued-standards/list-of-standards/ias-34-interim-financial-reporting/",
+      "applicable_market": "采用IFRS的发行人；对A股仅作方法交叉参考",
+      "methods": ["中期报告与最近年报共同阅读", "检查会计政策连续性与中期新增变化", "承认中期估计与季节分布对解释的影响"]
+    },
+    {
+      "id": "cfa-techniques",
+      "publisher": "CFA Institute",
+      "title": "Financial Analysis Techniques，2026课程公开阅读页",
+      "url": "https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/financial-analysis-techniques",
+      "applicable_market": "公开市场企业财务分析；行业适用性须分别核实",
+      "methods": ["明确比较基准与分析目的", "同时考察收入、利润、现金流、营运与偿债指标", "区分数字变化与原因证明", "用同口径趋势及共同比而非一个孤立比率得出整体评价"]
+    },
+    {
+      "id": "cfa-quality",
+      "publisher": "CFA Institute",
+      "title": "Evaluating Quality of Financial Reports，2026课程公开阅读页",
+      "url": "https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/evaluating-quality-financial-reports",
+      "applicable_market": "企业财务报告质量研究；不将单项指标当作舞弊证明",
+      "methods": ["净利润与经营现金流交叉观察", "复核异常会计政策和重大变动", "结合业务、风险和附注判断盈利质量"]
+    },
+    {
+      "id": "anthropic-statements",
+      "publisher": "Anthropic官方GitHub组织",
+      "title": "knowledge-work-plugins / finance / financial-statements",
+      "url": "https://github.com/anthropics/knowledge-work-plugins/blob/main/finance/skills/financial-statements/SKILL.md",
+      "applicable_market": "通用企业财务工作流，含美国GAAP参考；不直接覆盖中国准则",
+      "methods": ["将单季、全年和累计分别选取对应比较期", "保留金额差、百分比与利润率百分点的不同单位", "重大差异采用金额和比例共同排序", "将收入、成本、费用及税项连成可复核结果"]
+    },
+    {
+      "id": "anthropic-variance",
+      "publisher": "Anthropic官方GitHub组织",
+      "title": "knowledge-work-plugins / finance / variance-analysis",
+      "url": "https://github.com/anthropics/knowledge-work-plugins/blob/main/finance/skills/variance-analysis/SKILL.md",
+      "applicable_market": "通用财务差异分析；量价分解必须另具对应业务原格",
+      "methods": ["收入有同口径数量和单价时才做量价拆解", "用分解项之和勾稽总差额，防止交互项重复计数", "按金额影响和异常方向优先解释重大变化", "原因解释应具体而简短，避免重复描述数字充当因果解释"]
+    },
+    {
+      "id": "anthropic-three-statements",
+      "publisher": "Anthropic官方GitHub组织",
+      "title": "financial-services / financial-analysis / 3-statement-model",
+      "url": "https://github.com/anthropics/financial-services/blob/main/plugins/vertical-plugins/financial-analysis/skills/3-statement-model/SKILL.md",
+      "applicable_market": "通用三表模型模板；美国税务、估值和预测部分不纳入本轮",
+      "methods": ["原始实际值与推导公式分开留档", "逐期复核资产负债恒等式", "在现金口径一致时复核现金流与期末余额衔接", "区分合并净利润、归母净利润及不同现金余额定义"]
+    },
+    {
+      "id": "anthropic-audit",
+      "publisher": "Anthropic官方GitHub组织",
+      "title": "financial-services / financial-analysis / audit-xls",
+      "url": "https://github.com/anthropics/financial-services/blob/main/plugins/vertical-plugins/financial-analysis/skills/audit-xls/SKILL.md",
+      "applicable_market": "通用电子表格及模型核验；本轮引用其验证原则，不控制Excel或运行宏",
+      "methods": ["检查日期、币种、单位和符号", "针对零值、负值与缺项验证边界", "量化不平衡差额并追溯源头", "保留可重放的公式与来源"]
+    }
+  ],
+  "source_to_mechanism": [
+    {
+      "sources": ["cas32", "ias34", "anthropic-statements"],
+      "mechanism": "累计同比与最新单季分别计算；年报不能充当前三季度同比基期",
+      "status": "implemented",
+      "implementation": "financial_operating_trends._current_context、_quarter_context；原同披露同比引擎继续保留",
+      "limits": "只使用本次所选原件中已验证的匹配期间；缺少上年同期时列缺口，不补零。"
+    },
+    {
+      "sources": ["cas32", "anthropic-statements", "anthropic-audit"],
+      "mechanism": "相邻累计差分为单季；直接单季与差分结果同时存在时勾稽",
+      "status": "implemented",
+      "implementation": "financial_operating_trends._Series._quarters",
+      "limits": "同公司、合并范围、币种和调整状态均须一致；来源版本或直接单季冲突不能被差分绕过。"
+    },
+    {
+      "sources": ["cas32", "ias34", "cfa-techniques"],
+      "mechanism": "年末余额与当年季末余额、当年收入相对上年全年规模、严格滚动十二个月",
+      "status": "implemented",
+      "implementation": "financial_operating_trends._current_context",
+      "limits": "余额变化不等于流量；收入进度不是增速或年度目标完成率；TTM需上年全年、本年累计、上年同期间累计完整齐备。"
+    },
+    {
+      "sources": ["cas32", "ias34", "cfa-techniques"],
+      "mechanism": "用完整年度四季收入占比观察重复的季度分布，再解释最新季同比和环比",
+      "status": "implemented",
+      "implementation": "financial_operating_trends._seasonality",
+      "limits": "至少两个连续完整年度仅称样本内重复分布线索；只有一年仅描述该年分布。该门槛是项目产品规则，不是准则指定。季度收入占比不等同利润或现金流最好的季度。"
+    },
+    {
+      "sources": ["cfa-quality", "cfa-techniques", "anthropic-three-statements"],
+      "mechanism": "将同一季度合并净利润与合并经营现金流匹配，避免只看归母利润",
+      "status": "implemented",
+      "implementation": "financial_operating_trends._quarter_cash_quality；原financial_interpretation保留累计利润、现金及营运资金关系",
+      "limits": "负利润不计算普通现金含量倍数；单季背离不自动证明舞弊、经营原因或全年持续性。"
+    },
+    {
+      "sources": ["anthropic-variance", "cfa-techniques"],
+      "mechanism": "先呈现有实际差额的结论，按绝对金额影响排序；原因与算术分别给证据",
+      "status": "implemented",
+      "implementation": "financial_operating_trends.analyze_operating_trends、_change；根任务整合负责整体成稿去重与优先级",
+      "limits": "绝对金额排序不等于经济重要性的完整排序，不以一个统一比例自动认定重大或利好。"
+    },
+    {
+      "sources": ["anthropic-variance", "anthropic-statements"],
+      "mechanism": "量价、产品结构、汇率与并购差异的定量贡献桥",
+      "status": "not_implemented_in_this_module",
+      "implementation": "保留原文附注和公司解释作为进一步验证的来源；本模块不凭总收入反推销量或价格",
+      "limits": "缺少可比产品量价和分部口径时，不声称已验证增长原因。公司解释与独立数值勾稽应分开标识。"
+    },
+    {
+      "sources": ["anthropic-three-statements", "anthropic-audit"],
+      "mechanism": "完整三表勾稽，包括现金桥、净利润链接、权益和债务滚动",
+      "status": "partial_existing_capability_not_claimed_complete",
+      "implementation": "原financial_dimensions具有资产负债恒等式等验证；本模块只增加期间序列勾稽，不冒称完整三表审计",
+      "limits": "货币资金不必等于现金及现金等价物；现金净增加还需汇率和其他调整。留存收益、债务及分红桥需要全部对应原格，不可仅凭余额差认定。"
+    }
+  ],
+  "verification": {
+    "new_module_tests": 21,
+    "new_module_and_existing_interpretation_tests": 43,
+    "result": "passed",
+    "coverage": ["累计与全年不混用", "累计转单季", "同比环比分开", "正、零及负基数", "余额时点", "完整年度收入分布", "来源数字篡改", "合并与母公司范围", "跨公司隔离", "公开日期截止", "版本冲突", "直接单季与累计差分勾稽", "旧绑定值兼容", "重复原件不累加", "单季现金与利润配对", "金额变化优先", "输入不被改写"],
+    "exclusion": "这里只证明确定性机制在相关样例上的行为，不能据测试数推算专业研究准确率或覆盖率。"
+  }
+}

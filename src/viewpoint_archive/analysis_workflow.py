@@ -73,6 +73,23 @@ def normalize_spec(archive, supplied):
     if company["code"] and not re.fullmatch(r"\d{6}", company["code"]):
         raise ValueError("A股证券代码应为六位数字")
     cutoff = date.fromisoformat(str(spec.get("cutoff", date.today())))
+    selection = {}
+    policy = spec.get("financial_comparison_type", "auto")
+    if policy not in {"auto", "same_annual", "same_interim", "annual_interim"}:
+        raise ValueError("请选择有效的财报对比类型")
+    if "financial_comparison_type" in spec:
+        selection["financial_comparison_type"] = policy
+    if "research_selection" in spec:
+        if spec["research_selection"] not in {"default", "latest_nearby"}:
+            raise ValueError("请选择有效的研报选材方式")
+        selection["research_selection"] = spec["research_selection"]
+    for key in ("material_start", "material_end"):
+        if spec.get(key):
+            selection[key] = str(date.fromisoformat(str(spec[key])))
+    material_end = date.fromisoformat(selection.get("material_end", str(cutoff)))
+    material_start = date.fromisoformat(selection["material_start"]) if selection.get("material_start") else None
+    if material_end > cutoff or material_start and material_start > material_end:
+        raise ValueError("材料公开日期范围须从早到晚，且不晚于本次分析截止日")
     financial = list(spec.get("financial_document_ids", []))
     reports = list(spec.get("report_document_ids", []))
     supporting = list(spec.get("supporting_document_ids", []))
@@ -80,8 +97,14 @@ def normalize_spec(archive, supplied):
         raise ValueError("财报分析需要一份主财报，可增加一份对比财报")
     if mode == "research" and (not 1 <= len(reports) <= MAX_RESEARCH_REPORTS or financial):
         raise ValueError("研报分析需要一至六份同公司研报，可来自不同机构")
-    if mode == "comprehensive" and (not 1 <= len(financial) <= 2 or not 1 <= len(reports) <= MAX_RESEARCH_REPORTS):
+    operating = mode == "comprehensive" and policy == "annual_interim"
+    if policy == "annual_interim" and not operating:
+        raise ValueError("年报结合当年季报请使用综合经营分析模式")
+    if mode == "comprehensive" and (not 1 <= len(financial) <= 2 or
+            not (0 if operating else 1) <= len(reports) <= MAX_RESEARCH_REPORTS):
         raise ValueError("综合分析需要一份或两份财报，以及一至六份同公司研报")
+    if len(supporting) > 12:
+        raise ValueError("单次最多选择12份辅助资料，请缩小范围后分别分析")
     selected = financial + reports + supporting
     if len(set(selected)) != len(selected):
         raise ValueError("同次分析不能重复选择同一份材料")
@@ -96,11 +119,30 @@ def normalize_spec(archive, supplied):
             raise ValueError("所选材料须有已确认且无冲突的公开日期")
         if doc.meta.published_at > cutoff:
             raise ValueError("所选材料公开日晚于分析截止日")
+        if doc.meta.published_at > material_end or material_start and doc.meta.published_at < material_start:
+            raise ValueError("所选材料超出本次限定的公开日期范围，请调整范围或主动移除该材料")
         expected = "disclosure" if identifier in financial else "report"
         if identifier not in supporting and doc.meta.kind != expected:
             raise ValueError("所选财报与研报类型不匹配")
     if len({docs[key].sha256 for key in financial}) != len(financial):
         raise ValueError("选中了同一原文的不同登记版本，不能将重复文件当作两份财报比较")
+    if financial:
+        from .temporal_material_plan import filing_period
+        periods = [filing_period(docs[key].meta.title) for key in financial]
+        if policy != "auto" and any(period is None for period in periods):
+            raise ValueError("无法确认所选财报的报告期，请核实原文标题和期别后再按类型比较")
+        if policy == "same_annual" and any(p[1] != "FY" for p in periods):
+            raise ValueError("年报对年报仅可选择完整年度报告")
+        if policy == "same_interim" and (any(p[1] == "FY" for p in periods) or len({p[1] for p in periods}) != 1):
+            raise ValueError("季报对季报须为同一累计期间，例如一季报对一季报、中报对中报")
+        known = [p for p in periods if p]
+        if len(known) == 2 and policy != "annual_interim" and known[0][1] != known[1][1]:
+            raise ValueError("累计覆盖月份不同，不能直接同比；年报结合当年季报请改用综合经营分析")
+        if policy == "annual_interim":
+            annual = [p for p in known if p[1] == "FY"]
+            interim = [p for p in known if p[1] != "FY"]
+            if len(annual) != 1 or len(interim) != 1 or interim[0][0] != annual[0][0] + 1:
+                raise ValueError("综合经营分析须选择一份完整年报和其下一会计年的一份季报或中报")
     reports.sort(key=lambda identifier: (docs[identifier].meta.published_at, docs[identifier].meta.institution, identifier))
     if len(reports) > 1:
         if any(not docs[key].meta.institution.strip() for key in reports):
@@ -133,6 +175,7 @@ def normalize_spec(archive, supplied):
             "research_submode": submode,
             "request_id": request, "parent": parent, "revision_reason": reason,
             "finding_id": spec.get("finding_id"), "correction": spec.get("correction", ""),
+            **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
     acquisition = spec.get("online_acquisition")
@@ -325,14 +368,24 @@ def _analyze_prepared_dimensions(row, document):
 def financial_analysis(archive, snapshot, spec, docs, checkpoint):
     result = snapshot.setdefault("financial_result", {"schema_version": "workflow-financial-v1", "reports": [],
         "conclusions": [], "comparison": {}, "issues": []})
-    for identifier in spec["financial_document_ids"]:
+    operating = spec.get("financial_comparison_type") == "annual_interim"
+    primary = spec["financial_document_ids"]
+    auxiliary = [identifier for identifier in spec.get("supporting_document_ids", [])
+                 if operating and docs[identifier].meta.kind == "disclosure"]
+    if operating:
+        result["supporting_reports"] = []
+    for identifier in primary + auxiliary:
         checkpoint()
         snapshot["stage"] = "财报阅读、原格核对、财务指标与附注分析：" + docs[identifier].meta.title
         archive._save(snapshot)
         try:
             row = _financial_document(archive, docs[identifier], spec, checkpoint)
-            result["reports"].append(row)
+            row.update(published_at=str(docs[identifier].meta.published_at), company=spec["company"]["name"])
+            result["reports" if identifier in primary else "supporting_reports"].append(row)
             result["issues"].extend(row["issues"])
+            if identifier not in primary:
+                archive._save(snapshot)
+                continue
             from .research_financial_bridge import financial_cards
             cards = financial_cards(row["analysis"]) if row["analysis"] else []
             for dimension in row["dimensions"].get("dimensions", []):
@@ -354,7 +407,7 @@ def financial_analysis(archive, snapshot, spec, docs, checkpoint):
         except Exception as error:
             result["issues"].append(f"{docs[identifier].meta.title}：{type(error).__name__}: {error}")
         archive._save(snapshot)
-    if len(result["reports"]) == 2 and all(r.get("intake_id") for r in result["reports"]):
+    if not operating and len(result["reports"]) == 2 and all(r.get("intake_id") for r in result["reports"]):
         from .prepared_ledger import compare_prepared_filings
         a, b = sorted(result["reports"], key=lambda row: (row.get("filing_id") or "", docs[row["document_id"]].meta.published_at))
         try:
@@ -372,13 +425,21 @@ def financial_analysis(archive, snapshot, spec, docs, checkpoint):
                         "change_pct": row.get("change_pct")}], "limitations": [row["economic_comparability"]]})
         except ValueError as error:
             result["issues"].append("所选双财报无法直接比较：" + str(error))
+    if operating:
+        from .financial_operating_trends import analyze_operating_trends
+        result["period_analysis"] = analyze_operating_trends(
+            result["reports"] + result["supporting_reports"], spec["cutoff"])
+        result["conclusions"].extend(result["period_analysis"]["cards"])
+        if not result["period_analysis"]["cards"]:
+            result["issues"].append("年度与季度原件已读取，但尚无足够的同口径原格形成经营结论；请查看具体期间与指标缺口。")
+        snapshot["limitations"].append("年度与季度综合经营分析：全年金额与季度累计金额不直接计算同比；季节性只按实际取得的完整年度样本判断。")
     snapshot["stages"]["financial"] = "partial" if result["issues"] else "completed"
     snapshot["errors"].extend("财报分析：" + issue for issue in result["issues"])
     # Use the same immutable financial proof and existing fact registry downstream.
     from .research_financial_bridge import _encoded, _publish
     bundle = {"schema_version": "research-financial-v1", "reports": [], "conclusions": result["conclusions"],
         "issues": result["issues"], "status": snapshot["stages"]["financial"], "supplemental_reports": [], "quarterly_facts": []}
-    for row in result["reports"]:
+    for row in result["reports"] + result.get("supporting_reports", []):
         analysis = copy.deepcopy(row["analysis"] or {"comparisons": []})
         if row["dimensions"]:
             analysis["dimensions"] = row["dimensions"]

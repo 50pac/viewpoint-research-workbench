@@ -223,15 +223,16 @@ def test_later_h_share_release_does_not_displace_a_share_annual_filing(resources
     assert manager.downloader.calls == ["a-share", "old-a-share"]
 
 
-def test_reports_prefer_another_institution_and_fallback_after_broken_fulltext(resources):
+def test_reports_prefer_nearest_and_fallback_after_broken_fulltext(resources):
     archive, _, make = resources
     downloader = Downloader(failures={"a"})
     manager = make([candidate("a", published="2026-08-30"), candidate("b", published="2026-08-29"),
         candidate("c", published="2026-08-28", institution="乙证券")], downloader=downloader)
     job = run(manager)
-    assert job["status"] == "completed" and downloader.calls == ["a", "c", "b"]
+    assert job["status"] == "completed" and downloader.calls == ["a", "b", "c"]
     assert len(archive.submissions()[0]["report_document_ids"]) == 2
     assert job["materials"][0]["status"] == "failed"
+    assert any("最新材料" in gap for gap in job["gaps"])
 
 
 def test_future_foreign_company_and_summary_candidates_never_download(resources):

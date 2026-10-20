@@ -98,13 +98,15 @@ def report_rows(snapshot, *, presentation=False):
 
     financial = snapshot.get("financial_result") or {}
     for row in financial.get("conclusions", []):
-        intervals = [value.get("interval") or {} for value in row.get("values", [])]
+        intervals = [value.get("interval") or {"start": value.get("start", ""), "end": value.get("end", "")}
+                     for value in row.get("values", []) if value.get("interval") or value.get("end")]
         periods = list(dict.fromkeys(f"{period.get('start', '')} 至 {period.get('end', '')}" for period in intervals if period))
         formulas = list(dict.fromkeys(_formula_text(calculation.get("formula")) for calculation in row.get("calculations", []) if calculation.get("formula")))
         scope = "\n".join(filter(None, (row.get("scope"), row.get("business_meaning"), _text(row.get("limitations")),
                                       "公式：" + "；".join(formulas) if formulas else "")))
         add("财报分析", row.get("category", "possible_change"), row.get("title") or row.get("metric", "财务指标"),
-            row.get("conclusion", ""), row.get("current_period") or row.get("period") or "；".join(periods), row, scope)
+            row.get("conclusion", ""), row.get("current_period") or row.get("period") or "；".join(periods), row, scope,
+            kind="financial_interpretation" if row.get("fact_type") == "financial_operating_context" else "")
     for report in financial.get("reports", []):
         dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
         for row in dimensions.get("dimensions", []):

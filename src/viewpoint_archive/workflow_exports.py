@@ -7,6 +7,13 @@ import json
 def result_sections(snapshot):
     sections = []
     financial = snapshot.get("financial_result") or {}
+    period = financial.get("period_analysis") or {}
+    if period:
+        sections.append(("年度与季度经营分析口径", [period.get("scope", "")]))
+        sections.append(("季度序列", [f"{row['year']}年第{row['quarter']}季度{row['label']}：{row['amount_cny']}元；{row['formula']}"
+            for row in period.get("quarterly_series", [])]))
+        sections.append(("经营分析待补充依据", [row.get("angle", "") + "：" + row.get("reason", "")
+            for row in period.get("gaps", [])]))
     categories = {"confirmed_change": "已确认变化", "possible_change": "可能变化／待核", "unchanged": "未变化对照"}
     for category, label in categories.items():
         rows = [r for r in financial.get("conclusions", []) if r.get("category", "possible_change") == category]

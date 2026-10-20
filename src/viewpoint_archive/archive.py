@@ -1213,6 +1213,9 @@ class RunArchive:
         if snapshot.get("financial_analysis"):
             from .research_financial_bridge import verify_financial_bundle
             verify_financial_bundle(self.root, snapshot["financial_analysis"], docs)
+        if (snapshot.get("financial_result") or {}).get("period_analysis"):
+            from .analysis_integrity import validate_operating_period_analysis
+            validate_operating_period_analysis(snapshot, docs)
         review = snapshot.get("chart_review", {})
         if review.get("grounding", {}).get("schema_version") == "chart-grounding-v1":
             from .chart_grounding import ground_chart_review

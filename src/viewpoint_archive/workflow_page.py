@@ -22,12 +22,6 @@ from .evidence_display import (
 from .workflow_state import DraftStore, company_key, scope_key
 
 MODES = {"financial": "财报分析", "research": "研报分析", "comprehensive": "综合分析"}
-FINANCIAL_COMPARISONS = {
-    "auto": "自动推荐：最新且最近的同类财报",
-    "same_annual": "年报—年报：比较完整年度",
-    "same_interim": "季报／半年报—同口径同期报告",
-    "annual_interim": "年报—当年季报：综合经营分析",
-}
 TERMINAL = {"complete", "completed", "partial", "cancelled", "failed", "interrupted", "blocked"}
 STATUS = {"queued": "等待处理", "running": "正在分析", "completed": "已完成", "complete": "已完成",
           "partial": "部分完成", "cancelled": "已取消", "failed": "失败", "interrupted": "服务中断",
@@ -207,6 +201,10 @@ def _automatic_material_progress(archive, company, mode, store, key):
         st.info("本次联网取材已取消。已保存的原件和此前分析记录继续保留。")
     else:
         st.warning("本次联网取材未完整完成：" + str(job.get("error") or stage))
+    selection = job.get("explicit_selection_summary")
+    if selection:
+        st.caption(f"你选定网上原文 {selection.get('selected_remote', 0)} 份、本地资料 {selection.get('selected_local', 0)} 份；"
+                   f"已核验就绪的分别为 {selection.get('remote_ready', 0)} 份、{selection.get('local_ready', 0)} 份。未就绪部分不视为已完成分析。")
     for warning in dict.fromkeys([*(job.get("warnings") or []), *(job.get("gaps") or [])]):
         st.warning(str(warning))
     material_rows = []
@@ -240,7 +238,11 @@ def _automatic_material_progress(archive, company, mode, store, key):
         manager.cancel(selected)
         store.save(key, auto_open_online_job=None)
         st.rerun()
-    if right.button("重试本次联网取材", disabled=job.get("status") not in {"failed", "cancelled", "interrupted", "blocked"}, key=key + "-online-retry"):
+    explicit_selection = "selected_candidates" in (job.get("spec") or {})
+    retryable = job.get("status") in {"failed", "cancelled", "interrupted", "blocked"}
+    if retryable and not explicit_selection:
+        st.caption("这份历史任务使用旧版自动选材方式。重新分析请回到新建分析，先搜索清单并勾选资料；历史记录与已保存原件继续保留。")
+    if right.button("重试本次联网取材", disabled=not retryable or not explicit_selection, key=key + "-online-retry") and explicit_selection:
         try:
             new_id = manager.retry(selected)
             store.save(key, selected_online_job=new_id, auto_open_online_job=new_id)
@@ -253,8 +255,8 @@ def _automatic_material_progress(archive, company, mode, store, key):
 
 
 def _material_preferences(draft):
-    return {field: draft.get(field) for field in (
-        "material_start", "material_end", "financial_comparison_type")}
+    return {"material_start": draft.get("material_start"), "material_end": draft.get("material_end"),
+            "financial_comparison_type": "range_analysis"}
 
 
 def _material_range_issues(draft, cutoff):
@@ -264,100 +266,68 @@ def _material_range_issues(draft, cutoff):
         issues.append("材料公开日期的开始晚于结束，请调整后再开始分析。")
     if end and end > cutoff.isoformat():
         issues.append("材料公开日期结束日不能晚于本次分析截止日，请调整范围或截止日。")
+    if end and end > date.today().isoformat():
+        issues.append("材料公开日期不能晚于今天，请选择已经公开的资料。")
     return issues
 
 
-def _analysis_preferences(company, mode, store, key, cutoff):
+def _analysis_preferences(mode, store, key):
     draft = store.read(key)
-    enabled = st.checkbox("限定本次材料的公开日期范围", value=bool(draft.get("material_start") or draft.get("material_end")),
-                          key=key + "-material-range")
-    start, end = None, None
-    if enabled:
-        left, right = st.columns(2)
-        default_start = cutoff - timedelta(days=365 if mode == "research" else 1096)
-        start = left.date_input("材料公开日期从", value=date.fromisoformat(draft.get("material_start") or default_start.isoformat()),
-                               key=key + "-material-start")
-        end = right.date_input("材料公开日期至", value=date.fromisoformat(draft.get("material_end") or cutoff.isoformat()),
-                              key=key + "-material-end")
-        st.caption("此处限定材料的公开日期，不是报表所属会计期间；本地选材、联网取材和参考资料使用同一范围。")
-    comparison = draft.get("financial_comparison_type", "auto")
-    if mode != "research":
-        comparison = st.selectbox("财报对比类型", list(FINANCIAL_COMPARISONS),
-            index=list(FINANCIAL_COMPARISONS).index(comparison) if comparison in FINANCIAL_COMPARISONS else 0,
-            format_func=FINANCIAL_COMPARISONS.get, key=key + "-financial-comparison-type")
-        if comparison == "same_interim":
-            st.caption("优先比较相同累计期间，例如一季报与上年一季报、半年报与上年半年报、前三季度与上年前三季度；不将累计额当作单季额。")
-        elif comparison == "annual_interim":
-            st.info("年报与当年季报属于综合经营分析：结合年度基准、同比和可推导的单季变化观察今年经营。完整季节性判断需要多年的同口径季度证据；缺少季度时保留缺口，不直接拿年度收入和季度收入比较增长率。")
-    preferences = {"material_start": start.isoformat() if start else None,
-                   "material_end": end.isoformat() if end else None,
-                   "financial_comparison_type": comparison}
+    default_end = date.fromisoformat(draft.get("material_end") or draft.get("cutoff") or date.today().isoformat())
+    default_start = default_end - timedelta(days=365 if mode == "research" else 1096)
+    left, right = st.columns(2)
+    start = left.date_input("材料发布日期从", value=date.fromisoformat(draft.get("material_start") or default_start.isoformat()),
+                           key=key + "-material-start")
+    end = right.date_input("材料发布日期至", value=default_end, key=key + "-material-end")
+    st.caption("按材料的发布日期筛选；报表所属会计期间在资料表中单独显示。选定多份资料后，系统自动组织可以比较的期间与经营联系，不把全年金额和季度金额直接混算。")
+    preferences = {"material_start": start.isoformat(), "material_end": end.isoformat(), "cutoff": end.isoformat()}
     store.save(key, **preferences)
-    for issue in _material_range_issues(preferences, cutoff):
+    for issue in _material_range_issues(preferences, end):
         st.warning(issue)
-    if mode == "financial" and comparison == "annual_interim":
-        st.caption("点击下面的按钮，将本次公司、时间范围与已选资料带入综合分析。已有历史结果继续保留。")
-        if st.button("按综合经营分析继续", key=key + "-continue-operating"):
-            target = scope_key("comprehensive", company)
-            current = store.read(key)
-            transferred = {field: current[field] for field in (
-                "financial_ids", "report_ids", "supporting_ids", "cutoff", "material_start", "material_end",
-                "financial_comparison_type") if field in current}
-            store.save(target, **transferred, panel="新建分析", online_report_count=0, auto_open_online_job=None)
-            store.save("global", mode="comprehensive")
-            for suffix in ("-panel", "-material-range", "-material-start", "-material-end", "-financial-comparison-type",
-                           "-financial_ids", "-report_ids", "-supporting", "-online-report-count"):
-                st.session_state.pop(target + suffix, None)
-            st.session_state["workflow-next-mode"] = "comprehensive"
-            st.rerun()
+    return end
 
 
 def _automatic_materials(archive, company, mode, store, key, cutoff):
-    """Explicit one-click consent, bounded selection, and durable background progress."""
-    from .online_analysis import get_online_analysis_manager
+    """Discovery produces a selectable catalog, never a download or analysis."""
+    from .company_sources import MaterialDiscovery
 
     draft = store.read(key)
     with st.container(border=True, key=key + "-automatic-materials"):
-        st.markdown("**陌生公司也可直接开始：联网获取原文并分析**")
+        st.markdown("**搜索范围内资料，再选定本次分析材料**")
         st.caption("财报从巨潮官方披露获取；研报通过东方财富公开渠道寻找全文，区分转载平台与原始券商，分别核验公司、发布机构与日期。摘要不会冒充全文。")
-        st.caption("未限定时间时，检索截止日前近三年财报、近十二个月研报；限定后，本次取材遵守所选公开日期范围。优先选择最新且最近的同类完整报告，摘要不会替代全文。历史证据仍受每篇研报的公开日约束。")
-        left, right = st.columns(2)
-        financial_count, report_count = 2, 2
-        operating = draft.get("financial_comparison_type") == "annual_interim"
-        if mode != "research":
-            financial_options = [2] if operating else [1, 2]
-            selected_count = draft.get("online_financial_count", 2)
-            financial_count = left.selectbox("自动获取财报数量", financial_options,
-                index=financial_options.index(selected_count) if selected_count in financial_options else len(financial_options) - 1,
-                format_func=lambda value: "1 份：主财报" if value == 1 else "2 份：主财报与可比财报", key=key + "-online-financial-count")
-        if mode != "financial":
-            count_options = [0, 1, 2, 3, 4, 5, 6] if operating and mode == "comprehensive" else [1, 2, 3, 4, 5, 6]
-            default_count = 0 if operating and mode == "comprehensive" else 2
-            report_count = right.selectbox("自动获取研报数量", count_options,
-                index=count_options.index(draft.get("online_report_count", default_count)) if draft.get("online_report_count", default_count) in count_options else count_options.index(default_count),
-                format_func=lambda value: "0 份：仅做财报综合经营分析" if value == 0 else f"{value} 份" + ("：单篇解读" if value == 1 else "：比较观点与机构意见"),
-                key=key + "-online-report-count")
+        st.caption("搜索只展示清单，不下载、不开始分析。请在下方勾选本地或网上资料，最后点击开始；每次最多十四份财报、六份研报。")
         identity_ready = _online_company_ready(company, store)
-        ready = identity_ready and not _material_range_issues(draft, cutoff) and not (operating and mode == "financial")
+        ready = identity_ready and not _material_range_issues(draft, cutoff)
         if not identity_ready:
             st.info("先搜索并选定带股票代码和交易所的公司；匹配多家公司时，请先确认准确目标。")
-        if st.button("一键联网取材并开始" + MODES[mode], type="primary", disabled=not ready,
-                     key=key + "-online-auto-start", width="stretch"):
-            spec = {"mode": mode, "company": company, "cutoff": cutoff.isoformat(),
-                    "financial_count": financial_count, "report_count": report_count,
-                    **_material_preferences(draft)}
-            request_id = draft.get("pending_online_request") if draft.get("pending_online_spec") == spec else None
-            request_id = request_id or uuid.uuid4().hex
-            store.save(key, pending_online_request=request_id, pending_online_spec=spec, online_financial_count=financial_count,
-                       online_report_count=report_count, cutoff=cutoff.isoformat())
+        if st.button("搜索范围内资料", type="primary", disabled=not ready,
+                     key=key + "-search-materials", width="stretch"):
+            collected, warnings = [], []
             try:
-                manager = get_online_analysis_manager(archive, _library(archive))
-                job_id = manager.submit({"request_id": request_id, **spec})
-                store.save(key, selected_online_job=job_id, auto_open_online_job=job_id, pending_online_request=None)
-                st.session_state.pop(key + "-online-job", None)
-                st.rerun()
+                kinds = ["disclosure"] if mode == "financial" else ["report"] if mode == "research" else ["disclosure", "report"]
+                discovery = MaterialDiscovery(archive.root / "online-cache")
+                for kind in kinds:
+                    with st.spinner("正在搜索" + ("财报与公告" if kind == "disclosure" else "券商研报") + "清单…"):
+                        result = discovery.search(company, kind=kind,
+                            start_date=date.fromisoformat(draft["material_start"]), end_date=cutoff)
+                    collected.extend(_dict(candidate) for candidate in result.candidates)
+                    warnings.extend(result.warnings)
             except Exception as exc:
-                st.error(f"联网取材任务未能登记：{exc}。可重试同一次请求，尚未启动重复分析。")
+                warnings.append(f"联网搜索未完成：{exc}。已有候选和选择保留，可重试或补充上传。")
+            existing = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
+            merged = {candidate["id"]: candidate for candidate in existing}
+            selected_ids = set(st.session_state.get(key + "-financial_ids", draft.get("financial_ids", []))) | set(
+                st.session_state.get(key + "-report_ids", draft.get("report_ids", [])))
+            for candidate in collected:
+                if "online:" + candidate["id"] not in selected_ids or candidate["id"] not in merged:
+                    merged[candidate["id"]] = candidate
+            st.session_state[key + "-candidates"] = list(merged.values())
+            st.session_state[key + "-source-warnings"] = warnings
+            store.save(key, online_candidates=list(merged.values()), source_warnings=warnings)
+            if collected:
+                st.success(f"找到 {len(collected)} 份候选。请在下方清单中查看并勾选，尚未下载或分析。")
+            elif not warnings:
+                st.info("所选范围内暂未找到公开原文候选，可调整日期或补充上传。")
         interval = "2s" if st.session_state.get(key + "-online-polling", False) else None
         st.fragment(run_every=interval)(_automatic_material_progress)(archive, company, mode, store, key)
 
@@ -407,100 +377,35 @@ def _uploads(archive, company, key):
 
 
 def _online(archive, company, mode, key):
-    from .company_sources import MaterialDiscovery, candidate_from_url, download_candidate
+    from .company_sources import candidate_from_url
+
     store = DraftStore(archive)
     draft = store.read(key)
     selection_confirmed = _company_selection_confirmed(company, store)
-    if not company.get("code"):
-        st.info("先在上方搜索并选定有股票代码的公司，即可查找网上资料。")
-        return
-    left, right = st.columns(2)
-    kind_label = left.selectbox("网上资料类型", ["财报与公告", "券商研报"],
-                                index=1 if mode == "research" else 0, key=key + "-online-kind")
-    kind = "report" if kind_label == "券商研报" else "disclosure"
-    today = date.today()
-    cutoff = date.fromisoformat(draft.get("cutoff") or today.isoformat())
-    if draft.get("material_start") and draft.get("material_end"):
-        start, end = date.fromisoformat(draft["material_start"]), date.fromisoformat(draft["material_end"])
-        st.caption(f"本次联网查找沿用所选公开日期范围：{start} 至 {end}。")
-    else:
-        start = left.date_input("发布日期从", value=cutoff - timedelta(days=365 if kind == "report" else 365 * 3),
-                               key=key + "-online-start-" + kind)
-        end = right.date_input("发布日期至", value=min(cutoff, today), key=key + "-online-end-" + kind)
-    range_ready = start <= end <= cutoff and not _material_range_issues(draft, cutoff)
-    if not range_ready:
-        st.warning("请将公开资料检索日期调整为有效范围，且不晚于本次分析截止日。")
-    if st.button("查找公开资料", disabled=not selection_confirmed or not range_ready, key=key + "-search-online"):
-        try:
-            with st.spinner("正在查找公开原文候选…"):
-                result = MaterialDiscovery(archive.root / "online-cache").search(
-                    company, kind=kind, start_date=start, end_date=end)
-            st.session_state[key + "-candidates"] = [_dict(c) for c in result.candidates]
-            st.session_state[key + "-source-warnings"] = result.warnings
-            store.save(key, online_candidates=st.session_state[key + "-candidates"], source_warnings=result.warnings)
-        except Exception as exc:
-            st.session_state[key + "-source-warnings"] = [f"联网查询未完成：{exc}"]
+    st.caption("上方搜索得到的网上候选会与本地资料一起列在下方；只使用你亲自选定的原文。")
     with st.expander("补充官方或公开渠道原文网址"):
         with st.form(key + "-url-form"):
+            kinds = ["财报与公告"] if mode == "financial" else ["券商研报"] if mode == "research" else ["财报与公告", "券商研报"]
+            if st.session_state.get(key + "-online-kind") not in kinds:
+                st.session_state[key + "-online-kind"] = kinds[0]
+            kind_label = st.selectbox("网上资料类型", kinds, key=key + "-online-kind")
+            kind = "report" if kind_label == "券商研报" else "disclosure"
             url = st.text_input("财报、公告或研报原文网址", key=key + "-url")
             title = st.text_input("资料标题", key=key + "-url-title")
-            issued = st.date_input("原文公开日期", value=today, key=key + "-url-date")
+            issued = st.date_input("原文公开日期", value=date.today(), key=key + "-url-date")
             issuer = st.text_input("原始发布机构", key=key + "-url-issuer")
             if st.form_submit_button("加入候选资料", disabled=not selection_confirmed):
                 try:
                     candidate = _dict(candidate_from_url(company, url, kind=kind, title=title,
-                                                         published_at=issued, institution=issuer))
+                        published_at=issued, institution=issuer))
                     existing = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
-                    existing = [c for c in existing if c["id"] != candidate["id"]] + [candidate]
+                    existing = [row for row in existing if row["id"] != candidate["id"]] + [candidate]
                     st.session_state[key + "-candidates"] = existing
                     store.save(key, online_candidates=existing)
                 except Exception as exc:
                     st.error(f"网址暂不能使用：{exc}")
     for warning in st.session_state.get(key + "-source-warnings", draft.get("source_warnings", [])):
         st.warning(warning)
-    candidates = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
-    if not candidates:
-        return
-    st.caption("网上候选与本地资料在下方共用资料表中合并展示。")
-    by_id = {c["id"]: c for c in candidates}
-    if key + "-download-choices" not in st.session_state:
-        st.session_state[key + "-download-choices"] = [i for i in draft.get("download_choices", []) if i in by_id]
-    else:
-        st.session_state[key + "-download-choices"] = [i for i in st.session_state[key + "-download-choices"] if i in by_id]
-    chosen = st.multiselect("选定网上候选后下载到共用资料库", list(by_id),
-                            format_func=lambda k: f"{by_id[k].get('published_at', '')} · {by_id[k].get('institution', '')} · {by_id[k]['title']}",
-                            key=key + "-download-choices")
-    store.save(key, download_choices=chosen)
-    outside = [identifier for identifier in chosen if not by_id[identifier].get("published_at") or not (
-        (not draft.get("material_start") or by_id[identifier]["published_at"] >= draft["material_start"]) and
-        by_id[identifier]["published_at"] <= (draft.get("material_end") or cutoff.isoformat()))]
-    if outside:
-        st.warning("所选网上资料有公开日期未明或超出本次范围的项目。选择仍保留，请取消这些项目或调整范围后再下载。")
-    st.caption("追踪观点变化可选同一券商的连续研报；比较机构意见可选不同券商的报告。转载平台与原始发布机构分别记录，正文分析使用完整原文。")
-    if st.button("下载选定资料并解析", disabled=not chosen or not selection_confirmed or bool(outside) or not range_ready, key=key + "-download"):
-        if len(chosen) > 20:
-            st.error("单批最多 20 份，请减少选择。")
-            return
-        paths = []
-        try:
-            from .limits import MAX_BATCH_BYTES
-            size = 0
-            for identifier in chosen:
-                with st.spinner("正在获取原文：" + by_id[identifier]["title"]):
-                    downloaded = download_candidate(by_id[identifier], archive.root / "downloads", cache_dir=archive.root / "online-cache")
-                paths.append(downloaded)
-                size += downloaded.path.stat().st_size
-                if size > MAX_BATCH_BYTES:
-                    raise ValueError("选定下载资料合计超过 1 GB，请分批选择；已获取原件仍保留。")
-            entries = [{"name": downloaded.path.name, "path": downloaded.path,
-                        "metadata": downloaded.metadata, "provenance": downloaded.provenance} for downloaded in paths]
-            _library(archive).enqueue_batch(entries)
-            for identifier in chosen:
-                by_id[identifier]["downloaded"] = True
-            store.save(key, online_candidates=list(by_id.values()))
-            st.success("所选原件已保存，正在逐份解析。解析完成后可在下方选材。")
-        except Exception as exc:
-            st.error(f"本批下载未完成：{exc}。可以重试或自主上传原件，摘要不会替代全文。")
 
 
 def _queue(archive, company, key):
@@ -539,109 +444,162 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
 
     docs = _material_rows(archive, company)
     draft = store.read(key)
-    if cutoff is None:
-        cutoff = st.date_input("本次分析截止日", value=date.fromisoformat(draft.get("cutoff", date.today().isoformat())), key=key + "-cutoff")
-    st.caption("研报观点的证据另外受该篇报告公开日约束；后来的财报不会用于证明此前研报已经知道的事实。")
-    labels = {d.id: f"{d.meta.published_at or '日期未明'} · {d.meta.institution} · {d.meta.title}" for d in docs}
-    period_labels = {}
-    for document in docs:
-        period = declared_period(document)
-        period_labels[document.id] = (f"{period[0]}年" + {"FY": "年报", "Q1": "第一季度", "H1": "上半年", "Q3": "前三季度"}[period[1]]) if period else "见原文"
+    cutoff = cutoff or date.fromisoformat(draft.get("material_end") or draft.get("cutoff") or date.today().isoformat())
+    st.caption("先在清单中选定资料，再开始分析。网上原件只在点击开始后下载解析；研报观点的证据另外受该篇报告公开日约束。")
     online = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
-    if docs or online:
-        local_rows = [{"标题": d.meta.title, "类型": "研报" if d.meta.kind == "report" else "财报／公告／证据", "期间": period_labels[d.id],
-                       "发布日期": str(d.meta.published_at or "未明"), "来源": d.meta.source_url or "本地原件",
-                       "已下载": "是", "日期依据": d.meta.date_note, "核验状态": "日期冲突" if d.meta.date_conflict else "可选，分析时核对原文"}
-                      for d in docs]
-        source_urls = {d.meta.source_url for d in docs if d.meta.source_url}
-        online_rows = [{"标题": c["title"], "类型": "研报" if c["kind"] == "report" else "财报／公告", "期间": c.get("period", ""),
-                        "发布日期": c.get("published_at", ""), "来源": c.get("source_name", ""),
-                        "已下载": "是" if c.get("downloaded") else "否", "日期依据": c.get("date_basis", ""),
-                        "核验状态": c.get("verification", "原文待核")} for c in online if c.get("source_url") not in source_urls]
-        st.dataframe(local_rows + online_rows, hide_index=True, width="stretch")
-    eligible = [d for d in docs if d.meta.published_at and d.meta.published_at <= cutoff and not d.meta.date_conflict
-                and (not draft.get("material_start") or d.meta.published_at.isoformat() >= draft["material_start"])
-                and (not draft.get("material_end") or d.meta.published_at.isoformat() <= draft["material_end"])]
-    eligible_ids = {d.id for d in eligible}
-    known_ids = {d.id for d in docs}
-    comparison_type = draft.get("financial_comparison_type") or "auto"
+    by_id = {document.id: {"value": document, "kind": document.meta.kind,
+        "title": document.meta.title, "published_at": str(document.meta.published_at or ""),
+        "institution": document.meta.institution, "source": document.meta.source_url or "本地原件",
+        "downloaded": True, "date_basis": document.meta.date_note,
+        "verification": "日期冲突" if document.meta.date_conflict else "可选，分析时核对原文",
+        "date_conflict": document.meta.date_conflict, "online": False} for document in docs}
+    for candidate in online:
+        identifier = "online:" + candidate["id"]
+        by_id[identifier] = {"value": {**candidate, "id": identifier}, "candidate": candidate,
+            "kind": candidate["kind"], "title": candidate["title"],
+            "published_at": candidate.get("published_at", ""), "institution": candidate.get("institution", ""),
+            "source": candidate.get("source_url", ""),
+            "downloaded": bool(candidate.get("downloaded")), "date_basis": candidate.get("date_basis", ""),
+            "verification": candidate.get("verification", "原文待下载核验"), "date_conflict": False, "online": True}
+    labels, periods = {}, {}
+    eligible_ids, range_ids, unavailable = set(), set(), {}
+    for identifier, row in by_id.items():
+        period = declared_period(row["value"])
+        periods[identifier] = period
+        row["period"] = (f"{period[0]}年" + {"FY": "年报", "Q1": "第一季度", "H1": "上半年", "Q3": "前三季度"}[period[1]]) if period else "见原文"
+        labels[identifier] = f"{row['published_at'] or '日期未明'} · {row['institution']} · {row['title']}" + ("〔网上原文〕" if row["online"] else "〔本地原件〕")
+        if row["online"] and row["candidate"].get("fulltext_available") is False:
+            unavailable[identifier] = "无可下载全文，仅有摘要或目录，不能代替原文分析"
+        elif row["online"] and row["kind"] == "disclosure" and not period:
+            unavailable[identifier] = "报告期待核，暂不能确认为完整财报"
+        try:
+            published = date.fromisoformat(row["published_at"])
+        except (ValueError, TypeError):
+            continue
+        if not row["date_conflict"] and published <= cutoff and (
+                not draft.get("material_start") or row["published_at"] >= draft["material_start"]) and (
+                not draft.get("material_end") or row["published_at"] <= draft["material_end"]):
+            range_ids.add(identifier)
+            if identifier not in unavailable:
+                eligible_ids.add(identifier)
+    known_ids = set(by_id)
+    financial_widget = key + "-financial_ids"
+    if mode != "research" and not draft.get("range_financial_selection"):
+        old_financial = st.session_state.get(financial_widget, draft.get("financial_ids", []))
+        old_supporting = st.session_state.get(key + "-supporting", draft.get("supporting_ids", []))
+        st.session_state[financial_widget] = list(dict.fromkeys([*old_financial,
+            *(identifier for identifier in old_supporting if identifier in by_id and by_id[identifier]["kind"] == "disclosure")]))
+        store.save(key, range_financial_selection=True)
+    recommendations = {kind: recommend_document_ids([row["value"] for identifier, row in by_id.items() if identifier in eligible_ids],
+        comparison_type="range_analysis", count=14 if kind == "disclosure" else 2, kind=kind)
+        for kind in ("disclosure", "report")}
+    selected_before = set(st.session_state.get(financial_widget, draft.get("financial_ids", []))) | set(
+        st.session_state.get(key + "-report_ids", draft.get("report_ids", []))) | set(
+        st.session_state.get(key + "-supporting", draft.get("supporting_ids", [])))
+    shown = [identifier for identifier in by_id if identifier in range_ids or identifier in selected_before]
+    if shown:
+        st.dataframe([{"标题": by_id[identifier]["title"], "类型": "研报" if by_id[identifier]["kind"] == "report" else "财报／公告／证据",
+            "期间": by_id[identifier]["period"], "发布日期": by_id[identifier]["published_at"] or "未明",
+            "来源": by_id[identifier]["source"], "已下载": "是" if by_id[identifier]["downloaded"] else "否",
+            "核验状态": unavailable.get(identifier, by_id[identifier]["verification"]), "日期依据": by_id[identifier]["date_basis"],
+            "推荐": "建议查看" if identifier in recommendations.get(by_id[identifier]["kind"], []) else "",
+            "范围": "范围内" if identifier in range_ids else "范围外或日期待核"} for identifier in shown],
+            hide_index=True, width="stretch")
     financial_ids, report_ids = [], []
     for kind, field, label, visible, maximum in (
-        ("disclosure", "financial_ids", "选定主财报及可选对比财报（顺序为主、对比）", mode != "research", 2),
+        ("disclosure", "financial_ids", "选定本次分析的财报（最多十四份）", mode != "research", 14),
         ("report", "report_ids", "选定研报（最多六份，可选择不同机构）", mode != "financial", 6),
     ):
         if not visible:
             continue
-        options = [d.id for d in eligible if d.meta.kind == kind]
         widget = key + "-" + field
-        if widget not in st.session_state:
-            st.session_state[widget] = [i for i in draft.get(field, []) if i in known_ids]
-        else:
-            st.session_state[widget] = [i for i in st.session_state[widget] if i in known_ids]
-        options += [i for i in st.session_state[widget] if i not in options]
-        recommended = recommend_document_ids(eligible, comparison_type=comparison_type,
-            count=2, kind=kind)
+        selected = st.session_state.get(widget, draft.get(field, []))
+        st.session_state[widget] = [identifier for identifier in selected if identifier in known_ids]
+        options = [identifier for identifier in by_id if identifier in eligible_ids and by_id[identifier]["kind"] == kind]
+        options += [identifier for identifier in st.session_state[widget] if identifier not in options]
+        recommended = recommendations[kind]
         if recommended:
-            st.caption(("财报推荐：" if kind == "disclosure" else "研报推荐：") + "；".join(labels.get(i, i) for i in recommended)
-                       + "。推荐只作选材建议，不会自动替换你的选择。")
-            if len(recommended) < 2:
-                st.caption("范围内尚不足两份符合偏好的完整资料；保留实际可用材料，不用不同累计期间凑成同比比较。" if kind == "disclosure"
-                           else "范围内可用研报不足两份，单篇分析不会制造前后变化。")
-        if st.button("采用财报推荐资料" if kind == "disclosure" else "采用研报推荐资料",
+            st.caption(f"清单内推荐 {len(recommended)} 份" + ("财报" if kind == "disclosure" else "研报") + "，仅作选材建议，不会自动勾选或开始分析。")
+        if st.button("采用范围内财报" if kind == "disclosure" else "采用研报推荐资料",
                      key=key + "-recommend-" + field, disabled=not recommended):
             st.session_state[widget] = recommended
-        values = st.multiselect(label, options, format_func=lambda identifier: labels.get(identifier, identifier) + (
-            "〔范围外或日期待核〕" if identifier not in eligible_ids else ""), key=widget, max_selections=maximum)
-        if field == "financial_ids":
+        values = st.multiselect(label, options, format_func=lambda identifier: labels[identifier] + (
+            "〔" + unavailable.get(identifier, "范围外或日期待核") + "〕" if identifier not in eligible_ids else ""), key=widget, max_selections=maximum)
+        if kind == "disclosure":
             financial_ids = values
         else:
-            report_ids = sorted(values, key=lambda i: next(d.meta.published_at or date.min for d in docs if d.id == i))
+            report_ids = sorted(values, key=lambda identifier: by_id[identifier]["published_at"])
     if report_ids:
-        reports = [next(document for document in docs if document.id == identifier) for identifier in report_ids]
-        pair = len(reports) == 2 and len({document.meta.institution for document in reports}) == 1 and (
-            reports[0].meta.published_at != reports[1].meta.published_at)
+        reports = [by_id[identifier] for identifier in report_ids]
+        pair = len(reports) == 2 and len({row["institution"] for row in reports}) == 1 and reports[0]["published_at"] != reports[1]["published_at"]
         if len(reports) > 1 and not pair:
-            limit = min(24, max(8, len(reports) * 4))
-            st.info(f"本次按多篇研报综合分析：先分别读取，再归纳共同认识、原文分歧及口径差异。"
-                    f"最多{limit}次模型尝试（含失败和后续局部纠正），不会用多数意见替代事实核验。")
+            st.info("本次按多篇研报综合分析：先分别读取，再归纳共同认识、原文分歧及口径差异，不会用多数意见替代事实核验。")
         elif pair:
             st.caption("本次按同机构前后两篇比较，继续保留已确认变化、可能变化和未变化对照。")
     main_ids = set(financial_ids + report_ids)
-    supporting = [d.id for d in eligible if d.id not in main_ids and d.meta.kind == "disclosure"]
+    supporting = [identifier for identifier, row in by_id.items() if identifier in eligible_ids and identifier not in main_ids
+                  and not row["online"] and (mode == "research" or row["kind"] != "disclosure")]
     extra_key = key + "-supporting"
-    if extra_key not in st.session_state:
-        st.session_state[extra_key] = [i for i in draft.get("supporting_ids", []) if i in known_ids and i not in main_ids]
-    else:
-        st.session_state[extra_key] = [i for i in st.session_state[extra_key] if i in known_ids and i not in main_ids]
-    supporting += [i for i in st.session_state[extra_key] if i not in supporting]
-    extra = st.multiselect("其他参考资料（可选，最多十二份）", supporting, format_func=lambda identifier: labels.get(identifier, identifier) + (
+    previous = st.session_state.get(extra_key, draft.get("supporting_ids", []))
+    st.session_state[extra_key] = [identifier for identifier in previous if identifier in known_ids and identifier not in main_ids and not by_id[identifier]["online"]]
+    supporting += [identifier for identifier in st.session_state[extra_key] if identifier not in supporting]
+    extra = st.multiselect("其他参考资料（可选，最多十二份）", supporting, format_func=lambda identifier: labels[identifier] + (
         "〔范围外或日期待核〕" if identifier not in eligible_ids else ""), key=extra_key, max_selections=12)
     store.save(key, financial_ids=financial_ids, report_ids=report_ids, supporting_ids=extra, cutoff=cutoff.isoformat())
-    operating = comparison_type == "annual_interim"
-    ready = bool(financial_ids) if mode == "financial" else bool(report_ids) if mode == "research" else bool(financial_ids and (report_ids or operating))
-    outside = [i for i in [*financial_ids, *report_ids, *extra] if i not in eligible_ids]
-    if outside:
+    ready = bool(financial_ids) if mode == "financial" else bool(report_ids) if mode == "research" else bool(financial_ids and report_ids)
+    outside = [identifier for identifier in [*financial_ids, *report_ids, *extra] if identifier not in eligible_ids]
+    if any(identifier not in unavailable for identifier in outside):
         st.warning("已选材料中有公开日期超出本次范围、日期未明或存在日期冲突的项目。原选择已保留；请移除这些项目或放宽日期范围后再开始。")
-    if operating and mode == "financial":
-        ready = False
-    if mode == "comprehensive" and operating:
-        st.caption("本次为年报与当年季报的综合经营分析，研报可以不选；可增加历年季度参考资料支持季节性判断。")
+    for identifier in outside:
+        if identifier in unavailable:
+            st.warning(f"《{by_id[identifier]['title']}》：{unavailable[identifier]}。原选择已保留；请取消这项选择或补充完整原文后再开始。")
+    if financial_ids:
+        st.caption(f"已选 {len(financial_ids)} 份财报。系统将年报、季度及中期财报分别组织，按各组报告期从早到晚分析；最终以原文核实的期间为准。")
+        with st.expander("本次财报分组预览"):
+            for title, subset in (
+                ("年报", [identifier for identifier in financial_ids if periods[identifier] and periods[identifier][1] == "FY"]),
+                ("季度及中期财报", [identifier for identifier in financial_ids if periods[identifier] and periods[identifier][1] != "FY"]),
+                ("待识别期间", [identifier for identifier in financial_ids if not periods[identifier]])):
+                if subset:
+                    st.markdown("**" + title + "**")
+                    for identifier in sorted(subset, key=lambda value: ((periods[value] or (9999, ""))[0],
+                            {"Q1": 1, "H1": 2, "Q3": 3, "FY": 4}.get((periods[value] or (9999, ""))[1], 5), by_id[value]["published_at"])):
+                        st.write(by_id[identifier]["title"] + " · " + by_id[identifier]["period"] + " · 公开日 " + by_id[identifier]["published_at"])
     ready = ready and not outside and not _material_range_issues(draft, cutoff)
-    if not docs:
-        st.info("该公司尚无已解析的资料。可从上方上传，或联网选定原文。")
+    if not shown:
+        st.info("所选范围内暂无资料。请先搜索公开原文、上传资料，或调整日期范围。")
     if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
-        request = store.read(key).get("pending_request") or uuid.uuid4().hex
-        store.save(key, pending_request=request)
-        try:
-            run_id = archive.submit_analysis({"mode": mode, "company": company, "cutoff": cutoff.isoformat(),
-                "financial_document_ids": financial_ids, "report_document_ids": report_ids,
-                "supporting_document_ids": extra, "request_id": request, **_material_preferences(draft)})
-            store.save(key, selected_run=run_id, panel="结果与复核", pending_request=None)
-            st.session_state.pop(key + "-panel", None)
-            st.rerun()
-        except Exception as exc:
-            store.save(key, pending_request=None)
-            st.error(f"分析未能开始：{exc}")
+        selected_candidates = {kind: [by_id[identifier]["candidate"] for identifier in identifiers if by_id[identifier]["online"]]
+            for kind, identifiers in (("disclosure", financial_ids), ("report", report_ids))}
+        spec = {"mode": mode, "company": company, "cutoff": cutoff.isoformat(),
+            "financial_document_ids": [identifier for identifier in financial_ids if not by_id[identifier]["online"]],
+            "report_document_ids": [identifier for identifier in report_ids if not by_id[identifier]["online"]],
+            "supporting_document_ids": extra, **_material_preferences(draft)}
+        if any(selected_candidates.values()):
+            from .online_analysis import get_online_analysis_manager
+            spec["selected_candidates"] = selected_candidates
+            request = draft.get("pending_online_request") if draft.get("pending_online_spec") == spec else None
+            request = request or uuid.uuid4().hex
+            store.save(key, pending_online_request=request, pending_online_spec=spec)
+            try:
+                manager = get_online_analysis_manager(archive, _library(archive))
+                job_id = manager.submit({"request_id": request, **spec})
+                store.save(key, selected_online_job=job_id, auto_open_online_job=job_id, pending_online_request=None)
+                st.session_state.pop(key + "-online-job", None)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"本次任务未能登记：{exc}。可重试同一次请求，尚未启动重复分析。")
+        else:
+            request = store.read(key).get("pending_request") or uuid.uuid4().hex
+            store.save(key, pending_request=request)
+            try:
+                run_id = archive.submit_analysis({"request_id": request, **spec})
+                store.save(key, selected_run=run_id, panel="结果与复核", pending_request=None)
+                st.session_state.pop(key + "-panel", None)
+                st.rerun()
+            except Exception as exc:
+                store.save(key, pending_request=None)
+                st.error(f"分析未能开始：{exc}")
 
 
 def _reading_receipt_summary(report):
@@ -671,9 +629,29 @@ def _reading_receipt_summary(report):
 
 def _financial_results(result, key, documents=None, *, snapshot=None):
     context = with_source_documents(snapshot or {}, documents)
+    material_range = result.get("range_analysis") or {}
+    if material_range:
+        count = len(result.get("reports", [])) + len(result.get("supporting_reports", []))
+        groups = material_range.get("comparison_groups", [])
+        st.caption(f"本次已分析 {count} 份财报，自动组织 {len(groups)} 组期间对照；各组实际可比范围与未完成事项分别保留。")
+        if material_range.get("material_groups"):
+            from .material_selection import declared_period
+            with st.expander("本次财报的分组与分析顺序"):
+                for group in material_range["material_groups"]:
+                    st.markdown("**" + group.get("label", "财报") + "**")
+                    for identifier in group.get("document_ids", []):
+                        document = (documents or {}).get(identifier)
+                        period = declared_period(document) if document else None
+                        period_label = (f"{period[0]}年" + {"FY": "年报", "Q1": "第一季度", "H1": "上半年", "Q3": "前三季度"}[period[1]]) if period else "期间见原文"
+                        published = str(document.meta.published_at or "未明") if document else "见原文"
+                        st.write(format_document(identifier, context) + " · " + period_label + " · 公开日 " + published)
+        if material_range.get("gaps"):
+            with st.expander("本次材料范围与比较缺口"):
+                for gap in material_range["gaps"]:
+                    st.write(str(gap))
     period = result.get("period_analysis") or {}
     if period:
-        st.markdown("**年度与季度经营观察**")
+        st.markdown("**期间经营观察**")
         st.caption(period.get("scope", ""))
         quarterly = period.get("quarterly_series", [])
         if quarterly:
@@ -1231,9 +1209,7 @@ def workflow_page(archive, callbacks):
     render_steps(1)
     st.subheader("资料准备")
     st.caption("上传资料与网上原文共用资料库；每次分析只使用本次选定的材料与版本。")
-    cutoff = st.date_input("本次分析截止日", value=date.fromisoformat(draft.get("cutoff", date.today().isoformat())), key=key + "-cutoff")
-    store.save(key, cutoff=cutoff.isoformat())
-    _analysis_preferences(company, mode, store, key, cutoff)
+    cutoff = _analysis_preferences(mode, store, key)
     _automatic_materials(archive, company, mode, store, key, cutoff)
     upload_tab, online_tab = st.tabs(["自主上传", "联网找资料"])
     with upload_tab:

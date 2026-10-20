@@ -1,17 +1,19 @@
-"""One-click UI acceptance with synthetic archives and no external requests."""
+"""Explicit catalog selection, durable acquisition and no external requests."""
 from __future__ import annotations
 
 import copy
 import sys
+from dataclasses import asdict, replace
 from datetime import date
 from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from streamlit.testing.v1.errors import AppTestError
 from test_archive import SyntheticProvider, finish
 
 from viewpoint_archive.archive import RunArchive
-from viewpoint_archive.company_sources import Company, CompanySearchResult
+from viewpoint_archive.company_sources import Candidate, Company, CompanySearchResult, DiscoveryResult
 from viewpoint_archive.domain import DocumentMeta
 from viewpoint_archive.workflow_state import DraftStore, scope_key
 
@@ -70,6 +72,12 @@ def online_ui(tmp_path, monkeypatch):
     # The UI is exercised independently of discovery/download/model networking.
     monkeypatch.setitem(sys.modules, "viewpoint_archive.online_analysis",
         SimpleNamespace(get_online_analysis_manager=lambda archive, library: manager))
+    def discovery_search(self, company, *, kind="disclosure", start_date=None, end_date=None):
+        rows = [replace(online_candidate(company, kind, index), published_at=f"{end_date.year}-0{3-index}-20") for index in range(2)]
+        return DiscoveryResult([row for row in rows if (not start_date or row.published_at >= str(start_date))
+            and (not end_date or row.published_at <= str(end_date))], [])
+
+    monkeypatch.setattr("viewpoint_archive.company_sources.MaterialDiscovery.search", discovery_search)
     store = DraftStore(owner)
     store.save("global", company=COMPANY, company_candidates=[COMPANY, OTHER], mode="financial")
     yield owner, manager, store, tmp_path
@@ -89,15 +97,45 @@ def assert_clean(ui):
     assert not ui.error, [item.value for item in ui.error]
 
 
+def online_candidate(company=COMPANY, kind="disclosure", index=0):
+    return Candidate(id=f"source-{kind}-{company['code']}-{index}", company_id=f"{company['exchange']}:{company['code']}",
+        company_name=company["name"], code=company["code"], exchange=company["exchange"], kind=kind,
+        title=(f"{2024-index}年年度报告" if kind == "disclosure" else f"公司研究{index}"), period=f"{2024-index}FY" if kind == "disclosure" else "",
+        published_at=f"2025-0{3-index}-20", institution=company["name"] if kind == "disclosure" else "示例证券",
+        source_name="巨潮资讯" if kind == "disclosure" else "东方财富公开研报",
+        source_url=f"https://www.cninfo.com.cn/{company['code']}/{kind}/{index}",
+        download_url=f"https://static.cninfo.com.cn/{company['code']}/{kind}/{index}.pdf")
+
+
+def select_online(ui, store, key, mode="financial", *, search=True):
+    if search:
+        ui.button(key=key + "-search-materials").click().run()
+        assert_clean(ui)
+    candidates = store.read(key)["online_candidates"]
+    if mode != "research":
+        ui.multiselect(key=key + "-financial_ids").set_value(["online:" + next(row["id"] for row in candidates if row["kind"] == "disclosure")]).run()
+    if mode != "financial":
+        ui.multiselect(key=key + "-report_ids").set_value(["online:" + next(row["id"] for row in candidates if row["kind"] == "report")]).run()
+    assert_clean(ui)
+    return ui
+
+
+def start_online(ui, store, key, mode="financial"):
+    select_online(ui, store, key, mode)
+    ui.button(key=key + "-start").click().run()
+    assert_clean(ui)
+    return ui
+
+
 @pytest.mark.parametrize("mode", ["financial", "research", "comprehensive"])
-def test_empty_company_library_can_search_new_company_and_start_each_mode(online_ui, monkeypatch, mode):
+def test_empty_company_library_searches_catalog_then_waits_for_selection(online_ui, monkeypatch, mode):
     owner, manager, store, _ = online_ui
     store.save("global", company=None, company_candidates=[], mode=mode)
     searched = []
 
     def search(directory, query):
         searched.append(query)
-        return CompanySearchResult([Company(**{k: v for k, v in COMPANY.items() if k != "verified"})], [])
+        return CompanySearchResult([Company(**{key: value for key, value in COMPANY.items() if key != "verified"})], [])
 
     monkeypatch.setattr("viewpoint_archive.company_sources.CompanyDirectory.search", search)
     ui = app(owner)
@@ -107,29 +145,36 @@ def test_empty_company_library_can_search_new_company_and_start_each_mode(online
     assert_clean(ui)
     assert searched == ["600123"]
     key = scope_key(mode, COMPANY)
-    assert not ui.button(key=key + "-online-auto-start").disabled
-    assert any("摘要不会冒充全文" in item.value for item in ui.caption)
-    ui.button(key=key + "-online-auto-start").click().run()
+    ui.button(key=key + "-search-materials").click().run()
     assert_clean(ui)
-    assert len(manager.submissions) == 1 and manager.submissions[0]["mode"] == mode
-    assert manager.submissions[0]["financial_count"] == manager.submissions[0]["report_count"] == 2
-
-
-def test_one_click_bounded_spec_and_rerenders_do_not_repeat_work(online_ui):
-    owner, manager, store, _ = online_ui
-    key = scope_key("financial", COMPANY)
-    ui = app(owner)
-    assert any(item.label == "搜索目标公司" for item in ui.text_input)
-    assert ui.selectbox(key="workflow-company")
-    assert ui.get("file_uploader")
-    ui.date_input(key=key + "-cutoff").set_value(date(2025, 10, 1)).run()
-    ui.selectbox(key=key + "-online-financial-count").set_value(1).run()
-    ui.button(key=key + "-online-auto-start").click().run()
+    assert not manager.submissions and not owner.documents()
+    assert ui.button(key=key + "-start").disabled
+    for field in (["financial_ids"] if mode == "financial" else ["report_ids"] if mode == "research" else ["financial_ids", "report_ids"]):
+        assert not ui.multiselect(key=key + "-" + field).value
+    table = next(item.value for item in ui.dataframe if "发布日期" in item.value.columns)
+    assert {"标题", "类型", "期间", "发布日期", "来源", "已下载", "核验状态", "推荐"} <= set(table.columns)
+    select_online(ui, store, key, mode, search=False)
+    assert not manager.submissions
+    ui.button(key=key + "-start").click().run()
     assert_clean(ui)
     assert len(manager.submissions) == 1
     spec = manager.submissions[0]
+    assert spec["mode"] == mode and spec["financial_comparison_type"] == "range_analysis"
+    assert len(spec["selected_candidates"]["disclosure"]) == (mode != "research")
+    assert len(spec["selected_candidates"]["report"]) == (mode != "financial")
+
+
+def test_explicit_selection_spec_and_rerenders_do_not_repeat_work(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    ui = app(owner)
+    assert ui.selectbox(key="workflow-company") and ui.get("file_uploader")
+    ui.date_input(key=key + "-material-end").set_value(date(2025, 10, 1)).run()
+    start_online(ui, store, key)
+    assert len(manager.submissions) == 1
+    spec = manager.submissions[0]
     assert spec["company"] == COMPANY and spec["mode"] == "financial"
-    assert spec["financial_count"] == 1 and spec["cutoff"] == "2025-10-01"
+    assert spec["cutoff"] == "2025-10-01" and len(spec["selected_candidates"]["disclosure"]) == 1
     assert store.read(key)["selected_online_job"] == spec["request_id"]
     assert any("后台继续" in item.value for item in ui.info)
     ui.run()
@@ -138,11 +183,90 @@ def test_one_click_bounded_spec_and_rerenders_do_not_repeat_work(online_ui):
     assert len(manager.submissions) == 1
 
 
-def test_running_progress_scoped_to_company_and_mode_and_restored_after_refresh(online_ui):
-    owner, manager, _, _ = online_ui
+def test_local_and_online_choices_share_one_explicit_submission(online_ui):
+    owner, manager, store, tmp_path = online_ui
+    source = tmp_path / "selected-local-financial.txt"
+    source.write_text("示例股份有限公司2023年年度报告\n营业收入100万元。", encoding="utf-8")
+    document = owner.ingest(source, DocumentMeta(company=COMPANY["short_name"], institution=COMPANY["name"],
+        title="2023年年度报告", kind="disclosure", published_at=date(2024, 3, 20)))
+    key = scope_key("financial", COMPANY)
+    store.save(key, financial_ids=[document.id])
+    ui = app(owner)
+    ui.button(key=key + "-search-materials").click().run()
+    assert_clean(ui)
+    assert ui.multiselect(key=key + "-financial_ids").value == [document.id]
+    assert not manager.submissions
+    candidates = store.read(key)["online_candidates"]
+    remote = next(row for row in candidates if row["kind"] == "disclosure")
+    ui.multiselect(key=key + "-financial_ids").set_value([document.id, "online:" + remote["id"]]).run()
+    assert not manager.submissions
+    ui.button(key=key + "-start").click().run()
+    assert_clean(ui)
+    spec = manager.submissions[0]
+    assert spec["financial_document_ids"] == [document.id]
+    assert spec["selected_candidates"]["disclosure"] == [remote]
+    assert spec["selected_candidates"]["report"] == []
+    assert len(owner.documents()) == 1
+
+
+def test_search_failure_and_date_changes_keep_online_selection_until_user_resolves(online_ui, monkeypatch):
+    owner, manager, store, _ = online_ui
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.button(key=key + "-online-auto-start").click().run()
+    select_online(ui, store, key)
+    selected = ui.multiselect(key=key + "-financial_ids").value
+    candidates = store.read(key)["online_candidates"]
+
+    def unavailable(*args, **kwargs):
+        raise OSError("测试：搜索服务暂时离线")
+
+    monkeypatch.setattr("viewpoint_archive.company_sources.MaterialDiscovery.search", unavailable)
+    ui.button(key=key + "-search-materials").click().run()
+    assert_clean(ui)
+    assert ui.multiselect(key=key + "-financial_ids").value == selected
+    assert store.read(key)["online_candidates"] == candidates
+    assert not manager.submissions
+    ui.date_input(key=key + "-material-start").set_value(date(2026, 9, 1)).run()
+    assert_clean(ui)
+    assert ui.multiselect(key=key + "-financial_ids").value == selected
+    assert ui.button(key=key + "-start").disabled
+    assert any("原选择已保留" in item.value for item in ui.warning)
+    assert not manager.submissions
+
+
+@pytest.mark.parametrize("problem,explanation", [("summary", "无可下载全文"), ("period", "报告期待核")])
+def test_unusable_candidate_remains_visible_and_never_starts_analysis(online_ui, problem, explanation):
+    owner, manager, store, _ = online_ui
+    candidate = asdict(replace(online_candidate(), published_at="2026-03-20"))
+    if problem == "summary":
+        candidate["fulltext_available"] = False
+    else:
+        candidate.update(title="经营资料目录", period="")
+    key = scope_key("financial", COMPANY)
+    identifier = "online:" + candidate["id"]
+    store.save(key, online_candidates=[candidate])
+    ui = app(owner)
+    table = next(item.value for item in ui.dataframe if "发布日期" in item.value.columns)
+    assert candidate["title"] in set(table["标题"])
+    assert explanation in table.iloc[0]["核验状态"]
+    assert not ui.multiselect(key=key + "-financial_ids").options
+    assert ui.button(key=key + "-start").disabled
+    assert not manager.submissions
+
+    # An earlier explicit selection is kept visible, but cannot bypass the new gap.
+    store.save(key, financial_ids=[identifier])
+    restored = app(owner)
+    assert restored.multiselect(key=key + "-financial_ids").value == [identifier]
+    assert restored.button(key=key + "-start").disabled
+    assert any(explanation in item.value and "原选择已保留" in item.value for item in restored.warning)
+    assert not manager.submissions and not owner.documents()
+
+
+def test_running_progress_scoped_to_company_and_mode_and_restored_after_refresh(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    ui = app(owner)
+    start_online(ui, store, key)
     identifier = next(iter(manager.records))
     ui.radio(key="workflow-mode").set_value("research").run()
     assert_clean(ui)
@@ -160,7 +284,7 @@ def test_running_progress_scoped_to_company_and_mode_and_restored_after_refresh(
 
 
 def test_ambiguous_company_requires_explicit_identity_confirmation(online_ui, monkeypatch):
-    owner, manager, _, _ = online_ui
+    owner, manager, store, _ = online_ui
     monkeypatch.setattr("viewpoint_archive.company_sources.CompanyDirectory.search",
         lambda self, query: CompanySearchResult([Company(**{k: v for k, v in company.items() if k != "verified"})
             for company in (COMPANY, OTHER)], []))
@@ -169,15 +293,14 @@ def test_ambiguous_company_requires_explicit_identity_confirmation(online_ui, mo
     next(item for item in ui.button if item.label == "搜索公司").click().run()
     key = scope_key("financial", COMPANY)
     assert_clean(ui)
-    assert ui.button(key=key + "-online-auto-start").disabled
+    assert ui.button(key=key + "-search-materials").disabled
     ui.selectbox(key="workflow-company").set_value(OTHER["code"]).run()
     other_key = scope_key("financial", OTHER)
-    assert ui.button(key=other_key + "-online-auto-start").disabled
+    assert ui.button(key=other_key + "-search-materials").disabled
     ui.button(key="workflow-confirm-company").click().run()
     assert_clean(ui)
-    assert not ui.button(key=other_key + "-online-auto-start").disabled
-    ui.button(key=other_key + "-online-auto-start").click().run()
-    assert_clean(ui)
+    assert not ui.button(key=other_key + "-search-materials").disabled
+    start_online(ui, store, other_key)
     assert manager.submissions[0]["company"]["code"] == OTHER["code"]
 
 
@@ -201,32 +324,26 @@ def test_unmatched_search_never_silently_starts_previous_company(online_ui, monk
 
     monkeypatch.setattr("viewpoint_archive.company_sources.CompanyDirectory.search", no_match)
     ui = app(owner)
-    assert not ui.button(key=key + "-online-auto-start").disabled
-    assert not ui.button(key=key + "-search-online").disabled
-    assert not ui.button(key=key + "-download").disabled
+    assert not ui.button(key=key + "-search-materials").disabled
     assert not ui.button(key=key + "-start").disabled
     next(item for item in ui.text_input if item.label == "搜索目标公司").set_value("未找到的新公司")
     next(item for item in ui.button if item.label == "搜索公司").click().run()
     assert_clean(ui)
-    assert ui.button(key=key + "-online-auto-start").disabled
-    assert ui.button(key=key + "-search-online").disabled
-    assert ui.button(key=key + "-download").disabled
+    assert ui.button(key=key + "-search-materials").disabled
     assert ui.button(key=key + "-start").disabled
     assert next(button for button in ui.button if button.label == "加入候选资料").disabled
     assert not manager.submissions
     ui.button(key="workflow-confirm-company").click().run()
     assert_clean(ui)
-    assert not ui.button(key=key + "-online-auto-start").disabled
-    assert not ui.button(key=key + "-search-online").disabled
-    assert not ui.button(key=key + "-download").disabled
+    assert not ui.button(key=key + "-search-materials").disabled
     assert not ui.button(key=key + "-start").disabled
 
 
 def test_cancel_failure_retry_and_source_messages_have_natural_labels(online_ui):
-    owner, manager, _, _ = online_ui
+    owner, manager, store, _ = online_ui
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.button(key=key + "-online-auto-start").click().run()
+    start_online(ui, store, key)
     identifier = next(iter(manager.records))
     ui.button(key=key + "-online-cancel").click().run()
     assert_clean(ui)
@@ -246,11 +363,29 @@ def test_cancel_failure_retry_and_source_messages_have_natural_labels(online_ui)
     assert table.iloc[0]["状态"] == "核验未通过"
 
 
+def test_legacy_automatic_job_cannot_retry_around_explicit_material_selection(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    identifier = manager.submit({"request_id": "legacy-auto-job", "mode": "financial", "company": COMPANY,
+        "financial_count": 2, "report_count": 2})
+    manager.records[identifier].update(status="failed", error="历史自动取材未完成")
+    store.save(key, selected_online_job=identifier)
+    ui = app(owner)
+    assert ui.selectbox(key=key + "-online-job").value == identifier
+    assert ui.button(key=key + "-online-retry").disabled
+    assert any("旧版自动选材" in item.value and "勾选资料" in item.value for item in ui.caption)
+    with pytest.raises(AppTestError, match="disabled"):
+        ui.button(key=key + "-online-retry").click()
+    ui.run()
+    assert_clean(ui)
+    assert not manager.retries and manager.records[identifier]["status"] == "failed"
+
+
 def test_progress_distinguishes_verified_publication_date_from_platform_date(online_ui):
-    owner, manager, _, _ = online_ui
+    owner, manager, store, _ = online_ui
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.button(key=key + "-online-auto-start").click().run()
+    start_online(ui, store, key)
     identifier = next(iter(manager.records))
     manager.records[identifier]["materials"] = [{"candidate": {"title": "示例报告", "published_at": "2025-12-08"},
         "status": "ready", "metadata": {"published_at": "2025-12-02"}}]
@@ -266,10 +401,11 @@ def test_task_creation_failure_reuses_pending_request(online_ui):
     manager.fail_submit_once = True
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.button(key=key + "-online-auto-start").click().run()
+    select_online(ui, store, key)
+    ui.button(key=key + "-start").click().run()
     assert not ui.exception and ui.error
     request = store.read(key)["pending_online_request"]
-    ui.button(key=key + "-online-auto-start").click().run()
+    ui.button(key=key + "-start").click().run()
     assert_clean(ui)
     assert [row["request_id"] for row in manager.submissions] == [request, request]
     assert len(manager.records) == 1
@@ -286,7 +422,7 @@ def test_completed_intake_enters_its_analysis_result_without_repeating_downloads
     finish(owner, run)
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.button(key=key + "-online-auto-start").click().run()
+    start_online(ui, store, key)
     identifier = next(iter(manager.records))
     manager.records[identifier].update(status="completed", stage="已转入分析", analysis_run_id=run)
     ui.run()
@@ -309,7 +445,7 @@ def test_failed_company_search_blocks_old_task_auto_navigation_but_keeps_cancel_
     finish(owner, run)
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.button(key=key + "-online-auto-start").click().run()
+    start_online(ui, store, key)
     identifier = next(iter(manager.records))
     monkeypatch.setattr("viewpoint_archive.company_sources.CompanyDirectory.search",
         lambda self, query: CompanySearchResult([], []))

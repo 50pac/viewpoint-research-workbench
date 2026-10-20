@@ -40,6 +40,8 @@
 
 当前用户指定的开发分支为 `feature/material-period-analysis`，本轮暂不发布到 `main`。在此分支使用 `.venv\Scripts\python.exe scripts\sync_project.py --branch feature/material-period-analysis` 将最新主分支更新同步进来；每步仅推送开发分支。材料公开日期范围、同类推荐及年度季度经营分析的方法依据见[方法与实施范围](docs/financial-methods-reference_20261020.json)，外部数据工具的覆盖与接入评估见[MCP评估](docs/financial-data-tools-evaluation_20261020.json)。
 
+多份资料采用统一流程：选定公司和材料发布日期起止范围 → 搜索并查看材料清单 → 用户勾选本地或网上原件 → 开始分析。搜索不会自动下载或提交分析，不再要求用户选择年报或季报的对比类型。报告期与发布日期分别显示，系统根据原格期间组织可比对照、季度及经营关系；不将全年与半年累计金额直接计算同比。单次最多选十四份财报、六份研报，超额和缺口明确提示。新建综合分析同时选择财报和研报，纯多份财报可直接在财报分析完成；旧任务的类型和结果继续兼容读取。
+
 ## 取得完整项目
 
 项目采用 **Git 源码 + 同版本私有 Release 运行资料快照** 交付：

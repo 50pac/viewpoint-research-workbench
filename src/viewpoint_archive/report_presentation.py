@@ -109,7 +109,10 @@ def build_report_model(snapshot):
     if snapshot.get("old_document_id") and snapshot.get("old_document_id") != snapshot.get("new_document_id"):
         material_ids = [(snapshot.get("old_document_id"), "旧研报"), (snapshot.get("new_document_id"), "新研报")]
     else:
-        material_ids = [(key, "财报" + str(index)) for index, key in enumerate(spec.get("financial_document_ids") or [], 1)]
+        groups = ((snapshot.get("financial_result") or {}).get("range_analysis") or {}).get("material_groups", [])
+        material_ids = [(key, group["label"] + str(index)) for group in groups
+                        for index, key in enumerate(group.get("document_ids", []), 1)] if groups else [
+                            (key, "财报" + str(index)) for index, key in enumerate(spec.get("financial_document_ids") or [], 1)]
         material_ids += [(key, "研报" + str(index)) for index, key in enumerate(spec.get("report_document_ids") or [], 1)]
     for key, label in material_ids:
         source = (snapshot.get("sources") or {}).get(key)

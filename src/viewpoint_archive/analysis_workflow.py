@@ -19,6 +19,7 @@ from .provider import CodexProvider, ModelFailure
 
 MODES = {"financial", "research", "comprehensive"}
 MAX_RESEARCH_REPORTS = 6
+MAX_FINANCIAL_REPORTS = 14
 
 
 def model_attempt_limit(spec):
@@ -75,7 +76,7 @@ def normalize_spec(archive, supplied):
     cutoff = date.fromisoformat(str(spec.get("cutoff", date.today())))
     selection = {}
     policy = spec.get("financial_comparison_type", "auto")
-    if policy not in {"auto", "same_annual", "same_interim", "annual_interim"}:
+    if policy not in {"auto", "same_annual", "same_interim", "annual_interim", "range_analysis"}:
         raise ValueError("请选择有效的财报对比类型")
     if "financial_comparison_type" in spec:
         selection["financial_comparison_type"] = policy
@@ -93,14 +94,15 @@ def normalize_spec(archive, supplied):
     financial = list(spec.get("financial_document_ids", []))
     reports = list(spec.get("report_document_ids", []))
     supporting = list(spec.get("supporting_document_ids", []))
-    if mode == "financial" and (not 1 <= len(financial) <= 2 or reports):
-        raise ValueError("财报分析需要一份主财报，可增加一份对比财报")
+    financial_limit = MAX_FINANCIAL_REPORTS if policy == "range_analysis" else 2
+    if mode == "financial" and (not 1 <= len(financial) <= financial_limit or reports):
+        raise ValueError("财报分析请选择一至十四份财报" if policy == "range_analysis" else "财报分析需要一份主财报，可增加一份对比财报")
     if mode == "research" and (not 1 <= len(reports) <= MAX_RESEARCH_REPORTS or financial):
         raise ValueError("研报分析需要一至六份同公司研报，可来自不同机构")
     operating = mode == "comprehensive" and policy == "annual_interim"
     if policy == "annual_interim" and not operating:
         raise ValueError("年报结合当年季报请使用综合经营分析模式")
-    if mode == "comprehensive" and (not 1 <= len(financial) <= 2 or
+    if mode == "comprehensive" and (not 1 <= len(financial) <= financial_limit or
             not (0 if operating else 1) <= len(reports) <= MAX_RESEARCH_REPORTS):
         raise ValueError("综合分析需要一份或两份财报，以及一至六份同公司研报")
     if len(supporting) > 12:
@@ -126,6 +128,12 @@ def normalize_spec(archive, supplied):
             raise ValueError("所选财报与研报类型不匹配")
     if len({docs[key].sha256 for key in financial}) != len(financial):
         raise ValueError("选中了同一原文的不同登记版本，不能将重复文件当作两份财报比较")
+    if policy == "range_analysis":
+        all_financial = financial + [key for key in supporting if docs[key].meta.kind == "disclosure"]
+        if len(all_financial) > MAX_FINANCIAL_REPORTS:
+            raise ValueError("一次最多分析十四份财报，请缩小日期范围或分次分析")
+        if len({docs[key].sha256 for key in all_financial}) != len(all_financial):
+            raise ValueError("财报及参考材料中有相同原件，请移除重复文件")
     if financial:
         from .temporal_material_plan import filing_period
         periods = [filing_period(docs[key].meta.title) for key in financial]
@@ -134,14 +142,14 @@ def normalize_spec(archive, supplied):
             declared = filing_period(docs[identifier].meta.title)
             if declared and period_end(declared) > docs[identifier].meta.published_at:
                 raise ValueError("财报公开日期早于报告期结束日，请核实日期与期别，不能用尚未结束期间的财报作依据")
-        if policy != "auto" and any(period is None for period in periods):
+        if policy not in {"auto", "range_analysis"} and any(period is None for period in periods):
             raise ValueError("无法确认所选财报的报告期，请核实原文标题和期别后再按类型比较")
         if policy == "same_annual" and any(p[1] != "FY" for p in periods):
             raise ValueError("年报对年报仅可选择完整年度报告")
         if policy == "same_interim" and (any(p[1] == "FY" for p in periods) or len({p[1] for p in periods}) != 1):
             raise ValueError("季报对季报须为同一累计期间，例如一季报对一季报、中报对中报")
         known = [p for p in periods if p]
-        if len(known) == 2 and policy != "annual_interim" and known[0][1] != known[1][1]:
+        if len(known) == 2 and policy not in {"annual_interim", "range_analysis"} and known[0][1] != known[1][1]:
             raise ValueError("累计覆盖月份不同，不能直接同比；年报结合当年季报请改用综合经营分析")
         if policy == "annual_interim":
             annual = [p for p in known if p[1] == "FY"]
@@ -197,7 +205,7 @@ def normalize_spec(archive, supplied):
                 or any(not isinstance(note, str) or not 1 <= len(note) <= 4000 for note in notes)):
             raise ValueError("联网取材范围说明格式无效")
         counts = {}
-        for key, maximum in (("requested_financial_count", 2), ("requested_report_count", MAX_RESEARCH_REPORTS)):
+        for key, maximum in (("requested_financial_count", financial_limit), ("requested_report_count", MAX_RESEARCH_REPORTS)):
             value = acquisition.get(key, 0)
             if type(value) is not int or not 0 <= value <= maximum:
                 raise ValueError("联网取材计划数量无效")
@@ -331,7 +339,7 @@ def _financial_document(archive, document, spec, checkpoint):
     result["coverage"] = preparation.coverage
     if filing_id is None:
         result["issues"].append("原文身份和报告期间尚未唯一定位，保留全文与附注；没有把中期数据当年度基期。")
-    if candidates:
+    if candidates and spec.get("financial_comparison_type") != "range_analysis":
         try:
             checkpoint()
             view = workspace.review(Selection(company=document.meta.company, cutoff=date.fromisoformat(spec["cutoff"]),
@@ -375,16 +383,63 @@ def _analyze_prepared_dimensions(row, document):
     return analyze_filing(tuple(values), row["filing_id"], receipt_id, review, dimensions).model_dump(mode="json")
 
 
+def _financial_range_comparisons(archive, result, spec, docs, checkpoint):
+    from .financial_range_analysis import build_comparison_card, build_range_plan
+    from .prepared_ledger import compare_prepared_filings
+
+    reports = result["reports"] + result.get("supporting_reports", [])
+    plan = build_range_plan(reports)
+    by_id = {row["document_id"]: row for row in reports}
+    groups = []
+    result["range_analysis"] = {**plan, "comparison_groups": groups}
+    for group_index, pair in enumerate(plan["pairs"]):
+        checkpoint()
+        group = {**pair, "status": "unavailable"}
+        groups.append(group)
+        old, new = by_id[pair["old_document_id"]], by_id[pair["new_document_id"]]
+        if not old.get("intake_id") or not new.get("intake_id"):
+            group["error"] = "部分原件尚未具备完整原格，保留逐份阅读结果。"
+            continue
+        try:
+            comparison = compare_prepared_filings(archive.financial_config, old["intake_id"], new["intake_id"],
+                cutoff=date.fromisoformat(spec["cutoff"]))
+        except ValueError as error:
+            group["error"] = str(error)
+            continue
+        group.update(status="completed", comparison=comparison)
+        for index, row in enumerate(comparison["comparisons"]):
+            result["conclusions"].append(build_comparison_card(pair, comparison, row, group_index, index,
+                source_sha256=docs[new["document_id"]].sha256, cutoff=spec["cutoff"]))
+    for group in groups:
+        if group.get("error"):
+            issue = group["label"] + "：" + group["error"]
+            result["range_analysis"]["gaps"].append(issue)
+            result["issues"].append("期间对照未完成：" + issue)
+
+
 def financial_analysis(archive, snapshot, spec, docs, checkpoint):
     result = snapshot.setdefault("financial_result", {"schema_version": "workflow-financial-v1", "reports": [],
         "conclusions": [], "comparison": {}, "issues": []})
-    operating = spec.get("financial_comparison_type") == "annual_interim"
+    range_mode = spec.get("financial_comparison_type") == "range_analysis"
+    operating = range_mode or spec.get("financial_comparison_type") == "annual_interim"
     primary = spec["financial_document_ids"]
     auxiliary = [identifier for identifier in spec.get("supporting_document_ids", [])
                  if operating and docs[identifier].meta.kind == "disclosure"]
     if operating:
         result["supporting_reports"] = []
-    for identifier in primary + auxiliary:
+    execution_order = primary + auxiliary
+    if range_mode:
+        from .financial_dimensions import _filing
+
+        def by_report_period(identifier):
+            filing_id = _infer_filing_id(docs[identifier], spec["company"])
+            if filing_id:
+                return (0 if filing_id.endswith("FY") else 1, _filing(filing_id)[1],
+                        docs[identifier].meta.published_at, identifier)
+            return (2, docs[identifier].meta.published_at, docs[identifier].meta.published_at, identifier)
+
+        execution_order = sorted(execution_order, key=by_report_period)
+    for identifier in execution_order:
         checkpoint()
         snapshot["stage"] = "财报阅读、原格核对、财务指标与附注分析：" + docs[identifier].meta.title
         archive._save(snapshot)
@@ -435,14 +490,18 @@ def financial_analysis(archive, snapshot, spec, docs, checkpoint):
                         "change_pct": row.get("change_pct")}], "limitations": [row["economic_comparability"]]})
         except ValueError as error:
             result["issues"].append("所选双财报无法直接比较：" + str(error))
+    if range_mode:
+        _financial_range_comparisons(archive, result, spec, docs, checkpoint)
     if operating:
         from .financial_operating_trends import analyze_operating_trends
         result["period_analysis"] = analyze_operating_trends(
-            result["reports"] + result["supporting_reports"], spec["cutoff"])
+            result["reports"] + result["supporting_reports"], spec["cutoff"],
+            policy="range_analysis" if range_mode else "annual_interim")
         result["conclusions"].extend(result["period_analysis"]["cards"])
-        if not result["period_analysis"]["cards"]:
+        if not result["period_analysis"]["cards"] and not range_mode:
             result["issues"].append("年度与季度原件已读取，但尚无足够的同口径原格形成经营结论；请查看具体期间与指标缺口。")
-        snapshot["limitations"].append("年度与季度综合经营分析：全年金额与季度累计金额不直接计算同比；季节性只按实际取得的完整年度样本判断。")
+        snapshot["limitations"].append("按已选日期范围组织财报分析：全年金额与季度累计金额不直接计算同比；季节性只按实际取得的完整年度样本判断。"
+            if range_mode else "年度与季度综合经营分析：全年金额与季度累计金额不直接计算同比；季节性只按实际取得的完整年度样本判断。")
     snapshot["stages"]["financial"] = "partial" if result["issues"] else "completed"
     snapshot["errors"].extend("财报分析：" + issue for issue in result["issues"])
     # Use the same immutable financial proof and existing fact registry downstream.

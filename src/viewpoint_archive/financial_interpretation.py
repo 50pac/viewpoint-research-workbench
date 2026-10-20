@@ -219,6 +219,7 @@ class _Report:
                     "description": f"财报物理第{piece.physical_page}页，{'、'.join(row_labels)}原格为{value.raw_value}{value.scale}，"
                                    f"对应{_period(value.start, value.end)}。"})
         if frozenset(v.observation_id for v in values) in self.restated_comparisons:
+            text = "按本报告重述后的比较口径，" + text
             limitations = (*limitations, "采用本份报告已重述的上年同期比较列；不等于旧原件跨版本冲突已解除，也不等于已独立剔除全部并购或会计政策影响。")
         return {"id": "financial-relationship-" + hashlib.sha256(
                     f"{self.raw.get('document_id')}:{self.filing_id}:{key}".encode()).hexdigest()[:20],

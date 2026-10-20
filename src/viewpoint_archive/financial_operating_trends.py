@@ -427,7 +427,7 @@ def analyze_operating_trends(reports, cutoff, *, policy="annual_interim") -> dic
     market estimates. The workflow owns public-date/source eligibility; this
     function additionally refuses a declared public date beyond ``cutoff``.
     """
-    if policy != "annual_interim":
+    if policy not in {"annual_interim", "range_analysis"}:
         raise ValueError("不支持的跨期经营分析类型")
     if len(reports) > 14:
         raise ValueError("跨期经营分析最多接入十四份已选定财报，未静默截取材料")

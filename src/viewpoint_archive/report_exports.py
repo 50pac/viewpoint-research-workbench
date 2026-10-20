@@ -97,6 +97,26 @@ def report_rows(snapshot, *, presentation=False):
         rows.append(row)
 
     financial = snapshot.get("financial_result") or {}
+    selected_range = financial.get("range_analysis") or {}
+    if selected_range:
+        spec = snapshot.get("analysis_spec") or {}
+        add("范围与未完成事项", "范围说明", "资料范围与自动对照",
+            "资料范围与自动对照：材料发布日期从" + str(spec.get("material_start") or "未限定起日") + "至"
+            + str(spec.get("material_end") or snapshot.get("cutoff", "")) + "；已读取"
+            + str(len(financial.get("reports", []))) + "份财报；自动组织"
+            + str(len(selected_range.get("pairs", []))) + "组期间对照。")
+        for group in selected_range.get("material_groups", []):
+            titles = [((snapshot.get("sources") or {}).get(identifier) or {}).get("title", "期间待识别的财报")
+                      for identifier in group.get("document_ids", [])]
+            add("范围与未完成事项", "范围说明", "自动整理", group["label"] + "（按报告期从早到晚）：" + "；".join(titles))
+        for gap in selected_range.get("gaps", []):
+            add("范围与未完成事项", "待补充", "资料范围缺口", gap)
+        period = financial.get("period_analysis") or {}
+        if period:
+            add("范围与未完成事项", "范围说明", "期间经营分析口径", "期间经营分析口径：" + period.get("scope", ""))
+    for gap in (financial.get("period_analysis") or {}).get("gaps", []):
+        add("范围与未完成事项", "待补充", "期间经营分析缺口",
+            str(gap.get("angle", "经营分析")) + "：" + str(gap.get("reason", "证据尚未齐备")))
     for row in financial.get("conclusions", []):
         intervals = [value.get("interval") or {"start": value.get("start", ""), "end": value.get("end", "")}
                      for value in row.get("values", []) if value.get("interval") or value.get("end")]

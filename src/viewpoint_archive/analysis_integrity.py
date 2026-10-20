@@ -7,6 +7,7 @@ The caller supplies already source-checked, task-canonicalized Documents.
 from __future__ import annotations
 
 import json
+from decimal import Decimal, localcontext
 
 from .domain import Document, Quote, VerifiedQuote, text_digest, verify_quote
 from .financial_dimensions import DimensionValue
@@ -25,6 +26,96 @@ def _projection(assessment):
             "remaining": reused.get("unproven_components", []), "conclusion": assessment.get("explanation", "")}
 
 
+def _validate_range_groups(financial, spec, raw_values):
+    from .financial_dimensions import _filing
+    from .financial_range_analysis import build_comparison_card, build_range_plan
+
+    saved = financial.get("range_analysis")
+    if spec.get("financial_comparison_type") != "range_analysis":
+        if saved:
+            raise ValueError("范围对照结果不属于本次分析方式")
+        return
+    if not isinstance(saved, dict):
+        raise ValueError("范围分析缺少已归档的选材与对照计划")
+    reports = financial.get("reports", []) + financial.get("supporting_reports", [])
+    expected = build_range_plan(reports)
+    if saved.get("rules_sha256") == expected.get("rules_sha256"):
+        if any(saved.get(key) != value for key, value in expected.items() if key != "gaps"):
+            raise ValueError("范围对照计划与本次原件期间不一致")
+        if not set(expected.get("gaps", [])) <= set(saved.get("gaps", [])):
+            raise ValueError("范围对照缺少原计划中的版本或期间警示")
+    pairs, groups = saved.get("pairs", []), saved.get("comparison_groups", [])
+    if len(pairs) != len(groups) or any(any(group.get(key) != value for key, value in pair.items())
+                                      for pair, group in zip(pairs, groups)):
+        raise ValueError("范围对照组与已归档计划不一致")
+    by_id = {row["document_id"]: row for row in reports}
+    cards = [card for card in financial.get("conclusions", []) if card.get("fact_type") == "selected_financial_comparison"]
+    expected_cards = []
+    for group_index, group in enumerate(groups):
+        if group.get("status") != "completed":
+            if not group.get("error"):
+                raise ValueError("未完成的范围对照缺少原因")
+            continue
+        old_id, new_id = group["old_document_id"], group["new_document_id"]
+        if old_id not in by_id or new_id not in by_id:
+            raise ValueError("范围对照引用了未选原件")
+        old_filing, new_filing = by_id[old_id]["filing_id"], by_id[new_id]["filing_id"]
+        if (group.get("old_filing_id") != old_filing or group.get("new_filing_id") != new_filing
+                or old_filing[:6] != new_filing[:6] or old_filing[11:] != new_filing[11:]
+                or old_filing[7:11] >= new_filing[7:11]):
+            raise ValueError("范围对照期间或证券主体不匹配")
+        comparison = group.get("comparison", {})
+        if (comparison.get("old_intake_id") != by_id[old_id].get("intake_id")
+                or comparison.get("new_intake_id") != by_id[new_id].get("intake_id")
+                or comparison.get("cutoff") != spec.get("cutoff")):
+            raise ValueError("范围对照的准备记录或截止日不一致")
+        for index, row in enumerate(comparison.get("comparisons", [])):
+            for side, identifier in (("old", old_id), ("new", new_id)):
+                value = row.get(side)
+                if value and raw_values.get((identifier, value.get("observation_id"))) != _canonical(value):
+                    raise ValueError("范围对照金额不属于对应原件")
+                if value:
+                    start, end = _filing(by_id[identifier]["filing_id"])
+                    if (value.get("metric") != row.get("metric") or value.get("scope") != "consolidated"
+                            or value.get("end") != str(end)
+                            or value.get("temporal") == "duration" and value.get("start") != str(start)):
+                        raise ValueError("范围对照没有使用该指标对应的本期原格")
+            category = "possible_change"
+            if row.get("status") == "calculated":
+                if not row.get("old") or not row.get("new") or row.get("gaps"):
+                    raise ValueError("已计算的范围对照仍存在来源缺口")
+                old_value, new_value = row["old"], row["new"]
+                if any(old_value.get(key) != new_value.get(key) for key in ("scope", "currency", "adjustment", "temporal")):
+                    raise ValueError("范围对照的主体、币种或重述口径不一致")
+                comparative_values = by_id[new_id].get("dimensions", {}).get("values", [])
+                if any(all(value.get(key) == old_value.get(key) for key in
+                           ("metric", "scope", "currency", "temporal", "start", "end"))
+                       and Decimal(value["amount_cny"]) != Decimal(old_value["amount_cny"])
+                       for value in comparative_values):
+                    raise ValueError("范围对照跳过了新报告的同期间版本冲突")
+                with localcontext() as context:
+                    context.prec = 34
+                    old, new = Decimal(row["old"]["amount_cny"]), Decimal(row["new"]["amount_cny"])
+                    difference = new - old
+                    change = str((new / old - 1) * 100) if old > 0 else None
+                    if row.get("difference_cny") != str(difference) or row.get("change_pct") != change:
+                        raise ValueError("范围对照差额或增幅与原格重算不一致")
+                category = "confirmed_change" if difference != 0 else "unchanged"
+            rebuilt = build_comparison_card(group, comparison, row, group_index, index,
+                source_sha256=by_id[new_id]["source_sha256"], cutoff=spec["cutoff"])
+            expected_cards.append((f"range-comparison-{group_index}-{index}", row, [old_id, new_id], category, rebuilt))
+    if len(cards) != len(expected_cards) or len({card.get("id") for card in cards}) != len(cards):
+        raise ValueError("范围对照分类结论数量与原计算不一致")
+    indexed = {card["id"]: card for card in cards}
+    for identity, row, identifiers, category, rebuilt in expected_cards:
+        card = indexed.get(identity, {})
+        if (card.get("comparison") != row or card.get("comparison_document_ids") != identifiers
+                or card.get("category") != category):
+            raise ValueError("范围对照分类结论与对应原件不一致")
+        if saved.get("rules_sha256") == expected.get("rules_sha256") and card != rebuilt:
+            raise ValueError("范围对照分类结论的展示文字、公式或来源与原计算不一致")
+
+
 def validate_operating_period_analysis(snapshot, docs):
     """Verify multi-source quarterly arithmetic independently of single-file cards."""
     from .financial_operating_trends import analyze_operating_trends, rules_digest
@@ -32,11 +123,15 @@ def validate_operating_period_analysis(snapshot, docs):
     financial = snapshot.get("financial_result") or {}
     period = financial.get("period_analysis")
     if not period:
+        if ((snapshot.get("analysis_spec") or {}).get("financial_comparison_type") == "range_analysis"
+                and snapshot.get("status") == "completed" and financial.get("reports")):
+            raise ValueError("已完成的范围分析缺少经营计算与复核记录")
         return
     spec = snapshot.get("analysis_spec") or {}
     if (period.get("schema_version") != "financial-operating-trends-v1"
-            or period.get("policy") != "annual_interim" or period.get("cutoff") != snapshot.get("cutoff")
-            or spec.get("financial_comparison_type") != "annual_interim"):
+            or period.get("policy") not in {"annual_interim", "range_analysis"}
+            or period.get("cutoff") != snapshot.get("cutoff")
+            or spec.get("financial_comparison_type") != period.get("policy")):
         raise ValueError("年度与季度经营分析的任务范围或规则版本不一致")
     reports = financial.get("reports", []) + financial.get("supporting_reports", [])
     primary_ids = set(spec.get("financial_document_ids", []))
@@ -65,6 +160,7 @@ def validate_operating_period_analysis(snapshot, docs):
             if value.pdf_sha256 != source.sha256 or value.filing_id != report.get("filing_id"):
                 raise ValueError("经营分析输入原格与所属财报不一致")
             raw_values[identifier, value.observation_id] = _canonical(raw)
+    _validate_range_groups(financial, spec, raw_values)
     indexed = {row.get("id"): row for row in financial.get("conclusions", [])}
     projected = [row for row in financial.get("conclusions", []) if row.get("fact_type") == "financial_operating_context"]
     cards = period.get("cards", [])
@@ -83,7 +179,8 @@ def validate_operating_period_analysis(snapshot, docs):
             checked.append(raw)
         if card.get("inputs") != checked:
             raise ValueError("经营分析卡片的公式输入与来源金额不一致")
-    if period.get("rules_sha256") == rules_digest() and period != analyze_operating_trends(reports, snapshot["cutoff"]):
+    if period.get("rules_sha256") == rules_digest() and period != analyze_operating_trends(
+            reports, snapshot["cutoff"], policy=period["policy"]):
         raise ValueError("经营分析与同版本原格重算结果不一致")
 
 

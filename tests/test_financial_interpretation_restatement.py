@@ -36,6 +36,7 @@ def test_same_report_current_and_restated_comparatives_produce_gross_and_profit_
         assert {v["adjustment"] for v in finding["inputs"]} == {"not_stated", "restated"}
         assert {v["pdf_sha256"] for v in finding["inputs"]} == {result.pdf_sha256}
         assert any("采用本份报告已重述" in text and "跨版本冲突已解除" in text for text in finding["limitations"])
+        assert finding["conclusion"].startswith("按本报告重述后的比较口径，")
     assert "44.44%" in findings["gross_margin_relationship"]["conclusion"]
     assert "40.00%" in findings["gross_margin_relationship"]["conclusion"]
     quality = findings["parent_profit_quality"]

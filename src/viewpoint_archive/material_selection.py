@@ -11,7 +11,8 @@ from datetime import date
 
 from .temporal_material_plan import filing_period, period_end
 
-FINANCIAL_COMPARISON_TYPES = {"auto", "same_annual", "same_interim", "annual_interim"}
+FINANCIAL_COMPARISON_TYPES = {"auto", "same_annual", "same_interim", "annual_interim", "range_analysis"}
+MAX_RANGE_FINANCIAL = 14
 RESEARCH_SELECTION_TYPES = {"default", "latest_nearby"}
 
 
@@ -108,6 +109,10 @@ def research_candidates(candidates):
 def compatible_financial_period(period, anchor, comparison_type="auto"):
     if not period or not anchor:
         return False
+    if comparison_type == "range_analysis":
+        # Eligibility does not establish numeric comparability.  Keep each
+        # declared period for the downstream duration and version checks.
+        return True
     if comparison_type == "annual_interim":
         if anchor[1] == "FY":
             return period[0] == anchor[0] + 1 and period[1] != "FY"
@@ -124,15 +129,20 @@ def recommend_materials(candidates, comparison_type="auto", count=2, *, kind=Non
     """Return an auditable recommendation without downloading or parsing sources."""
     if comparison_type not in FINANCIAL_COMPARISON_TYPES:
         raise ValueError("未知财报比较类型")
-    if type(count) is not int or count < 1 or count > 6:
-        raise ValueError("推荐资料数量须为一至六份")
     rows = [material_row(value) for value in candidates]
     kind = kind or (rows[0].get("kind", "disclosure") if rows else "disclosure")
+    maximum = MAX_RANGE_FINANCIAL if comparison_type == "range_analysis" and kind == "disclosure" else 6
+    if type(count) is not int or not 1 <= count <= maximum:
+        raise ValueError(f"推荐资料数量须为一至{maximum}份")
     ordered = research_candidates(rows) if kind == "report" else financial_candidates(rows, comparison_type)
     chosen, gaps = [], []
     if ordered:
         if kind == "report":
             chosen = ordered[:count]
+        elif comparison_type == "range_analysis":
+            chosen = ordered[:count]
+            if len(ordered) > count:
+                gaps.append(f"范围内有{len(ordered)}份有效财报，本次最多选{count}份；其余{len(ordered) - count}份未纳入，未覆盖部分可缩小日期范围后另建分析。")
         elif comparison_type == "annual_interim":
             year = operating_year(ordered)
             latest_interim = next((row for row in ordered if declared_period(row)[0] == year
@@ -156,7 +166,7 @@ def recommend_materials(candidates, comparison_type="auto", count=2, *, kind=Non
                 if compatible_financial_period(period, anchor, comparison_type):
                     chosen.append(row)
                     anchor = period
-    if len(chosen) < count:
+    if len(chosen) < count and not (kind == "disclosure" and comparison_type == "range_analysis"):
         gaps.append("同类且最近的完整材料不足；不混用年度、半年度、第一季度和前三季度累计口径。" if kind != "report"
                     else "范围内可用研报不足，按实际篇数解读，不制造前后变化。")
     reasons = {}
@@ -166,6 +176,8 @@ def recommend_materials(candidates, comparison_type="auto", count=2, *, kind=Non
             reason = "公开日期最新的研报" if index == 0 else ("与最新研报同类且公开日期最近" if same else "同类资料不足，补充其他近期研报")
         elif comparison_type == "annual_interim":
             reason = "最新可用季报，作为运营年度观察锚点" if declared_period(row)[1] != "FY" else "运营年度之前的完整年报基线"
+        elif comparison_type == "range_analysis":
+            reason = "范围内最新报告期，保留原始期间口径" if index == 0 else "范围内其余财报，保留原始期间及版本，不直接混作同比"
         else:
             reason = "最新可用报告期的同类财报" if index == 0 else "最近上一可比年度的同类财报"
         reasons[row["id"]] = reason
@@ -174,7 +186,9 @@ def recommend_materials(candidates, comparison_type="auto", count=2, *, kind=Non
             "materials": [{"id": row["id"], "title": row.get("title", ""),
                 "published_at": row["published_at"], "report_period": row.get("report_period", ""),
                 "period_end": row.get("period_end", ""), "reason": reasons[row["id"]]} for row in chosen],
-            "gaps": list(dict.fromkeys(gaps))}
+            "gaps": list(dict.fromkeys(gaps)),
+            **({"unselected_ids": [row["id"] for row in ordered if row["id"] not in reasons]}
+               if comparison_type == "range_analysis" and kind == "disclosure" else {})}
 
 
 def recommend_document_ids(documents, comparison_type="auto", count=2, kind="disclosure"):

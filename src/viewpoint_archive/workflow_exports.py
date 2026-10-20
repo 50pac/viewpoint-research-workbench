@@ -8,8 +8,12 @@ def result_sections(snapshot):
     sections = []
     financial = snapshot.get("financial_result") or {}
     period = financial.get("period_analysis") or {}
+    selected_range = financial.get("range_analysis") or {}
+    if selected_range:
+        sections.append(("资料范围与自动对照", [pair.get("label", "") for pair in selected_range.get("pairs", [])]))
+        sections.append(("资料范围待补充依据", list(selected_range.get("gaps", []))))
     if period:
-        sections.append(("年度与季度经营分析口径", [period.get("scope", "")]))
+        sections.append(("期间经营分析口径" if selected_range else "年度与季度经营分析口径", [period.get("scope", "")]))
         sections.append(("季度序列", [f"{row['year']}年第{row['quarter']}季度{row['label']}：{row['amount_cny']}元；{row['formula']}"
             for row in period.get("quarterly_series", [])]))
         sections.append(("经营分析待补充依据", [row.get("angle", "") + "：" + row.get("reason", "")

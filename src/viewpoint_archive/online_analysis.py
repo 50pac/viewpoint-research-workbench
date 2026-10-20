@@ -20,9 +20,10 @@ import httpx
 
 from .company_sources import Candidate, Company, MaterialDiscovery, download_candidate
 from .domain import DocumentMeta
-from .limits import MAX_BATCH_BYTES
+from .limits import MAX_BATCH_BYTES, hash_file, validate_file_size
 from .material_selection import (
     FINANCIAL_COMPARISON_TYPES,
+    MAX_RANGE_FINANCIAL,
     RESEARCH_SELECTION_TYPES,
     compatible_financial_period,
     financial_candidates,
@@ -70,21 +71,81 @@ def _normalize(supplied):
         if start > end:
             raise ValueError("资料检索开始日期晚于截止日期")
         starts[key] = str(start)
-    financial_count, report_count = int(spec.get("financial_count", 2)), int(spec.get("report_count", 2))
     comparison = spec.get("financial_comparison_type", "auto")
+    financial_count = int(spec.get("financial_count", MAX_RANGE_FINANCIAL if comparison == "range_analysis" else 2))
+    report_count = int(spec.get("report_count", 2))
     research_selection = spec.get("research_selection", "latest_nearby")
     if comparison not in FINANCIAL_COMPARISON_TYPES:
         raise ValueError("请选择有效的财报比较类型")
     if research_selection not in RESEARCH_SELECTION_TYPES:
         raise ValueError("请选择有效的研报选材方式")
     financial_only_synthesis = spec["mode"] == "comprehensive" and comparison == "annual_interim"
-    if financial_count not in {1, 2} or not (0 if financial_only_synthesis else 1) <= report_count <= 6:
-        raise ValueError("财报最多选两份，研报最多选六份")
-    if comparison == "annual_interim" and (spec["mode"] != "comprehensive" or financial_count != 2):
-        raise ValueError("年度与季报经营研判请使用综合分析，并计划选取两份财报")
+    financial_maximum = MAX_RANGE_FINANCIAL if comparison == "range_analysis" else 2
+    explicit = None
+    if "selected_candidates" in spec:
+        manifest = spec["selected_candidates"]
+        if not isinstance(manifest, dict) or set(manifest) - {"disclosure", "report"}:
+            raise ValueError("请提交用户勾选的财报与研报资料清单")
+        explicit, candidate_ids = {"disclosure": [], "report": []}, set()
+        for kind in explicit:
+            chosen = manifest.get(kind, [])
+            if not isinstance(chosen, list) or len(chosen) > (financial_maximum if kind == "disclosure" else 6):
+                raise ValueError("勾选资料须为有界列表，财报最多14份、研报最多6份")
+            for raw in chosen:
+                try:
+                    candidate = Candidate(**_mapping(raw))
+                    if any(not isinstance(getattr(candidate, key), str) for key in
+                           ("id", "company_id", "company_name", "code", "exchange", "kind", "title",
+                            "period", "published_at", "institution", "source_url")):
+                        raise ValueError("候选资料文字字段无效")
+                    published = date.fromisoformat(candidate.published_at)
+                except (ValueError, TypeError, KeyError) as error:
+                    raise ValueError("勾选候选资料字段或公开日期无效，请重新搜索确认") from error
+                start = date.fromisoformat(starts["financial_start" if kind == "disclosure" else "report_start"])
+                period = _filing_period(candidate) if kind == "disclosure" else None
+                if (not isinstance(candidate.id, str) or not candidate.id.strip() or candidate.id in candidate_ids
+                        or candidate.company_id != f'{company["exchange"]}:{company["code"]}'
+                        or candidate.code != company["code"] or candidate.exchange != company["exchange"]
+                        or candidate.source_code and candidate.source_code != company["code"]
+                        or candidate.company_name not in {company["name"], company["short_name"]}
+                        or candidate.kind != kind or not start <= published <= end
+                        or candidate.fulltext_available is False or not candidate.source_url
+                        or not isinstance(candidate.institution, str) or not candidate.institution.strip()
+                        or kind == "disclosure" and not period):
+                    raise ValueError("勾选资料存在重复编号、公司、期间、日期或全文状态不符，请重新搜索确认")
+                if period:
+                    from .temporal_material_plan import period_end
+                    if period_end(period) > published:
+                        raise ValueError("勾选财报公开日期早于报告期结束日")
+                candidate_ids.add(candidate.id)
+                explicit[kind].append(asdict(candidate))
+        local = {}
+        for key in ("financial_document_ids", "report_document_ids", "supporting_document_ids"):
+            identifiers = spec.get(key, [])
+            if (not isinstance(identifiers, list) or any(not isinstance(value, str) or not value.strip() for value in identifiers)
+                    or len(identifiers) != len(set(identifiers))):
+                raise ValueError("本地选材编号须为不重复的有效列表")
+            local[key] = list(identifiers)
+        all_local = sum(local.values(), [])
+        if len(all_local) != len(set(all_local)) or len(local["supporting_document_ids"]) > 12:
+            raise ValueError("本地材料不能重复选择，辅助资料最多12份")
+        financial_count = len(explicit["disclosure"]) + len(local["financial_document_ids"])
+        report_count = len(explicit["report"]) + len(local["report_document_ids"])
+        if (financial_count > financial_maximum or report_count > 6
+                or spec["mode"] == "financial" and (not financial_count or report_count)
+                or spec["mode"] == "research" and (financial_count or not report_count)
+                or spec["mode"] == "comprehensive" and (not financial_count or not report_count)):
+            raise ValueError(f"请按分析模式勾选资料；线上与本地合计财报最多{financial_maximum}份、研报最多6份")
+    else:
+        if not 1 <= financial_count <= financial_maximum or not (0 if financial_only_synthesis else 1) <= report_count <= 6:
+            raise ValueError(f"财报请选择一至{financial_maximum}份，研报最多选六份")
+        if comparison == "annual_interim" and (spec["mode"] != "comprehensive" or financial_count != 2):
+            raise ValueError("年度与季报经营研判请使用综合分析，并计划选取两份财报")
     normalized = {"request_id": request, "mode": spec["mode"], "company": company,
             "cutoff": str(cutoff), "end_date": str(end), **starts,
             "financial_count": financial_count, "report_count": report_count}
+    if explicit is not None:
+        normalized.update(selected_candidates=explicit, **local)
     # Do not append defaults to old specifications: their persisted request
     # fingerprints must remain identical when a client retries after upgrade.
     for key in ("material_start", "material_end", "financial_comparison_type", "research_selection"):
@@ -167,6 +228,10 @@ class OnlineAnalysisManager:
 
     def _save(self, job):
         job["updated_at"] = _now()
+        if job.get("explicit_selection_summary") is not None:
+            job["explicit_selection_summary"].update(
+                remote_ready=sum(len(ids) for ids in job.get("selected_remote_document_ids", {}).values()),
+                local_ready=len(job.get("selected_local_materials", [])))
         with self.archive._db() as db:
             db.execute("UPDATE online_analysis_jobs SET status=?,value=? WHERE id=?",
                        (job["status"], _json(job), job["id"]))
@@ -288,6 +353,60 @@ class OnlineAnalysisManager:
             self._save(job)
         return [Candidate(**value) for value in job["candidates"][kind]]
 
+    def _selected_local(self, job, deadline):
+        """Verify only the originals explicitly checked in the local library."""
+        spec = job["spec"]
+        keys = ("financial_document_ids", "report_document_ids", "supporting_document_ids")
+        selected = {key: list(spec.get(key, [])) for key in keys}
+        identifiers = sum(selected.values(), [])
+        if not identifiers:
+            return selected
+        documents = {doc.id: doc for doc in self.archive.documents(ids=identifiers)}
+        financial, reports, rows = len(spec["selected_candidates"]["disclosure"]), len(spec["selected_candidates"]["report"]), []
+        for identifier in identifiers:
+            self._checkpoint(job["id"], deadline)
+            doc = documents.get(identifier)
+            if doc is None:
+                raise ValueError("所选本地资料不存在或尚未解析完成，请重新确认清单")
+            meta = doc.meta
+            if (meta.company not in {spec["company"]["name"], spec["company"]["short_name"]}
+                    or meta.published_at is None or meta.date_conflict
+                    or not date.fromisoformat(spec["financial_start" if meta.kind == "disclosure" else "report_start"])
+                           <= meta.published_at <= date.fromisoformat(spec["end_date"])
+                    or identifier in selected["financial_document_ids"] and meta.kind != "disclosure"
+                    or identifier in selected["report_document_ids"] and meta.kind != "report"):
+                raise ValueError("所选本地资料的公司、类型或公开日期不在本次确认范围内")
+            financial += meta.kind == "disclosure"
+            reports += meta.kind == "report"
+            if meta.kind == "disclosure":
+                period = _filing_period(meta)
+                from .temporal_material_plan import period_end
+                if period and period_end(period) > meta.published_at:
+                    raise ValueError("本地财报公开日期早于报告期结束日")
+            source = self.archive.source_path(doc)
+            if not source.is_file():
+                raise ValueError("所选本地原件缺失，尚未开始分析；请恢复原件或重新上传后确认清单")
+            size = source.stat().st_size
+            validate_file_size(size)
+            job["selected_bytes"] += size
+            if job["selected_bytes"] > MAX_BATCH_BYTES:
+                raise ValueError("本次勾选本地与网上资料合计超过1GB，尚未开始分析；请减少资料或缩小范围。")
+            rows.append({"document_id": identifier, "title": meta.title, "kind": meta.kind,
+                         "published_at": str(meta.published_at), "sha256": doc.sha256, "bytes": size})
+        if financial > MAX_RANGE_FINANCIAL or reports > 6:
+            raise ValueError("本地与网上勾选合计财报最多14份、研报最多6份（含辅助资料）")
+        if len({row["sha256"] for row in rows}) != len(rows):
+            raise ValueError("本地清单中有重复原件，请保留一份；不将重复文件当作独立材料")
+        for row in rows:
+            self._checkpoint(job["id"], deadline)
+            if hash_file(self.archive.source_path(documents[row["document_id"]]),
+                         cancelled=lambda: self._cancelled(job["id"])) != row["sha256"]:
+                raise ValueError("所选本地原件指纹不符，尚未开始分析，请恢复原件后重试")
+        job["selected_local_materials"] = rows
+        job["selected_source_hashes"] = [row["sha256"] for row in rows]
+        self._save(job)
+        return selected
+
     def _download_with_retry(self, job, material, candidate, deadline):
         for attempt in range(1, 4):
             self._checkpoint(job["id"], deadline)
@@ -339,6 +458,8 @@ class OnlineAnalysisManager:
                     raise ValueError("下载原文的公司或资料类型与所选目标不一致")
                 if metadata.published_at is None or metadata.date_conflict:
                     raise ValueError("原文发布日期缺失或与目录冲突，未进入分析")
+                if "selected_candidates" in job["spec"] and str(metadata.published_at) != candidate.published_at:
+                    raise ValueError(f"原文核验后的公开日由{candidate.published_at}变为{metadata.published_at}，请重新确认勾选清单；未自动接受日期变化")
                 if not date.fromisoformat(job["spec"]["financial_start" if candidate.kind == "disclosure" else "report_start"]) <= metadata.published_at <= date.fromisoformat(job["spec"]["end_date"]):
                     raise ValueError("原文核验后的发布日期超出本次资料范围或历史截止日")
                 if candidate.kind == "disclosure" and _filing_period(candidate) != _filing_period(metadata):
@@ -388,7 +509,12 @@ class OnlineAnalysisManager:
             return None
 
     def _collect(self, job, kind, count, deadline):
-        candidates = self._search(job, kind, deadline)
+        explicit = "selected_candidates" in job["spec"]
+        candidates = ([Candidate(**raw) for raw in job["spec"]["selected_candidates"][kind]] if explicit
+                      else self._search(job, kind, deadline))
+        if explicit:
+            job["candidates"][kind] = [asdict(candidate) for candidate in candidates]
+            self._event(job, "获取已勾选资料", f"仅获取用户已确认的{count}份{'财报' if kind == 'disclosure' else '研报'}，不扩展其他候选。")
         comparison = job["spec"].get("financial_comparison_type", "auto")
         if kind == "disclosure":
             by_id = {candidate.id: candidate for candidate in candidates}
@@ -400,50 +526,79 @@ class OnlineAnalysisManager:
                            and _filing_period(by_id[row["id"]])[1] != "FY"] + [
                     row for row in ordered if _filing_period(by_id[row["id"]]) == (year - 1, "FY")]
             candidates = [by_id[row["id"]] for row in ordered]
-        selected, seen_hashes, main_period, attempted = [], set(), None, 0
+        selected, selected_candidate_ids, main_period, attempted = [], set(), None, 0
+        seen_hashes = set(job.get("selected_source_hashes", [])) if explicit else set()
+        checked_ids = set()
         # A finite candidate budget prevents a stream of broken links extending a run indefinitely.
         for candidate in candidates:
-            if kind == "disclosure" and main_period:
+            if kind == "disclosure" and main_period and not explicit:
                 period = _filing_period(candidate)
                 if not compatible_financial_period(period, main_period, comparison):
                     continue
             if attempted >= max(12, count * 3):
                 break
             attempted += 1
+            checked_ids.add(candidate.id)
             material = self._material(job, candidate, deadline)
             if material is None:
                 continue
             digest = material.get("sha256") or material.get("provenance", {}).get("sha256")
             if material["document_id"] in selected or (digest and digest in seen_hashes):
                 material.update(message="与已选原文重复，未作为独立材料比较")
+                if explicit:
+                    job.setdefault("explicit_selection_failures", []).append({"candidate_id": candidate.id,
+                        "title": candidate.title, "reason": "与已勾选本地或网上原件重复，请保留一份"})
                 self._save(job)
                 continue
             job["selected_bytes"] = job.get("selected_bytes", 0) + material.get("bytes", 0)
             if job["selected_bytes"] > MAX_BATCH_BYTES:
                 raise ValueError("本次选定资料合计超过 1GB，尚未开始分析；原件保留，请减少资料数量后新建分析。")
             selected.append(material["document_id"])
+            selected_candidate_ids.add(candidate.id)
             if digest:
                 seen_hashes.add(digest)
             if kind == "disclosure" and main_period is None:
                 main_period = _filing_period(candidate)
             if len(selected) >= count:
                 break
+        if explicit:
+            job.setdefault("selected_remote_document_ids", {})[kind] = list(selected)
+            job["selected_source_hashes"] = sorted(seen_hashes)
+            job.setdefault("explicit_selection_progress", {})[kind] = {"selected": count, "ready": len(selected)}
+            self._save(job)
+            if len(selected) != count:
+                raise ValueError(f"勾选的{count}份{'财报' if kind == 'disclosure' else '研报'}中仅{len(selected)}份原件就绪；所选清单未完整，尚未转入分析。成功原件与失败原因已保留，可重试；不会改取未勾选资料。")
         label = "完整财报" if kind == "disclosure" else "研报全文"
+        if kind == "disclosure" and comparison == "range_analysis":
+            unchecked = [asdict(candidate) for candidate in candidates if candidate.id not in checked_ids]
+            if unchecked:
+                reason = (f"本次最多选{count}份财报" if len(selected) >= count
+                          else "本次候选下载与核验次数已达安全上限")
+                job["gaps"].append(f"{reason}；目录中另有{len(unchecked)}份候选未核验、未纳入，结论不覆盖全部日期范围内材料。可缩小时间范围另建分析。")
+            job["range_unselected_candidates"] = unchecked
+            failed = [{"candidate_id": row["candidate"]["id"], "title": row["candidate"]["title"],
+                       "reason": row.get("message", "原文未就绪")}
+                      for row in job["materials"] if row.get("candidate", {}).get("id") in checked_ids
+                      and row.get("status") == "failed"]
+            job["range_failed_candidates"] = failed
+            if failed:
+                job["gaps"].append(f"范围内有{len(failed)}份候选下载、解析或原文核验失败，未纳入本次结论；具体资料与失败原因保留在取材记录，可重试或补充上传。")
         if not selected:
             raise ValueError(f"未取得可用的{label}，尚未开始分析。请检查网络、调整日期或上传原件。")
         selected_materials = [row for row in job["materials"] if row.get("document_id") in selected
+                              and row.get("candidate", {}).get("id") in selected_candidate_ids
                               and row.get("status") == "ready"]
         actual_main = next(row for row in selected_materials if row["document_id"] == selected[0])
         expected = candidates[0] if candidates else None
         actual_candidate = Candidate(**actual_main["candidate"])
-        fell_back = expected and (kind == "disclosure" and _filing_period(expected) != _filing_period(actual_candidate)
+        fell_back = not explicit and expected and (kind == "disclosure" and _filing_period(expected) != _filing_period(actual_candidate)
             or kind == "report" and expected.id != actual_candidate.id)
         if fell_back:
             actual_period = _filing_period(actual_candidate) if kind == "disclosure" else None
             period_label = f"{actual_period[0]}{actual_period[1]}" if actual_period else actual_candidate.published_at
             actual_publication = (actual_main.get("metadata") or {}).get("published_at") or actual_candidate.published_at
             job["gaps"].append(f"最新材料《{expected.title}》未取得可用原文，本次实际主材料为《{actual_candidate.title}》（{period_label}，公开日{actual_publication}）；结论不覆盖缺失的最新资料。")
-        if len(selected) < count:
+        if not explicit and len(selected) < count and not (kind == "disclosure" and comparison == "range_analysis"):
             reason = ("未取得最新季报及其上一完整年度年报，不以其他年份替代，也不将年报与季报直接作同比"
                       if comparison == "annual_interim" else "同类型跨年的可比财报不足，不将季度与年度混作同比") if kind == "disclosure" else "其余候选未取得或核验通过全文"
             job["gaps"].append(f"计划 {count} 份{label}，实际可用 {len(selected)} 份；{reason}。已按实际资料开展分析。")
@@ -457,6 +612,11 @@ class OnlineAnalysisManager:
         # describe the requested count rather than claiming a partial pair works.
         plan["document_ids"] = list(selected)
         plan["requested_count"] = count
+        if kind == "disclosure" and comparison == "range_analysis":
+            plan["unselected_candidates"] = job.get("range_unselected_candidates", [])
+            plan["failed_candidates"] = job.get("range_failed_candidates", [])
+            plan["selection_limit"] = count
+            plan["verified_selected_count"] = len(selected)
         job.setdefault("selection_plans", {})[kind] = plan
         self._save(job)
         return selected
@@ -486,12 +646,19 @@ class OnlineAnalysisManager:
         by_id = {row.id: row for row in candidates}
         used = {row.get("sha256") for row in job["materials"] if row.get("document_id") in financial + reports}
         selected, resolved = [], {}
+        range_analysis = job["spec"].get("financial_comparison_type") == "range_analysis"
+        reference_limit = min(6, MAX_RANGE_FINANCIAL - len(set(financial))) if range_analysis else 6
         for candidate_id in plan["candidate_ids"]:
             self._checkpoint(job["id"], deadline)
-            if len(selected) >= 6:
-                job["warnings"].append("历史参考财报最多补充 6 份；其余期间仍列缺口，可手动补充后重核。")
-                break
-            material = self._material(job, by_id[candidate_id], deadline)
+            existing = next((row for row in job["materials"] if row.get("candidate", {}).get("id") == candidate_id
+                             and row.get("status") == "ready" and row.get("document_id") in financial), None)
+            if len(selected) >= reference_limit and existing is None:
+                job["warnings"].append("本次财报合计最多14份，尚未补证的研报历史期间保留缺口；请缩小日期范围后另建分析。"
+                    if range_analysis else "历史参考财报最多补充 6 份；其余期间仍列缺口，可手动补充后重核。")
+                if not range_analysis:
+                    break
+                continue
+            material = existing or self._material(job, by_id[candidate_id], deadline)
             if not material:
                 continue
             published = (material.get("metadata") or {}).get("published_at")
@@ -578,16 +745,30 @@ class OnlineAnalysisManager:
             self._save(job)
             spec = job["spec"]
             financial, reports = [], []
+            explicit = "selected_candidates" in spec
+            if explicit:
+                job.update(selected_source_hashes=[], selected_remote_document_ids={},
+                           explicit_selection_progress={}, explicit_selection_failures=[], selected_local_materials=[])
+                job["explicit_selection_summary"] = {
+                    "selected_remote": sum(len(rows) for rows in spec["selected_candidates"].values()),
+                    "selected_local": sum(len(spec.get(key, [])) for key in
+                        ("financial_document_ids", "report_document_ids", "supporting_document_ids")),
+                    "remote_ready": 0, "local_ready": 0}
+            local = self._selected_local(job, deadline) if explicit else {}
             if spec["mode"] in {"financial", "comprehensive"}:
-                financial = self._collect(job, "disclosure", spec["financial_count"], deadline)
+                count = len(spec["selected_candidates"]["disclosure"]) if explicit else spec["financial_count"]
+                financial = self._collect(job, "disclosure", count, deadline) if count else []
+                financial = local.get("financial_document_ids", []) + financial
             if spec.get("financial_comparison_type") == "annual_interim" and len(financial) != 2:
                 raise ValueError("未取得完整年报与其下一会计年的季报组合，尚未启动综合经营分析；已保存的原件保留，可补充或重试。")
             if spec["mode"] in {"research", "comprehensive"} and spec["report_count"]:
-                reports = self._collect(job, "report", spec["report_count"], deadline)
-            supporting = []
-            if spec.get("financial_comparison_type") == "annual_interim" and len(financial) == 2:
+                count = len(spec["selected_candidates"]["report"]) if explicit else spec["report_count"]
+                reports = self._collect(job, "report", count, deadline) if count else []
+                reports = local.get("report_document_ids", []) + reports
+            supporting = local.get("supporting_document_ids", [])
+            if not explicit and spec.get("financial_comparison_type") == "annual_interim" and len(financial) == 2:
                 supporting = self._operating_evidence(job, financial, deadline)
-            if reports:
+            if reports and not explicit:
                 try:
                     historical = self._historical_evidence(job, financial, reports, deadline)
                     for source_id in historical:
@@ -606,6 +787,12 @@ class OnlineAnalysisManager:
                 requested_reports = spec["report_count"] if spec["mode"] != "financial" else 0
                 summary = (f"本次联网取材计划财报 {requested_financial} 份、研报 {requested_reports} 份；"
                            f"实际进入分析的全文为财报 {len(financial)} 份、研报 {len(reports)} 份，另有按经营期间或研报时点选择的参考财报 {len(supporting)} 份。")
+                if explicit:
+                    remote_ready = sum(len(ids) for ids in job.get("selected_remote_document_ids", {}).values())
+                    local_ready = len(job.get("selected_local_materials", []))
+                    job["explicit_selection_summary"].update(remote_ready=remote_ready, local_ready=local_ready)
+                    summary = (f"本次仅分析用户勾选资料：主财报{requested_financial}份、研报{requested_reports}份、辅助资料{len(supporting)}份；"
+                               f"其中网上所选原文{remote_ready}份已下载核验，本地所选原件{local_ready}份已核验。不额外检索、替换或补入未勾选材料。")
                 notes = list(dict.fromkeys([summary,
                     *(f"《{row['report_title']}》（{row['report_published_at']}）时点参考：" +
                       ("；".join(f"《{source['title']}》，公开日{source['published_at']}" for source in row["available_sources"])

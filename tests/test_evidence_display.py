@@ -29,6 +29,25 @@ def test_pdf_evidence_keeps_exact_value_and_source_binding_without_object_ids():
     assert value == before
 
 
+def test_nested_comparison_hash_overrides_inherited_new_document_and_unknown_hash_is_unbound():
+    snapshot = {"sources": {
+        "old": {"title": "2025年第一季度报告", "sha256": "old-hash", "format": "pdf"},
+        "new": {"title": "2026年第一季度报告", "sha256": "new-hash", "format": "pdf"}}}
+    value = {"document_id": "new", "pdf_sha256": "new-hash", "comparison": {
+        "old": {"pdf_sha256": "old-hash", "evidence": [{"physical_page": 6, "role": "value", "exact_text": "9,588,018,023.85"}]},
+        "new": {"pdf_sha256": "new-hash", "evidence": [{"physical_page": 6, "role": "value", "exact_text": "8,346,855,665.28"}]}}}
+    before = deepcopy(value)
+    lines = format_evidence(snapshot, value).splitlines()
+    assert any("2025年第一季度报告" in line and "9,588,018,023.85" in line for line in lines)
+    assert any("2026年第一季度报告" in line and "8,346,855,665.28" in line for line in lines)
+    assert not any("2026年第一季度报告" in line and "9,588,018,023.85" in line for line in lines)
+    value["comparison"]["old"]["pdf_sha256"] = "unregistered-hash"
+    unknown = next(line for line in format_evidence(snapshot, value).splitlines() if "9,588,018,023.85" in line)
+    assert "指纹未匹配" in unknown and "2026年" not in unknown and "2025年" not in unknown
+    value["comparison"]["old"]["pdf_sha256"] = "old-hash"
+    assert value == before
+
+
 def test_native_locations_stay_native_and_nested_coordinates_never_print_as_dictionaries():
     snapshot = {"sources": {"x": {"title": "经营明细", "format": "xlsx"}, "w": {"title": "管理层说明", "format": "docx"},
                             "t": {"title": "访谈纪要", "format": "txt"}}}

@@ -99,10 +99,13 @@ def format_period(value):
 
 def _source(snapshot, document_id=None, digest=None):
     sources = (snapshot or {}).get("sources") or {}
+    if digest:
+        # A nested old-side value can inherit the new-side document ID.
+        # Its immutable fingerprint is the stronger binding; unknown hashes
+        # must not silently fall back to that inherited document.
+        return next((row for row in sources.values() if row.get("sha256") == digest), {})
     if document_id in sources:
         return sources[document_id]
-    if digest:
-        return next((row for row in sources.values() if row.get("sha256") == digest), {})
     return {}
 
 
@@ -276,7 +279,8 @@ def format_evidence(snapshot, value):
             source = _source(snapshot, document_id, digest)
             location = _native_location(item, source)
             if location:
-                title = source.get("title") or item.get("title") or format_document(document_id, snapshot)
+                title = ("来源文档（指纹未匹配）" if digest and not source else
+                         source.get("title") or item.get("title") or format_document(document_id, snapshot))
                 text = str(title) + " · " + location
                 if item.get("role") == "value" and item.get("exact_text") is not None:
                     text += " · 原格值 " + str(item["exact_text"])

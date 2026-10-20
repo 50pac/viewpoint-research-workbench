@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 
 from test_report_exports import report_fixture
 
-from viewpoint_archive.reading_brief import build_reading_brief
+from viewpoint_archive.reading_brief import _locators, build_reading_brief
 from viewpoint_archive.report_exports import export_report, report_rows
 from viewpoint_archive.report_presentation import build_report_model
 
@@ -68,3 +68,20 @@ def test_native_locations_do_not_invent_pdf_pages_for_spreadsheets():
     locations = [locator for item in brief["findings"] for locator in item["locators"]]
     assert any("单元格 B2:C2" in value for value in locations)
     assert not any("PDF物理页" in value for value in locations)
+
+
+def test_locator_preview_represents_each_source_without_losing_evidence_or_reordering_one_source():
+    evidence = [{"ref": f"E{index}", "text": f"{source} · 第 {page} 页（PDF物理页） · 原格值 100"}
+                for index, (source, page) in enumerate((("S02", 6), ("S02", 3), ("S02", 1),
+                                                       ("S01", 6), ("S01", 3), ("S01", 1)), 1)]
+    model = {"evidence": evidence}
+    before = deepcopy(model)
+    refs = [item["ref"] for item in evidence]
+    values = _locators(model, refs)
+    assert values[:2] == ["S02 · 第 6 页（PDF物理页）", "S01 · 第 6 页（PDF物理页）"]
+    assert len(values) == 6 and len(set(values)) == 6
+    assert values[2:] == ["S02 · 第 3 页（PDF物理页）", "S02 · 第 1 页（PDF物理页）",
+                          "S01 · 第 3 页（PDF物理页）", "S01 · 第 1 页（PDF物理页）"]
+    assert _locators(model, refs[:3]) == ["S02 · 第 6 页（PDF物理页）", "S02 · 第 3 页（PDF物理页）",
+                                        "S02 · 第 1 页（PDF物理页）"]
+    assert model == before

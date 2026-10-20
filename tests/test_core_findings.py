@@ -37,6 +37,32 @@ def test_alias_and_independent_corroboration_count_as_one_without_losing_evidenc
     assert len(build_report_model(sample)["sections"][0]["rows"]) == 3
 
 
+def test_cross_original_comparison_displays_both_periods_without_changing_counting_target():
+    row = conclusion("cash")
+    row.pop("current_period")
+    row["values"] = [{"metric": "cash", "start": f"{year}-03-31", "end": f"{year}-03-31",
+                       "amount_cny": amount, "pdf_sha256": source, "currency": "CNY"}
+                      for year, amount, source in (("2025", "9588018023.85", "old"), ("2026", "8346855665.28", "a"))]
+    row["comparison"] = dict(zip(("old", "new"), deepcopy(row["values"]), strict=True))
+    sample = snapshot([row])
+    before = deepcopy(sample)
+    result = build_result_editorial(sample)
+    assert "上期：2025-03-31；本期：2026-03-31" == result["core_findings"][0]["period"]
+    assert result["core_findings"][0]["target_scope"] == "historical"  # target filing is H1
+    assert sample == before
+    row["comparison"]["old"]["pdf_sha256"] = "a"
+    same_report = build_result_editorial(snapshot([row]))["core_findings"][0]["period"]
+    assert same_report == "2026-03-31 至 2026-03-31"
+
+
+def test_legacy_non_mapping_comparison_does_not_change_period_or_raise():
+    baseline = build_result_editorial(snapshot([conclusion()]))["core_findings"][0]["period"]
+    for legacy in ("原文比较", ["old", "new"], {"old": "旧侧记录", "new": []}):
+        row = conclusion()
+        row["comparison"] = legacy
+        assert build_result_editorial(snapshot([row]))["core_findings"][0]["period"] == baseline
+
+
 def test_different_metrics_periods_values_currency_and_relationships_never_merge():
     rows = [conclusion(), conclusion("parent_profit"), conclusion(period="2025"), conclusion(amount="121"), conclusion(derived=True)]
     foreign = conclusion()

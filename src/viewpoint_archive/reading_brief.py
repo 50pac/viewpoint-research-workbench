@@ -57,7 +57,18 @@ def _locators(model, refs):
             location = (source[0] + " · " if source else "") + "完整原文定位见完整附录版 " + ref
         if location and location not in values:
             values.append(location)
-    return values
+    # Short renderers show only the first few locators. Represent each bound
+    # original before adding more pages from the same source; retain every
+    # locator and leave single-source evidence in its existing order.
+    first, remainder, seen = [], [], set()
+    for location in values:
+        source = re.match(r"S\d+\b", location)
+        if source and source[0] not in seen:
+            seen.add(source[0])
+            first.append(location)
+        else:
+            remainder.append(location)
+    return first + remainder if len(seen) > 1 else values
 
 
 def _card(item, row_by_ref, model):

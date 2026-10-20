@@ -132,6 +132,24 @@ def finding_metadata(raw, module, snapshot, *, kind="", period="", inherited_per
     if endpoints:
         endpoint = max(endpoints)
         target_period = next((row.get("start", "") + " 至 " + row["end"] for row in current_intervals if row.get("end") == endpoint), target_period)
+    # Counting targets the current endpoint, but the reading card must retain
+    # both periods of an explicit comparison between different originals.
+    display_period = ""
+    comparison = raw.get("comparison")
+    comparison = comparison if isinstance(comparison, Mapping) else {}
+    old, new = comparison.get("old"), comparison.get("new")
+    old = old if isinstance(old, Mapping) else {}
+    new = new if isinstance(new, Mapping) else {}
+    if (old.get("pdf_sha256") and new.get("pdf_sha256")
+            and old["pdf_sha256"] != new["pdf_sha256"]):
+        def side_period(value):
+            interval = value.get("interval")
+            interval = interval if isinstance(interval, Mapping) else value
+            start, end = interval.get("start"), interval.get("end")
+            return f"{start} 至 {end}" if start and end and start != end else str(end or start or "")
+        before, after = side_period(old), side_period(new)
+        if before and after and before != after:
+            display_period = f"上期：{before}；本期：{after}"
     claim_kind = raw.get("claim_kind") or claim.get("kind") or ""
     derived = module in {"财务维度", "财务关系研判"} or kind == "financial_interpretation" or len(metrics) > 1 or str(raw.get("id", "")).startswith(("financial-insight-", "financial-ratio-"))
     fact_kind = ("derived" if derived else "forecast" if kind == "forecast" or claim_kind == "forecast"
@@ -155,7 +173,7 @@ def finding_metadata(raw, module, snapshot, *, kind="", period="", inherited_per
                 else "revision" if fact_kind == "forecast" and raw.get("old") and raw.get("new")
                 else "comparison" if values and len({(_value_identity(row)[1], _value_identity(row)[2]) for row in values}) > 1
                 else str(claim.get("relation") or point.get("relation") or "observation"))
-    return {"subject": str(subject), "metric": metric, "period": str(target_period or ""), "endpoint": endpoint,
+    return {"subject": str(subject), "metric": metric, "period": str(target_period or ""), "display_period": display_period, "endpoint": endpoint,
             "period_grain": grain, "fact_kind": fact_kind, "relation": relation, "vector": vector,
             "measure": str(raw.get("claim_measure") or claim.get("measure") or ""),
             "modality": str(claim.get("modality") or point.get("modality") or ""),
@@ -228,7 +246,7 @@ def build_core_findings(snapshot, items):
             bucket = "current_judgment"
         row.update(related_refs=[item["ref"]] if item.get("ref") else [], fact_kind=fact_kind,
                    target_scope=bucket, metric=meta.get("metric") or "", subject=meta.get("subject") or "",
-                   period=re.sub(r"^\d{6}-(20\d{2}(?:FY|H[12]|Q[1-4]|9M))$", r"\1", meta.get("period") or item.get("period") or "期间未记录"),
+                   period=re.sub(r"^\d{6}-(20\d{2}(?:FY|H[12]|Q[1-4]|9M))$", r"\1", meta.get("display_period") or meta.get("period") or item.get("period") or "期间未记录"),
                    is_historical=bool(meta.get("historical_support") or target_end and meta.get("endpoint") and meta["endpoint"] < target_end),
                    evidence_fingerprints=[hashlib.sha256(_json(meta.get("proof")).encode()).hexdigest()] if meta.get("proof") else [],
                    identity=hashlib.sha256(_json(identity).encode()).hexdigest()[:20])

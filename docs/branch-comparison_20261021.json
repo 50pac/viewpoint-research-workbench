@@ -1,0 +1,528 @@
+{
+  "date": "2026-10-21",
+  "branch": "feature/material-period-analysis",
+  "source_commit": "c0dc8a26971b6d6f75dd02dd0ae39fe7af37f61f",
+  "main_commit": "715a7dc5473ccb38739147a3e0873d0032802e54",
+  "verdict": "未发现瘦身删伤核心分析、现行入口、保留证据或导出能力；有一处旧任务重算兼容退化，现存保留结果影响0，合并前应修复。",
+  "comparison_scope": "远端同步后的main代码对本分支代码；生产资料只读核验，清理前运行库以已校验备份为参照。",
+  "matrix": [
+    [
+      "分析主流程",
+      "财报、研报、综合分析三个入口",
+      "三个入口均保留；一次任务对应独立结果与历史",
+      "保留，未发现回退"
+    ],
+    [
+      "目标公司与资料上传",
+      "A股公司选择；PDF/DOCX/XLSX/CSV/TXT；200MB单件、1GB一批、20件、PDF1200页",
+      "原公司、上传、解析队列能力及上述容量配置均保留",
+      "保留；容量边界回归通过，本轮未做真实极限上传"
+    ],
+    [
+      "联网与资料选择",
+      "可按自动取材流程选取材料",
+      "日期范围→搜索候选清单→用户勾选→分析；只使用已确认选材，失败不自动替换文件",
+      "有意调整，可能减少当次自动补充证据"
+    ],
+    [
+      "多份财报",
+      "主要财报最多2份",
+      "范围模式最多14份财报，按FY/H1/Q1/Q3及时间组织对照，补充单季、TTM与具备条件时的季节性分析",
+      "新增增强；不同期间不会硬作同比"
+    ],
+    [
+      "财报阅读与计算",
+      "已有原格核验、指标与附注分析",
+      "保留原核验并新增季度、中报、编号年报及年度扣非摘要适配；严格识别同报告调整后基期",
+      "新增增强；财报仍有未绑定数据和版式边界"
+    ],
+    [
+      "研报与多机构综合",
+      "单篇、连续比较及多机构分析，主要研报最多6份",
+      "上述能力保留；增加重要披露单列、图表小批次落盘、具体未核图点与版本冲突提示",
+      "保留并增强，未把机构分歧冒充经营事实"
+    ],
+    [
+      "证据及结论输出",
+      "分类、原文定位、复核、报告下载与打印",
+      "全部保留；证据身份按文件指纹绑定，展示去重、历史状态与图表覆盖更明确",
+      "保留；旧结果只读，分类未被重写"
+    ],
+    [
+      "报告格式",
+      "PDF、Word、HTML、Excel、CSV、JSON及打印预览",
+      "同样的六格式和打印路径保留，补充期间与范围说明",
+      "保留；六格式隔离测试通过"
+    ],
+    [
+      "旧页面代码",
+      "保留5个没有进入现行导航的旧函数",
+      "移除这5个旧函数，共139行；12个保留函数及main入口AST不变",
+      "删除未调用代码，未删除现行入口"
+    ],
+    [
+      "历史结果与过程快照",
+      "清理前106个可见入口；262份进度快照",
+      "按授权保留8个可见结果及2个隐藏依赖；5份现代任务末快照",
+      "有意删除旧记录，不能说全部历史仍在当前库"
+    ],
+    [
+      "旧混合期间任务重新分析",
+      "旧auto任务可混选年报与中期财报提交",
+      "旧任务沿用auto时可能被新增期间校验挡住；改用范围模式可接受同组选材",
+      "确认的兼容退化；当前8份保留结果受影响数0"
+    ]
+  ],
+  "findings": [
+    {
+      "id": "legacy-mixed-period-reanalysis",
+      "priority": "P2",
+      "status": "unfixed_audit_only",
+      "title": "旧auto混合期间任务重新分析／模型重算式修订可能被拦",
+      "trigger": "恢复或继续使用旧workflow，financial_document_ids为FY2024与H12025，且未记录financial_comparison_type=range_analysis。",
+      "observed": "主支原提交及父任务修订通过；当前分支同样输入拒绝，提示累计月份不同。显式range_analysis可通过。",
+      "cause": "分支新增的期间可比性门槛先于旧任务重算执行；revise_analysis/fork_analysis沿用旧spec，未做兼容迁移。",
+      "causality": "属于期间选择规则更新带来的旧路径兼容变化，不是389cf3删除旧页面代码造成。",
+      "current_retained_results_affected": 0,
+      "reading_export_affected": false,
+      "direct_cell_review_affected_by_normalization": false,
+      "recommendation": "合并前为旧spec重算增加显式兼容转换，生成范围分析新修订并保留原选材、截止日和旧结果；不能靠放开跨期同比修复。",
+      "reproduction": [
+        {
+          "case": "main_initial",
+          "accepted": true,
+          "mode": "financial",
+          "selected_count": 2
+        },
+        {
+          "case": "branch_initial",
+          "accepted": false,
+          "reason": "累计覆盖月份不同，不能直接同比；年报结合当年季报请改用综合经营分析"
+        },
+        {
+          "case": "main_old_task_revision",
+          "accepted": true,
+          "mode": "financial",
+          "selected_count": 2
+        },
+        {
+          "case": "branch_old_task_revision",
+          "accepted": false,
+          "reason": "累计覆盖月份不同，不能直接同比；年报结合当年季报请改用综合经营分析"
+        },
+        {
+          "case": "branch_explicit_range",
+          "accepted": true,
+          "mode": "financial",
+          "selected_count": 2
+        }
+      ]
+    }
+  ],
+  "common_capability_ab": {
+    "main_first_run": {
+      "tests": 377,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 5,
+      "passed": 372,
+      "receipt_sha256": "f3193c1317b24bdc8553f88cac0eb41f9680029e72f60c1ffaa608be990a219d"
+    },
+    "main_missing_original_cases_retested": {
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 5,
+      "receipt_sha256": "cf4586dae0cc36a97fad98ce2714eff4b4f8511b34e41bc464f398b67a98dd69"
+    },
+    "main_effective_passed": 377,
+    "branch": {
+      "tests": 377,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 377,
+      "receipt_sha256": "0b7fb0bb5573ab050188cdccbf16cac2bc07fe258942a42fd1a3404f74363c61"
+    },
+    "test_files_unchanged": [
+      {
+        "file": "tests/test_materials.py",
+        "sha256_lf": "c231ae27c1fa945556c5a0177d59cdbb5169cc109a8ae5d8a7539aa68e5bd266"
+      },
+      {
+        "file": "tests/test_corpus.py",
+        "sha256_lf": "1624f8c591657d2ffe59cc28d965dfe0f8815349363671f3febad3de71d9ab86"
+      },
+      {
+        "file": "tests/test_pdf_reading.py",
+        "sha256_lf": "40fbe8cf57eb9e1caa350394d18c4c2f71af38264b542324ca6b510715c4ff5c"
+      },
+      {
+        "file": "tests/test_company_sources.py",
+        "sha256_lf": "3e1b41d48bef898fd6f7d6d7e7fa90dea217018ffc00009d672d4943e85c7857"
+      },
+      {
+        "file": "tests/test_company_sources_live_shapes.py",
+        "sha256_lf": "8c4602bc4d58dbb36cd80788fe0057c20c77e19504ea48f6899331550bdc6c3c"
+      },
+      {
+        "file": "tests/test_online_acquisition_scope.py",
+        "sha256_lf": "48b6f7d3e7c14ef2d2d81067bff2678b8895210ceab7035dba0ba8af975f368b"
+      },
+      {
+        "file": "tests/test_online_lifecycle.py",
+        "sha256_lf": "81b47dc9a9b32537267a54419a51474be50a363a800ef859a051ce27fe46c910"
+      },
+      {
+        "file": "tests/test_multi_research_workflow.py",
+        "sha256_lf": "e142a6a1d972733204c2264355eeda6c0074041b0456436ddec138e28d50e4fc"
+      },
+      {
+        "file": "tests/test_multi_workflow_review_findings.py",
+        "sha256_lf": "75a0b69adf007579560c043188386cc3974fb4ed4997d75c9e50d38a88c656cf"
+      },
+      {
+        "file": "tests/test_workflow_reviews.py",
+        "sha256_lf": "c61b2bc8f628d45741da98afb153da2754b1301f42fffe0660b701d8a9b4eca4"
+      },
+      {
+        "file": "tests/test_workflow_state.py",
+        "sha256_lf": "85994e352816290c80286e869ce7ed7ed43ccb8d213df74da8f5392f908647c6"
+      },
+      {
+        "file": "tests/test_workflow_deadlines.py",
+        "sha256_lf": "99db32eaf6d031af54da56cca32da95ce8eeb79de51b9bf3f689739af8c5e87e"
+      },
+      {
+        "file": "tests/test_archive.py",
+        "sha256_lf": "7d02b2e42a82b58ab63b6b55ca24de584a638a2111af432104dc1e7fa268d105"
+      },
+      {
+        "file": "tests/test_archive_supplement.py",
+        "sha256_lf": "331552ce24c9524a10daef499a556000b40be957a1d8c1f65ac026716f5bf19b"
+      },
+      {
+        "file": "tests/test_shared_evidence_guardrails.py",
+        "sha256_lf": "0fff8043b14471f367aeab276e045015c3f6a39769337d03e285a4b3489562d2"
+      },
+      {
+        "file": "tests/test_shared_evidence_legacy_replay.py",
+        "sha256_lf": "67c953889f1d50115986d626a0ca2e2c3e033319ccf8707f972fdb2ed9556e84"
+      },
+      {
+        "file": "tests/test_report_exports.py",
+        "sha256_lf": "7d9b091481731be9824391254fa3a6e6c87dba4f435e4b8c97cb0bbcb1808497"
+      },
+      {
+        "file": "tests/test_report_export_routes.py",
+        "sha256_lf": "54d36f815a4c5754e3c06efd9c597125b4d31396c3179d1c9dce7e7afa2c260d"
+      },
+      {
+        "file": "tests/test_exports_native_locations.py",
+        "sha256_lf": "36be5a2df0547582a90d810397bfed422ba1460e97893dec7f48ae43db0101c7"
+      },
+      {
+        "file": "tests/test_source_rules.py",
+        "sha256_lf": "613dceea4a4a96919690b68594d0891e2bb2679c34bc3a1d6f1215a2c90a424e"
+      },
+      {
+        "file": "tests/test_page_performance.py",
+        "sha256_lf": "41187cbab95372c0d443d4840e932b51e241b4960175bcb883e4b4375337e45c"
+      }
+    ],
+    "test_functions_and_param_counts_equal": true,
+    "note": "主支首次仅源码快照缺少三份真实PDF，五个案例跳过；复制并验证与分支相同的原件后补跑五个全过。其余两例生成PDF参数名含时间戳不同，测试源码和参数数一致。"
+  },
+  "targeted_tests": [
+    {
+      "scope": "期间、范围、显式选材、经营推导、证明压缩与版本冲突",
+      "tests": 160,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 160,
+      "receipt_sha256": "52ae56f0548a913a8e4771005751a5d35c795fcf59e670f414af3bbf749010ba"
+    },
+    {
+      "scope": "日期勾选、旧结果只读、预算兼容",
+      "tests": 54,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 54,
+      "receipt_sha256": "8831ceac25bb4db3ebb56a9e2fa93cb2a936087ed8fe44b4abe2d944526efcb2"
+    },
+    {
+      "scope": "入口与UI及六格式导出",
+      "tests": 69,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 69,
+      "receipt_sha256": "ffd8cf3e5d8d5b9cdc75b616f8ce9ff772b4895d867a41f5cebf068a1ca87e7c"
+    },
+    {
+      "scope": "清理、旧回执迁移、打包、只读档案、快照恢复",
+      "tests": 98,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "passed": 97,
+      "receipt_sha256": "52299d51f9f4aa745c716fa98778bab2d5e9053e9754b2196bf0c9e893d6c7f8"
+    },
+    {
+      "scope": "原格修订、六任务隔离、重启与配对复核",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 4,
+      "receipt_sha256": "829d7d1b069819ffecb251130b79a72f3f8539aa2fc248e1a49e83462de7c89f"
+    }
+  ],
+  "test_count_note": "批次间有交集，不相加为独立测试量，不据此推算财务判断准确率。本轮不是全仓测试。",
+  "retention": {
+    "immutable_files": 251,
+    "immutable_bytes": 139833350,
+    "document_records": 22,
+    "reading_records": 16,
+    "retained_results_same_snapshot_sha": 8,
+    "hidden_parent_replays": 2,
+    "retained_reading_exports": {
+      "html": 8,
+      "pdf": 8,
+      "docx": 8
+    },
+    "retained_model_attempts_before_after": [
+      0,
+      0
+    ],
+    "retained_lookups_before_after": [
+      1,
+      1
+    ],
+    "quota_ids_and_values_equal": true,
+    "production_database_tables_unchanged_by_audit": true,
+    "backup_sqlite_integrity_and_manifest_sha": "passed",
+    "current_maintenance_code_reproduces_original_retention_ids": true
+  },
+  "purposeful_removals": [
+    "17个现代任务与89个兼容入口合计106；删除12个现代任务和84个兼容入口，另隐藏2个必要依赖，剩3个可见现代任务和5个兼容结果，主清单8份。",
+    "262份运行过程快照只保留5个现代任务的末快照；正式修订父链保留，但逐进度快照从当前库删除，仅清理前备份可查。",
+    "33份未被保留结果引用的派生analysis JSON有意删除，原件与证据未删；33份实际备份文件均已重验SHA，可恢复。",
+    "191个已核实测试缓存或重复解压目标已不存在；不把清除测试缓存解释为删除生产原件或分析功能。"
+  ],
+  "deleted_history_recovery": {
+    "method": "只读打开清理前完整数据库，配合已验证与备份相同的原件证据，不覆盖或拼接当前生产库。",
+    "removed_modern_records_replayed": 12,
+    "removed_legacy_index_rows_and_original_files_verified": 84,
+    "removed_legacy_original_files_still_in_project": 51,
+    "failures": 0,
+    "removed_complete_example_exports": {
+      "html": 1,
+      "pdf": 1,
+      "docx": 1
+    },
+    "deleted_derived_json_verified_inside_external_zip": 33,
+    "external_zip_sha256": "2b471f4a731bc67e7586c1b462fe5776e71e150f94cc00c2175db668f7e3bcc2"
+  },
+  "retained_task_compatibility": {
+    "date": "2026-10-21",
+    "database_open": "URI mode=ro + PRAGMA query_only",
+    "model_calls": 0,
+    "submitted_tasks": 0,
+    "database_total_changes": 0,
+    "modern_visible": 3,
+    "modern_hidden": 2,
+    "legacy_index_visible": 5,
+    "retained_total_visible": 8,
+    "retained_modern_rows": [
+      {
+        "run_id": "2ad2d11c7bfe4d829fdbae5159637e8e",
+        "hidden": false,
+        "status": "completed",
+        "has_workflow_analysis_spec": true,
+        "mode": "financial",
+        "checks": [
+          {
+            "case": "normalize_original",
+            "accepted": true,
+            "selected_sources_unchanged": true,
+            "financial_comparison_type": "range_analysis"
+          },
+          {
+            "case": "normalize_fresh_same_material",
+            "accepted": true,
+            "selected_sources_unchanged": true,
+            "financial_comparison_type": "range_analysis"
+          },
+          {
+            "case": "normalize_parent_revision",
+            "accepted": true,
+            "selected_sources_unchanged": true,
+            "financial_comparison_type": "range_analysis"
+          }
+        ],
+        "financial_comparison_type": "range_analysis",
+        "financial_count": 3,
+        "supporting_count": 0,
+        "periods": [
+          [
+            2026,
+            "Q1"
+          ],
+          [
+            2026,
+            "H1"
+          ],
+          [
+            2025,
+            "FY"
+          ]
+        ]
+      },
+      {
+        "run_id": "597583dfd6aa489487b02258f8f2fcef",
+        "hidden": true,
+        "status": "completed",
+        "has_workflow_analysis_spec": false,
+        "mode": null,
+        "checks": [
+          {
+            "case": "legacy_pair_precondition_read_only",
+            "accepted": true,
+            "same_company_and_institution": true,
+            "chronological_publication": true
+          }
+        ],
+        "route": "legacy_reanalyze_and_pair_validation; does not call workflow normalize_spec",
+        "new_supporting_limit_applicable": false,
+        "legacy_cell_correction_gate": {
+          "schema_version": 4,
+          "viewpoint_contract": "atomic-v2",
+          "atomic_contract_supported": true
+        }
+      },
+      {
+        "run_id": "738d49f2866949b29b738da7e936a55f",
+        "hidden": false,
+        "status": "completed",
+        "has_workflow_analysis_spec": false,
+        "mode": null,
+        "checks": [
+          {
+            "case": "legacy_pair_precondition_read_only",
+            "accepted": true,
+            "same_company_and_institution": true,
+            "chronological_publication": true
+          }
+        ],
+        "route": "legacy_reanalyze_and_pair_validation; does not call workflow normalize_spec",
+        "new_supporting_limit_applicable": false,
+        "legacy_cell_correction_gate": {
+          "schema_version": 4,
+          "viewpoint_contract": "atomic-v2",
+          "atomic_contract_supported": true
+        }
+      },
+      {
+        "run_id": "8668d2643ae34c8e812e9e87731dbee1",
+        "hidden": true,
+        "status": "completed",
+        "has_workflow_analysis_spec": false,
+        "mode": null,
+        "checks": [
+          {
+            "case": "legacy_pair_precondition_read_only",
+            "accepted": true,
+            "same_company_and_institution": true,
+            "chronological_publication": true
+          }
+        ],
+        "route": "legacy_reanalyze_and_pair_validation; does not call workflow normalize_spec",
+        "new_supporting_limit_applicable": false,
+        "legacy_cell_correction_gate": {
+          "schema_version": 4,
+          "viewpoint_contract": "atomic-v2",
+          "atomic_contract_supported": true
+        }
+      },
+      {
+        "run_id": "e57fedb79d3145ea9e9904235c911611",
+        "hidden": false,
+        "status": "completed",
+        "has_workflow_analysis_spec": true,
+        "mode": "financial",
+        "checks": [
+          {
+            "case": "normalize_original",
+            "accepted": true,
+            "selected_sources_unchanged": true,
+            "financial_comparison_type": "range_analysis"
+          },
+          {
+            "case": "normalize_fresh_same_material",
+            "accepted": true,
+            "selected_sources_unchanged": true,
+            "financial_comparison_type": "range_analysis"
+          },
+          {
+            "case": "normalize_parent_revision",
+            "accepted": true,
+            "selected_sources_unchanged": true,
+            "financial_comparison_type": "range_analysis"
+          }
+        ],
+        "financial_comparison_type": "range_analysis",
+        "financial_count": 3,
+        "supporting_count": 0,
+        "periods": [
+          [
+            2026,
+            "Q1"
+          ],
+          [
+            2026,
+            "H1"
+          ],
+          [
+            2025,
+            "FY"
+          ]
+        ]
+      }
+    ],
+    "blocked_retained_modern_ids": [],
+    "retained_affected_by_mixed_period_or_supporting_cap": 0,
+    "scope": "Only specification normalization or legacy pair preconditions; no reanalysis, source preparation, submit, or model execution.",
+    "restored_backup_boundary": "A restored old auto workflow mixing FY with H1/Q1/Q3, or with more than 12 supporting documents, can be blocked on resubmission by current validation. Current retained workflow tasks use range_analysis with 3 financial documents and 0 supporting documents."
+  },
+  "source_removal": {
+    "removed_app_functions": [
+      "analysis_page",
+      "document_label",
+      "download_bundle",
+      "import_page",
+      "show_documents"
+    ],
+    "removed_lines": 139,
+    "retained_app_functions_ast_unchanged": 12,
+    "active_references_to_deleted_functions": 0,
+    "deleted_entire_business_module_files": 0
+  },
+  "production_writes": false,
+  "model_calls": 0,
+  "business_source_changed_by_audit": false,
+  "health": {
+    "http_127_0_0_1_8501_stcore_health": "ok"
+  },
+  "limits": [
+    "本轮执行隔离测试及只读档案核验；外网检索与模型使用替身，未重新做付费模型真实三模式分析。2026-10-20的三模式实跑仅作历史旁证。",
+    "主支/分支使用相同21个未改动测试文件，覆盖377个原有能力案例；没有把新增功能测试拿来要求旧主支通过。",
+    "一项Windows文件系统符号链接条件测试跳过；上传容量配置与边界有回归，本轮未重复实际200MB/1GB极限传输。",
+    "当前库不再直接展示已删除的旧历史和过程快照；应在独立目录按清理前备份恢复，不合并两台设备独立写入的SQLite。Git同步主要同步代码。",
+    "财报维度缺口、图表部分点无原表支撑及来源版本差异仍是研究边界，不能因功能回归通过便视为全部材料完整准确。",
+    "本次按检查请求保持业务代码原样，仅新增本报告；旧混期重算兼容问题尚未修复。"
+  ]
+}

@@ -1,0 +1,155 @@
+{
+  "schema_version": "date-range-workflow-validation-v1",
+  "checked_on": "2026-10-20",
+  "source_commit": "20b252d914ecf339c5ee533800915526ef762ee0",
+  "branch": "feature/material-period-analysis",
+  "integrated_main": "715a7dc5473ccb38739147a3e0873d0032802e54",
+  "user_flow": [
+    "限定材料发布日期范围",
+    "搜索资料并展示清单",
+    "用户勾选本地或网上原件",
+    "自动将年报、季度及中期财报分别整理并按报告期从早到晚处理",
+    "分析、分类结果、证据复核与独立历史"
+  ],
+  "selection_scope": "新界面不再提供财报对比类型；联网只处理明确勾选的清单，不自动搜索替代或引入未选材料。",
+  "limits": {
+    "financial_reports": 14,
+    "research_reports": 6,
+    "scope": "所选本地与线上资料合计；数量上限不保证任意大文件在一次限时内完成。"
+  },
+  "source_methods": "financial-methods-reference_20261020.json",
+  "evaluated_mcp": "financial-data-tools-evaluation_20261020.json",
+  "focused_checks": {
+    "root_workflow_and_exports": 97,
+    "final_ui_fresh_process": 29,
+    "source_parser_codec_and_version_checks": 60,
+    "online_selection_and_legacy": 84,
+    "historical_unchanged_replays": 4,
+    "notes": "各批次有重叠，不相加推算总覆盖或专业准确率。"
+  },
+  "real_validation": {
+    "company": "铜陵有色金属集团股份有限公司",
+    "code": "000630",
+    "source_acquisition": "真实新目录和下载已完成；最终范围修订复用同一批核验原件，无重复联网。",
+    "source_urls": [
+      "https://static.cninfo.com.cn/finalpage/2025-08-18/1224497401.PDF",
+      "https://static.cninfo.com.cn/finalpage/2026-08-28/1225516837.PDF"
+    ],
+    "cold_online_completed_seconds": 242.31,
+    "new_range_revision": {
+      "run_id": "5b8367ff768049a49877e91f453c76e1",
+      "status": "completed",
+      "seconds": 70.766,
+      "new_model_calls": 0,
+      "parent_unchanged": true,
+      "fresh_process_replay": true
+    },
+    "original_cell_values": {
+      "2025H1": 64,
+      "2026H1": 62
+    },
+    "calculated_financial_dimensions": {
+      "2025H1": "14/17",
+      "2026H1": "14/17"
+    },
+    "between_originals": {
+      "calculated": 20,
+      "version_conflicts": 11,
+      "missing_cell": 1
+    },
+    "latest_report_financial_relationships": 8,
+    "comparability": "同份新报告本期与已重述比较列可按原文证明计算；旧原件与新报告比较列的版本冲突仍保留。",
+    "raw_figure_checks": "七类主要指标及派生关系与原件核对；不等于全文所有金额与图表全部准确。",
+    "artifacts_relative_to_repo": "tmp/material-period-20261020/tongling-live-workflow/final-verification/range-analysis-revision/",
+    "production_preserved": {
+      "documents": 20,
+      "runs": 15,
+      "snapshots": 242,
+      "attempts": 30,
+      "original_pdfs": 8,
+      "six_table_and_original_fingerprints_unchanged": true
+    }
+  },
+  "known_limits": [
+    "缺少采购额、流动到期负债中有息部分拆分及部分债券明确原格时，不补零或编造剩余财务维度。",
+    "阅读版仍有同金额条目重复和分类观感冲突；已正确计算的毛利率未被收入前十条摘要，成稿排序与去重仍需优化。",
+    "当前容量校验限制进入分析的所选原件总量，不是所有失败下载在任何时刻的网络流量与暂存配额。",
+    "MCP候选仅完成官方资料和适用性评估；未连接未验收的A股数据服务，也没有向其传送用户原件。",
+    "未开展专业人工盲评；测试通过数量不能换算为研究准确率。"
+  ],
+  "core_implementation_commit": "1715b8bca99f1562ca11ba519838e55e3af96ffa",
+  "test_fixture_commit": "3856fab",
+  "full_regression": {
+    "initial": {
+      "collected": 2523,
+      "passed": 2514,
+      "failed": 5,
+      "errors": 0,
+      "skipped": 4,
+      "wall_seconds": 1491.31,
+      "report": "tmp/material-period-20261020/full-range-final.xml"
+    },
+    "failure_cause": "五项均使用旧测试原件：旧年金额与新报告中同年比较列不一致，却预期可直接计算。修正正例原件，使比较列与旧原件一致；应用核验门槛未放宽。",
+    "corrected_fixture_checks": {
+      "passed": 24,
+      "report": "tmp/material-period-20261020/prepared-consistent-retest.xml",
+      "added_real_pdf_negative": "真实PDF比较列金额不一致时仍保留版本冲突，禁止生成差额和增幅。"
+    },
+    "failed_cases_fresh_retest": {
+      "passed": 5,
+      "failed": 0,
+      "errors": 0,
+      "report": "tmp/material-period-20261020/full-failures-retest.xml"
+    },
+    "skipped_reason": "四项需要创建本地符号链接；该Windows主机权限不允许，因此跳过，未当作通过。",
+    "final_small_changes": "整库执行后补齐旧自动任务重试的界面拦截，已用最终UI新进程29项验证；之后仅修改综合分析数量提示文案，相关规格与上限3项通过。",
+    "final_message_checks": {
+      "passed": 3,
+      "report": "tmp/material-period-20261020/quantity-message-verified.xml"
+    },
+    "unresolved_test_failures": 0,
+    "note": "未宣称原始整库一次全绿。全库结果、五项失败复测、相关24项及最终界面/文案检查分别记录；批次有重叠，不相加计算准确率。"
+  },
+  "independent_review": {
+    "scope": "日期筛选、明确选材、自动分组排序及相关覆盖的只读复查",
+    "blocking_findings": 0,
+    "old_quantity_message": "已修正范围模式提示为一至十四份财报；未改变分析门槛。"
+  },
+  "service_reload": {
+    "managed_restart": true,
+    "active_jobs_interrupted": 0,
+    "status": "running",
+    "health_responses": [
+      {
+        "status": 200,
+        "body": "ok"
+      },
+      {
+        "status": 200,
+        "body": "ok"
+      },
+      {
+        "status": 200,
+        "body": "ok"
+      }
+    ],
+    "model_login_probe": "Logged in using ChatGPT",
+    "probe_scope": "仅检查现有登录，未新发模型分析请求。",
+    "production_after_reload": {
+      "tables": {
+        "documents": 20,
+        "runs": 15,
+        "snapshots": 242,
+        "attempts": 30
+      },
+      "originals": 8,
+      "preserved": true
+    }
+  },
+  "collaboration": {
+    "target": "feature/material-period-analysis",
+    "main_pushed": false,
+    "latest_main_integrated": "715a7dc5473ccb38739147a3e0873d0032802e54",
+    "sync_note": "每个验证工作节点拉取主分支并安全同步；不表示其他设备自动刷新。"
+  }
+}

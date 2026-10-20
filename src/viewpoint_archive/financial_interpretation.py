@@ -40,6 +40,8 @@ def rules_digest() -> str:
     summary_rules = directory / "financial_dimensions_summary.py"
     if summary_rules.is_file():
         digest.update(summary_rules.read_bytes())
+    digest.update((directory / "financial_dimensions_annual.py").read_bytes())
+    digest.update((directory / "financial_dimensions_annual_summary.py").read_bytes())
     return digest.hexdigest()
 
 
@@ -68,7 +70,7 @@ class _Unavailable(ValueError):
 def _native_restatement_declaration(proof):
     """Read a declaration only after its complete native proof was validated."""
     if (not isinstance(proof, dict)
-            or proof.get("version") not in {"quarter-relative-native-v1", "half-year-native-v1"}
+            or proof.get("version") not in {"quarter-relative-native-v1", "half-year-native-v1", "annual-summary-native-v1"}
             or type(proof.get("side")) is not int or proof["side"] not in (0, 1)
             or not isinstance(proof.get("restatement_question"), dict)
             or not isinstance(proof.get("restatement_answer"), dict)
@@ -108,6 +110,53 @@ def _restatement_declarations(value):
         periods.add((raw["metric"], anchor_proof["side"]))
     expected = {(metric, side) for metric in ("revenue", "parent_profit", "operating_cash_flow") for side in (0, 1)}
     return declarations if periods == expected else set()
+
+
+def same_disclosure_restated_comparison(values, filing_id, sha):
+    """Validate a complete current/explicitly restated prior source bridge.
+
+    Only paired duration metrics from one report and one declaration qualify.
+    This is shared by relationship readings and the source-preserving YoY path;
+    it does not reconcile competing originals or arbitrary adjustment labels.
+    """
+    start, end = _filing(filing_id)
+    current = start, end
+    prior = start.replace(year=start.year - 1), end.replace(year=end.year - 1)
+    if (not values or {v.adjustment for v in values} != {"not_stated", "restated"}
+            or {(v.start, v.end) for v in values} != {current, prior}
+            or any({(v.start, v.end) for v in values if v.metric == metric} != {current, prior}
+                   for metric in {v.metric for v in values})
+            or any(v.temporal != "duration" or v.filing_id != filing_id
+                   or v.pdf_sha256 != sha or v.scope != "consolidated" or v.currency != "CNY"
+                   or v.adjustment not in ({"not_stated"} if (v.start, v.end) == current else {"restated", "not_stated"})
+                   for v in values)):
+        return False
+    declarations = set()
+    try:
+        checked = [DimensionValue.model_validate(value.model_dump(mode="python")) for value in values]
+        annual_anchors = []
+        for value in checked:
+            proof = value.relative_proof
+            if proof and proof.get("version") == "annual-summary-native-v1":
+                declaration = _native_restatement_declaration(proof)
+                if declaration is None:
+                    return False
+                annual_anchors.extend((DimensionValue.model_validate(raw), declaration) for raw in proof["anchors"])
+        for verified in checked:
+            source_declarations = _restatement_declarations(verified)
+            if (not source_declarations and verified.relative_proof
+                    and verified.relative_proof.get("version") == "annual-native-v1"):
+                # The annual main table leaves its flag unstated; a seven-column
+                # summary may independently prove these exact six cells equal
+                # the explicitly adjusted comparative. Never rewrite the flag
+                # or extend this bridge to an unanchored cost/other original.
+                source_declarations = {declaration for anchor, declaration in annual_anchors if anchor == verified}
+            if len(source_declarations) != 1:
+                return False
+            declarations.update(source_declarations)
+    except (ValueError, TypeError, KeyError, IndexError):
+        return False
+    return len(declarations) == 1
 
 
 class _Report:
@@ -178,30 +227,7 @@ class _Report:
         This exception never reconciles an old original with a later restatement
         and never treats arbitrary adjustment flags as a comparability bridge.
         """
-        current = self.start, self.end
-        prior = (self.start.replace(year=self.start.year - 1), self.end.replace(year=self.end.year - 1))
-        if (not values or {v.adjustment for v in values} != {"not_stated", "restated"}
-                or {(v.start, v.end) for v in values} != {current, prior}
-                or any({(v.start, v.end) for v in values if v.metric == metric} != {current, prior}
-                       for metric in {v.metric for v in values})
-                or any(v.temporal != "duration" or v.filing_id != self.filing_id
-                       or v.pdf_sha256 != self.sha or v.scope != "consolidated" or v.currency != "CNY"
-                       or v.adjustment != ("not_stated" if (v.start, v.end) == current else "restated")
-                       for v in values)):
-            return False
-        declarations = set()
-        try:
-            for value in values:
-                # Recheck mutable nested proof dictionaries too; a caller cannot
-                # mutate a declaration after construction to obtain this bridge.
-                verified = DimensionValue.model_validate(value.model_dump(mode="python"))
-                source_declarations = _restatement_declarations(verified)
-                if len(source_declarations) != 1:
-                    return False
-                declarations.update(source_declarations)
-        except (ValueError, TypeError, KeyError, IndexError):
-            return False
-        return len(declarations) == 1
+        return same_disclosure_restated_comparison(values, self.filing_id, self.sha)
 
     def finding(self, key, title, text, meaning, values, calculations, *, changed=False, limitations=()):
         observations = list(dict.fromkeys(v.observation_id for v in values))

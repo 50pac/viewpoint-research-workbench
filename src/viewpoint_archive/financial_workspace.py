@@ -39,6 +39,9 @@ FinancialValue = BoundValue | UnresolvedValue
 Artifact = Literal["pdf", "csv", "json", "prior_pdf", "current_pdf"]
 _ENGINE_FILES = (
     "financial_analysis.py",
+    "financial_interpretation.py", "financial_dimensions_annual.py", "financial_dimensions_annual_summary.py",
+    "financial_dimensions_quarter.py",
+    "financial_dimensions_halfyear.py", "financial_dimensions_summary.py", "financial_proof_codec.py",
     "financial_extended.py", "financial_dimensions.py", "financial_dimensions_words.py", "filing_intake.py",
     "research_coverage.py", "_research_financial.py",
     "domain.py", "corpus.py", "_pdf_reading.py", "pdf_reading.py",

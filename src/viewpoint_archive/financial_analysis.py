@@ -127,7 +127,55 @@ class FinancialAnalysis(Record):
     scope: str = "解释已核验的同披露原格：比较对应期间金额，并按匹配期间、主体与单位计算财务比率；变化原因、持续性和投资价值仍需独立证据。"
 
 
-def comparison_conclusion(values, outcome) -> ComparisonConclusion:
+_RESTATED_LIMIT = ("采用本报告调整后的上期比较列；原金额与调整标记保留，"
+                   "不代表旧原件跨版本冲突已解除，也不代表经营范围或内生增长已独立证明。")
+
+
+def _restated_inputs(values, dimensions):
+    """Match projected values back to complete source proofs before bridging flags."""
+    if (dimensions is None or not values
+            or {getattr(value, "adjustment", None) for value in values} != {"not_stated", "restated"}):
+        return ()
+    from .financial_dimensions import DimensionValue
+    from .financial_interpretation import same_disclosure_restated_comparison
+
+    matched = []
+    fields = ("filing_id", "observation_id", "pdf_sha256", "metric", "raw_value", "original_decimal",
+              "amount_cny", "scale", "currency", "scope", "adjustment", "row", "evidence")
+    try:
+        for value in values:
+            candidates = [v for v in dimensions.values if v.observation_id == value.observation_id]
+            if len(candidates) != 1 or not isinstance(value, BoundValue):
+                return ()
+            source = DimensionValue.model_validate(candidates[0].model_dump(mode="python"))
+            if (any(getattr(source, field) != getattr(value, field) for field in fields)
+                    or source.temporal != "duration" or (source.start, source.end) !=
+                    (value.interval.start, value.interval.end)
+                    or source.filing_id != dimensions.filing_id or source.pdf_sha256 != dimensions.pdf_sha256):
+                return ()
+            matched.append(source)
+        if not same_disclosure_restated_comparison(matched, dimensions.filing_id, dimensions.pdf_sha256):
+            return ()
+    except (TypeError, ValueError, KeyError, IndexError):
+        return ()
+    return tuple(matched)
+
+
+def _compare_disclosed_values(left, right, dimensions=None):
+    """Keep frozen comparison rules; permit only an independently proven bridge."""
+    outcome = compare_values(left, right)
+    if isinstance(outcome, Arithmetic) or not _restated_inputs((left, right), dimensions):
+        return outcome
+    # The issuer explicitly declares the prior column restated. Normalize only
+    # the arithmetic checker after replaying that proof; saved inputs and their
+    # original flags stay unchanged. Its same-row, scope, scale, source and period
+    # checks still apply, including refusal of columns taken from another table.
+    outcome = compare_values(left.model_copy(update={"adjustment": "restated"}),
+                             right.model_copy(update={"adjustment": "restated"}))
+    return outcome.model_copy(update={"limitation": _RESTATED_LIMIT}) if isinstance(outcome, Arithmetic) else outcome
+
+
+def comparison_conclusion(values, outcome, *, dimensions=None) -> ComparisonConclusion:
     if not isinstance(outcome, Arithmetic) or len(values) != 2:
         detail = getattr(outcome, "detail", "两侧有效观测尚未齐全")
         return ComparisonConclusion(status="not_comparable", title="比较条件未满足",
@@ -136,7 +184,7 @@ def comparison_conclusion(values, outcome) -> ComparisonConclusion:
             next_checks=("补齐或确认两侧原格、列头、期间、主体、币种尺度和调整口径。",))
     left, right = values
     # Recompute the proof rather than trusting a caller-supplied outcome or direction.
-    verified = compare_values(left, right)
+    verified = _compare_disclosed_values(left, right, dimensions)
     if verified != outcome:
         raise ValueError("结论所用金额与算术证明不一致")
     name = metric_label(left.metric)
@@ -163,8 +211,10 @@ def comparison_conclusion(values, outcome) -> ComparisonConclusion:
         checks = ("核查扣非利润、成本费用、税率、少数股东损益及合并范围。",)
     else:
         checks = ("结合分部、销量价格、汇率及并购范围说明收入变化。",)
+    restated = bool(_restated_inputs((left, right), dimensions))
     return ComparisonConclusion(status="calculated", title=f"{name}列示金额{direction}",
-        conclusion=sentence + "。", basis="同一披露同一行的对应年度金额；经济可比性和原因仍待附注核查。",
+        conclusion=("按本报告调整后的上期比较列，" if restated else "") + sentence + "。",
+        basis=_RESTATED_LIMIT if restated else "同一披露同一行的对应年度金额；经济可比性和原因仍待附注核查。",
         next_checks=checks)
 
 
@@ -175,7 +225,7 @@ def _target(filing_id: str) -> tuple[date, date]:
     return date(year, 1, 1), date(year, month, day)
 
 
-def _metric(values, filing_id: str, metric: str) -> MetricComparison:
+def _metric(values, filing_id: str, metric: str, dimensions=None) -> MetricComparison:
     relevant = [v for v in values if v.filing_id == filing_id and v.metric == metric]
     bound = [v for v in relevant if isinstance(v, BoundValue) and v.scope == "consolidated"]
     start, end = _target(filing_id)
@@ -184,7 +234,7 @@ def _metric(values, filing_id: str, metric: str) -> MetricComparison:
         if (current.interval.start, current.interval.end) != (start, end):
             continue
         for prior in bound:
-            outcome = compare_values(prior, current)
+            outcome = _compare_disclosed_values(prior, current, dimensions)
             if isinstance(outcome, Arithmetic):
                 pairs.append((prior, current, outcome))
             elif (prior.interval.start == start.replace(year=start.year - 1)
@@ -224,7 +274,7 @@ def _metric(values, filing_id: str, metric: str) -> MetricComparison:
                 next_checks=("核对重述、调整前后及摘要与主表差异，再明确本次比较口径。",)))
     a, b, outcome = sorted(pairs, key=lambda p: (p[0].observation_id, p[1].observation_id))[0]
     return MetricComparison(metric=metric, prior=a, current=b, arithmetic=outcome,
-        unresolved_observations=unresolved, result=comparison_conclusion((a, b), outcome))
+        unresolved_observations=unresolved, result=comparison_conclusion((a, b), outcome, dimensions=dimensions))
 
 
 def _insight_input(value: BoundValue, period: Literal["prior", "current"]) -> InsightInput:
@@ -241,7 +291,7 @@ def _finish_insight(data: dict) -> FinancialInsight:
     return FinancialInsight(**data)
 
 
-def _insight_context(key, name, metrics, by_metric):
+def _insight_context(key, name, metrics, by_metric, dimensions=None):
     comparisons = tuple(by_metric[m] for m in metrics)
     inputs = tuple(_insight_input(value, period) for c in comparisons
                    for period, value in (("prior", c.prior), ("current", c.current)) if value is not None)
@@ -260,19 +310,21 @@ def _insight_context(key, name, metrics, by_metric):
                     business_meaning="缺口仅影响这一跨指标维度；其他已算出的金额变化和比重结论继续成立。")
         return _finish_insight(data)
     for c in comparisons:
-        if compare_values(c.prior, c.current) != c.arithmetic:
+        if _compare_disclosed_values(c.prior, c.current, dimensions) != c.arithmetic:
             raise ValueError("跨指标研判的原始年度比较证明不一致")
     values = tuple(v for c in comparisons for v in (c.prior, c.current))
     same_source = len({(v.filing_id, v.pdf_sha256) for v in values}) == 1
     same_intervals = all((a.interval.start, a.interval.end) == (b.interval.start, b.interval.end)
         for c in comparisons[1:] for a, b in ((comparisons[0].prior, c.prior),
                                              (comparisons[0].current, c.current)))
+    restated = bool(_restated_inputs(values, dimensions))
     tests = (
         ("same_disclosure", same_source, "同一披露编号与原PDF散列"),
         ("same_reporting_intervals", same_intervals, "各指标本期、上期起止日期分别一致；未混用单季与累计"),
         ("same_statement_scope", all(v.scope == "consolidated" for v in values), "均来自合并报表"),
         ("same_currency", len({v.currency for v in values}) == 1, "币种一致"),
-        ("same_adjustment", len({v.adjustment for v in values}) == 1, "各原表列的调整标记一致"),
+        ("same_adjustment", len({v.adjustment for v in values}) == 1 or restated,
+         "同一原件、同一重述声明且各指标均为明确调整后上期列" if restated else "各原表列的调整标记一致"),
     )
     checks.extend(InsightCheck(dimension=dimension, state="passed" if okay else "refused", detail=detail)
                   for dimension, okay, detail in tests)
@@ -287,6 +339,8 @@ def _insight_context(key, name, metrics, by_metric):
         return _finish_insight(data)
     if all(v.adjustment == "not_stated" for v in values):
         data["limitations"] = ("各原表调整状态均未声明，保留为未声明；列示比例不证明并购、重述等经济口径已可比。",)
+    elif restated:
+        data["limitations"] = (_RESTATED_LIMIT,)
     return data
 
 
@@ -315,9 +369,9 @@ def _display(number):
     return "不足0.01" if number and not rounded else format(rounded, "f")
 
 
-def _growth_insight(by_metric):
+def _growth_insight(by_metric, dimensions=None):
     data = _insight_context("growth_linkage", "收入与归母利润增长联动",
-                            ("revenue", "parent_profit"), by_metric)
+                            ("revenue", "parent_profit"), by_metric, dimensions)
     if isinstance(data, FinancialInsight):
         return data
     revenue, profit = by_metric["revenue"], by_metric["parent_profit"]
@@ -364,8 +418,8 @@ def _growth_insight(by_metric):
     return _finish_insight(data)
 
 
-def _ratio_insight(by_metric, *, key, name, numerator, denominator, reference=False):
-    data = _insight_context(key, name, (numerator, denominator), by_metric)
+def _ratio_insight(by_metric, *, key, name, numerator, denominator, reference=False, dimensions=None):
+    data = _insight_context(key, name, (numerator, denominator), by_metric, dimensions)
     if isinstance(data, FinancialInsight):
         return data
     n, d = by_metric[numerator], by_metric[denominator]
@@ -436,25 +490,25 @@ def _ratio_insight(by_metric, *, key, name, numerator, denominator, reference=Fa
     return _finish_insight(data)
 
 
-def financial_insights(comparisons: tuple[MetricComparison, ...]) -> tuple[FinancialInsight, ...]:
+def financial_insights(comparisons: tuple[MetricComparison, ...], dimensions=None) -> tuple[FinancialInsight, ...]:
     """Localize missing evidence to its dimension; derive five source-bound automatic readings."""
     by = {c.metric: c for c in comparisons}
     if set(METRICS) - set(by):
         raise ValueError("跨指标分析需要保留五类原始比较及其缺口状态")
-    return (_growth_insight(by),
+    return (_growth_insight(by, dimensions),
         _ratio_insight(by, key="parent_profit_revenue_share", name="归母净利润占营业收入比重",
-                       numerator="parent_profit", denominator="revenue"),
+                       numerator="parent_profit", denominator="revenue", dimensions=dimensions),
         _ratio_insight(by, key="cash_revenue_ratio", name="经营现金流与营业收入比例",
-                       numerator="operating_cash_flow", denominator="revenue"),
+                       numerator="operating_cash_flow", denominator="revenue", dimensions=dimensions),
         _ratio_insight(by, key="cash_parent_profit_multiple", name="经营现金流/归母利润参考倍数",
-                       numerator="operating_cash_flow", denominator="parent_profit", reference=True),
+                       numerator="operating_cash_flow", denominator="parent_profit", reference=True, dimensions=dimensions),
         _ratio_insight(by, key="recurring_parent_profit_share", name="扣非归母利润与归母利润比例",
-                       numerator="parent_profit_ex_nonrecurring", denominator="parent_profit"))
+                       numerator="parent_profit_ex_nonrecurring", denominator="parent_profit", dimensions=dimensions))
 
 
 def analyze_filing(values: tuple[FinancialValue, ...], filing_id: str, receipt_id: str,
                    source_review: dict | None = None, dimensions: FinancialDimensions | None = None) -> FinancialAnalysis:
-    comparisons = tuple(_metric(values, filing_id, metric) for metric in METRICS)
+    comparisons = tuple(_metric(values, filing_id, metric, dimensions) for metric in METRICS)
     by_metric = {c.metric: c for c in comparisons}
     revenue, profit, cash = (by_metric[m] for m in ("revenue", "parent_profit", "operating_cash_flow"))
     angles = []
@@ -497,7 +551,7 @@ def analyze_filing(values: tuple[FinancialValue, ...], filing_id: str, receipt_i
                     next_checks=tuple(dict.fromkeys(limitation for d in available for limitation in d.limitations))))
     return FinancialAnalysis(filing_id=filing_id, verification_receipt_id=receipt_id,
                             rules_sha256=rules_digest(), source_review=source_review or {},
-                            comparisons=comparisons, angles=tuple(angles), insights=financial_insights(comparisons),dimensions=dimensions)
+                            comparisons=comparisons, angles=tuple(angles), insights=financial_insights(comparisons, dimensions),dimensions=dimensions)
 
 
 def analysis_html(report: FinancialAnalysis) -> bytes:

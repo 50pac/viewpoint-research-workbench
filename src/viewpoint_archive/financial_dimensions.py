@@ -87,7 +87,8 @@ def rules_digest() -> str:
     directory = Path(__file__).parent
     digest = hashlib.sha256(Path(__file__).read_bytes())
     for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
-                 "financial_dimensions_halfyear.py", "financial_proof_codec.py"):
+                 "financial_dimensions_halfyear.py", "financial_dimensions_annual.py",
+                 "financial_dimensions_annual_summary.py", "financial_proof_codec.py"):
         extra_rules = directory / name
         if extra_rules.is_file():
             digest.update(extra_rules.read_bytes())
@@ -163,12 +164,21 @@ class DimensionValue(Record):
         if self.temporal == "instant" and self.start != self.end:
             raise ValueError("资产负债表时点不可作为流量区间")
         if self.relative_proof is not None:
-            from .financial_dimensions_quarter import validate_quarter_value
-
             if self.word_proof is not None or self.summary_proof is not None:
                 raise ValueError("季度相对列证明不能混合其他来源证明")
             try:
-                validate_quarter_value(self)
+                if self.relative_proof.get("version") == "annual-summary-native-v1":
+                    from .financial_dimensions_annual_summary import validate_annual_summary_value
+
+                    validate_annual_summary_value(self)
+                elif self.relative_proof.get("version") == "annual-native-v1":
+                    from .financial_dimensions_annual import validate_annual_value
+
+                    validate_annual_value(self)
+                else:
+                    from .financial_dimensions_quarter import validate_quarter_value
+
+                    validate_quarter_value(self)
             except (KeyError, IndexError, TypeError) as exc:
                 raise ValueError("季度原格证明结构不完整") from exc
             return self
@@ -1046,8 +1056,11 @@ def analyze_dimension_evidence(
     from .financial_dimensions_halfyear import derive_halfyear_values
 
     halfyear_values, halfyear_refusals = derive_halfyear_values(evidence, filing_id, relative_context)
-    quarter_values = (*quarter_values, *halfyear_values)
-    quarter_refusals = (*quarter_refusals, *halfyear_refusals)
+    from .financial_dimensions_annual import derive_annual_values
+
+    annual_values, annual_refusals = derive_annual_values(evidence, filing_id, relative_context)
+    quarter_values = (*quarter_values, *halfyear_values, *annual_values)
+    quarter_refusals = (*quarter_refusals, *halfyear_refusals, *annual_refusals)
     values, refusals = (*values, *quarter_values), (*refusals, *quarter_refusals)
     quarter_summary, quarter_summary_refusals = derive_quarter_summary_values(
         evidence, filing_id, quarter_values, relative_context)
@@ -1056,6 +1069,10 @@ def analyze_dimension_evidence(
 
     summary_values, summary_refusals = derive_summary_values(evidence, filing_id, values)
     values, refusals = (*values, *summary_values), (*refusals, *summary_refusals)
+    from .financial_dimensions_annual_summary import derive_annual_summary_values
+
+    annual_summary, annual_summary_refusals = derive_annual_summary_values(evidence, filing_id, values)
+    values, refusals = (*values, *annual_summary), (*refusals, *annual_summary_refusals)
     additions = []
     for v in bound_values:
         # Keep unresolved observations unresolved; convert only fully bound frozen proof values.
@@ -1107,7 +1124,7 @@ def prepare_dimensions(
         text = _compact(page.text)
         if re.search(r"(?:合并|母公司)(?:资产负债表|利润表|现金流量表)20\d{2}年", text):
             starts.append(page.number)
-        elif filing_id.endswith(("Q1", "Q3", "H1")) and re.search(
+        elif filing_id.endswith(("Q1", "Q3", "H1", "FY")) and re.search(
             r"(?:\d+[、.])?合并(?:资产负债表|利润表|现金流量表)", text
         ) and ("期末余额" in text or "本期发生额" in text or "单位：元" in text):
             # Quarter statements may use relative periods and put their header
@@ -1129,6 +1146,9 @@ def prepare_dimensions(
     summary_pages = {p.number for p in document.pages
                      if "主要会计数据" in _compact(p.text) and "上年同期" in _compact(p.text)
                      and "本报告期" in _compact(p.text) and "单位" in _compact(p.text)}
+    if filing_id.endswith("FY"):
+        summary_pages.update(p.number for p in document.pages if "主要会计数据" in _compact(p.text)
+                             and "调整后" in _compact(p.text) and "扣除非经常性损益" in _compact(p.text))
     candidates.update(summary_pages)
     for number in sorted(summary_pages):
         if selected and len(selected) < 16:
@@ -1175,6 +1195,12 @@ def prepare_dimensions(
         from .financial_dimensions_halfyear import halfyear_context_pages
 
         context_pages = halfyear_context_pages(document, filing_id)
+        if context_pages:
+            relative_context = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=context_pages)
+    elif filing_id.endswith("FY"):
+        from .financial_dimensions_annual import annual_context_pages
+
+        context_pages = annual_context_pages(document, filing_id)
         if context_pages:
             relative_context = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=context_pages)
     return analyze_dimension_evidence(

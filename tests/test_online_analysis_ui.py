@@ -107,15 +107,30 @@ def online_candidate(company=COMPANY, kind="disclosure", index=0):
         download_url=f"https://static.cninfo.com.cn/{company['code']}/{kind}/{index}.pdf")
 
 
+def selected_materials(ui, key, field="financial_ids"):
+    return list(ui.session_state[key + "-" + field])
+
+
+def set_materials(ui, key, identifiers, field="financial_ids"):
+    for identifier in selected_materials(ui, key, field):
+        if identifier not in identifiers:
+            ui.checkbox(key=key + "-" + field + "-check-" + identifier).uncheck().run()
+    for identifier in identifiers:
+        if identifier not in selected_materials(ui, key, field):
+            ui.checkbox(key=key + "-" + field + "-check-" + identifier).check().run()
+    assert_clean(ui)
+    return ui
+
+
 def select_online(ui, store, key, mode="financial", *, search=True):
     if search:
         ui.button(key=key + "-search-materials").click().run()
         assert_clean(ui)
     candidates = store.read(key)["online_candidates"]
     if mode != "research":
-        ui.multiselect(key=key + "-financial_ids").set_value(["online:" + next(row["id"] for row in candidates if row["kind"] == "disclosure")]).run()
+        set_materials(ui, key, ["online:" + next(row["id"] for row in candidates if row["kind"] == "disclosure")])
     if mode != "financial":
-        ui.multiselect(key=key + "-report_ids").set_value(["online:" + next(row["id"] for row in candidates if row["kind"] == "report")]).run()
+        set_materials(ui, key, ["online:" + next(row["id"] for row in candidates if row["kind"] == "report")], "report_ids")
     assert_clean(ui)
     return ui
 
@@ -150,9 +165,12 @@ def test_empty_company_library_searches_catalog_then_waits_for_selection(online_
     assert not manager.submissions and not owner.documents()
     assert ui.button(key=key + "-start").disabled
     for field in (["financial_ids"] if mode == "financial" else ["report_ids"] if mode == "research" else ["financial_ids", "report_ids"]):
-        assert not ui.multiselect(key=key + "-" + field).value
-    table = next(item.value for item in ui.dataframe if "发布日期" in item.value.columns)
-    assert {"标题", "类型", "期间", "发布日期", "来源", "已下载", "核验状态", "推荐"} <= set(table.columns)
+        assert not selected_materials(ui, key, field)
+    choices = [item for item in ui.checkbox if "-check-" in str(item.key)]
+    assert choices and not any(item.value for item in choices)
+    captions = "\n".join(item.value for item in ui.caption)
+    assert all(label in captions for label in ("期间：", "发布日期：", "来源：", "核验状态：", "建议查看"))
+    assert all("来源：" in item.help and "日期依据：" in item.help for item in choices)
     select_online(ui, store, key, mode, search=False)
     assert not manager.submissions
     ui.button(key=key + "-start").click().run()
@@ -194,11 +212,11 @@ def test_local_and_online_choices_share_one_explicit_submission(online_ui):
     ui = app(owner)
     ui.button(key=key + "-search-materials").click().run()
     assert_clean(ui)
-    assert ui.multiselect(key=key + "-financial_ids").value == [document.id]
+    assert selected_materials(ui, key) == [document.id]
     assert not manager.submissions
     candidates = store.read(key)["online_candidates"]
     remote = next(row for row in candidates if row["kind"] == "disclosure")
-    ui.multiselect(key=key + "-financial_ids").set_value([document.id, "online:" + remote["id"]]).run()
+    set_materials(ui, key, [document.id, "online:" + remote["id"]])
     assert not manager.submissions
     ui.button(key=key + "-start").click().run()
     assert_clean(ui)
@@ -214,7 +232,7 @@ def test_search_failure_and_date_changes_keep_online_selection_until_user_resolv
     key = scope_key("financial", COMPANY)
     ui = app(owner)
     select_online(ui, store, key)
-    selected = ui.multiselect(key=key + "-financial_ids").value
+    selected = selected_materials(ui, key)
     candidates = store.read(key)["online_candidates"]
 
     def unavailable(*args, **kwargs):
@@ -223,12 +241,13 @@ def test_search_failure_and_date_changes_keep_online_selection_until_user_resolv
     monkeypatch.setattr("viewpoint_archive.company_sources.MaterialDiscovery.search", unavailable)
     ui.button(key=key + "-search-materials").click().run()
     assert_clean(ui)
-    assert ui.multiselect(key=key + "-financial_ids").value == selected
+    assert selected_materials(ui, key) == selected
+    assert ui.checkbox(key=key + "-financial_ids-check-" + selected[0]).value
     assert store.read(key)["online_candidates"] == candidates
     assert not manager.submissions
     ui.date_input(key=key + "-material-start").set_value(date(2026, 9, 1)).run()
     assert_clean(ui)
-    assert ui.multiselect(key=key + "-financial_ids").value == selected
+    assert selected_materials(ui, key) == selected
     assert ui.button(key=key + "-start").disabled
     assert any("原选择已保留" in item.value for item in ui.warning)
     assert not manager.submissions
@@ -246,20 +265,26 @@ def test_unusable_candidate_remains_visible_and_never_starts_analysis(online_ui,
     identifier = "online:" + candidate["id"]
     store.save(key, online_candidates=[candidate])
     ui = app(owner)
-    table = next(item.value for item in ui.dataframe if "发布日期" in item.value.columns)
-    assert candidate["title"] in set(table["标题"])
-    assert explanation in table.iloc[0]["核验状态"]
-    assert not ui.multiselect(key=key + "-financial_ids").options
+    choice = ui.checkbox(key=key + "-financial_ids-check-" + identifier)
+    assert candidate["title"] in choice.label and choice.disabled
+    assert any(explanation in item.value for item in ui.caption)
+    assert not selected_materials(ui, key)
     assert ui.button(key=key + "-start").disabled
     assert not manager.submissions
 
     # An earlier explicit selection is kept visible, but cannot bypass the new gap.
     store.save(key, financial_ids=[identifier])
     restored = app(owner)
-    assert restored.multiselect(key=key + "-financial_ids").value == [identifier]
+    assert selected_materials(restored, key) == [identifier]
+    assert not restored.checkbox(key=key + "-financial_ids-check-" + identifier).disabled
     assert restored.button(key=key + "-start").disabled
     assert any(explanation in item.value and "原选择已保留" in item.value for item in restored.warning)
     assert not manager.submissions and not owner.documents()
+    restored.checkbox(key=key + "-financial_ids-check-" + identifier).uncheck().run()
+    assert_clean(restored)
+    assert not selected_materials(restored, key)
+    assert restored.checkbox(key=key + "-financial_ids-check-" + identifier).disabled
+    assert not manager.submissions
 
 
 def test_running_progress_scoped_to_company_and_mode_and_restored_after_refresh(online_ui):

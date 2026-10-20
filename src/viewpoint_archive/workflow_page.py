@@ -439,6 +439,50 @@ def _queue(archive, company, key):
         st.rerun()
 
 
+def _change_material_choice(widget, item_key, identifier, maximum):
+    selected = list(st.session_state.get(widget, []))
+    if st.session_state[item_key]:
+        if identifier not in selected and len(selected) < maximum:
+            selected.append(identifier)
+    else:
+        selected = [value for value in selected if value != identifier]
+    st.session_state[widget] = selected
+
+
+def _material_checklist(title, options, *, widget, maximum, by_id, eligible_ids,
+                        unavailable, recommended=()):
+    """Visible row checkboxes share the existing durable draft selection."""
+    selected = list(st.session_state.get(widget, []))
+    st.markdown("**" + title + "**")
+    st.caption(f"已勾选 {len(selected)} / {maximum} 份；点击每份资料左侧的方框选择或取消。")
+    if len(selected) >= maximum:
+        st.caption("已达到本类资料上限；取消一份后可以选择其他资料。")
+    if not options:
+        st.caption("暂无这一类资料。可搜索公开原文、上传资料，或调整日期范围。")
+        return selected
+    with st.container(border=True, height=380 if len(options) > 4 else "content"):
+        for identifier in options:
+            row = by_id[identifier]
+            checked = identifier in selected
+            item_key = widget + "-check-" + identifier
+            # The change callback updates the canonical selection before the
+            # next render, so recommendations and restored drafts stay in sync.
+            st.session_state[item_key] = checked
+            origin = "本地原件" if not row["online"] else "网上原文"
+            reason = unavailable.get(identifier, "范围外或日期待核") if identifier not in eligible_ids else ""
+            st.checkbox(row["title"] + "〔" + origin + "〕", key=item_key,
+                disabled=not checked and (bool(reason) or len(selected) >= maximum),
+                help="来源：" + row["source"] + "；日期依据：" + (row["date_basis"] or "开始后核对原文"),
+                on_change=_change_material_choice, args=(widget, item_key, identifier, maximum))
+            st.caption("期间：" + row["period"] + " · 发布日期：" + (row["published_at"] or "未明")
+                + " · 机构：" + (row["institution"] or "原文待核") + " · "
+                + ("已下载" if row["downloaded"] else "开始后下载")
+                + (" · 建议查看" if identifier in recommended else ""))
+            source_name = (row.get("candidate") or {}).get("source_name") or origin
+            st.caption("来源：" + source_name + " · 核验状态：" + (reason or row["verification"]))
+    return selected
+
+
 def _select_documents(archive, company, mode, store, key, cutoff=None):
     from .material_selection import declared_period, recommend_document_ids
 
@@ -461,13 +505,12 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
             "source": candidate.get("source_url", ""),
             "downloaded": bool(candidate.get("downloaded")), "date_basis": candidate.get("date_basis", ""),
             "verification": candidate.get("verification", "原文待下载核验"), "date_conflict": False, "online": True}
-    labels, periods = {}, {}
+    periods = {}
     eligible_ids, range_ids, unavailable = set(), set(), {}
     for identifier, row in by_id.items():
         period = declared_period(row["value"])
         periods[identifier] = period
         row["period"] = (f"{period[0]}年" + {"FY": "年报", "Q1": "第一季度", "H1": "上半年", "Q3": "前三季度"}[period[1]]) if period else "见原文"
-        labels[identifier] = f"{row['published_at'] or '日期未明'} · {row['institution']} · {row['title']}" + ("〔网上原文〕" if row["online"] else "〔本地原件〕")
         if row["online"] and row["candidate"].get("fulltext_available") is False:
             unavailable[identifier] = "无可下载全文，仅有摘要或目录，不能代替原文分析"
         elif row["online"] and row["kind"] == "disclosure" and not period:
@@ -497,14 +540,6 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         st.session_state.get(key + "-report_ids", draft.get("report_ids", []))) | set(
         st.session_state.get(key + "-supporting", draft.get("supporting_ids", [])))
     shown = [identifier for identifier in by_id if identifier in range_ids or identifier in selected_before]
-    if shown:
-        st.dataframe([{"标题": by_id[identifier]["title"], "类型": "研报" if by_id[identifier]["kind"] == "report" else "财报／公告／证据",
-            "期间": by_id[identifier]["period"], "发布日期": by_id[identifier]["published_at"] or "未明",
-            "来源": by_id[identifier]["source"], "已下载": "是" if by_id[identifier]["downloaded"] else "否",
-            "核验状态": unavailable.get(identifier, by_id[identifier]["verification"]), "日期依据": by_id[identifier]["date_basis"],
-            "推荐": "建议查看" if identifier in recommendations.get(by_id[identifier]["kind"], []) else "",
-            "范围": "范围内" if identifier in range_ids else "范围外或日期待核"} for identifier in shown],
-            hide_index=True, width="stretch")
     financial_ids, report_ids = [], []
     for kind, field, label, visible, maximum in (
         ("disclosure", "financial_ids", "选定本次分析的财报（最多十四份）", mode != "research", 14),
@@ -515,7 +550,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         widget = key + "-" + field
         selected = st.session_state.get(widget, draft.get(field, []))
         st.session_state[widget] = [identifier for identifier in selected if identifier in known_ids]
-        options = [identifier for identifier in by_id if identifier in eligible_ids and by_id[identifier]["kind"] == kind]
+        options = [identifier for identifier in shown if by_id[identifier]["kind"] == kind]
         options += [identifier for identifier in st.session_state[widget] if identifier not in options]
         recommended = recommendations[kind]
         if recommended:
@@ -523,8 +558,8 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         if st.button("采用范围内财报" if kind == "disclosure" else "采用研报推荐资料",
                      key=key + "-recommend-" + field, disabled=not recommended):
             st.session_state[widget] = recommended
-        values = st.multiselect(label, options, format_func=lambda identifier: labels[identifier] + (
-            "〔" + unavailable.get(identifier, "范围外或日期待核") + "〕" if identifier not in eligible_ids else ""), key=widget, max_selections=maximum)
+        values = _material_checklist(label, options, widget=widget, maximum=maximum,
+            by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable, recommended=recommended)
         if kind == "disclosure":
             financial_ids = values
         else:
@@ -543,8 +578,8 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     previous = st.session_state.get(extra_key, draft.get("supporting_ids", []))
     st.session_state[extra_key] = [identifier for identifier in previous if identifier in known_ids and identifier not in main_ids and not by_id[identifier]["online"]]
     supporting += [identifier for identifier in st.session_state[extra_key] if identifier not in supporting]
-    extra = st.multiselect("其他参考资料（可选，最多十二份）", supporting, format_func=lambda identifier: labels[identifier] + (
-        "〔范围外或日期待核〕" if identifier not in eligible_ids else ""), key=extra_key, max_selections=12)
+    extra = _material_checklist("其他参考资料（可选，最多十二份）", supporting, widget=extra_key,
+        maximum=12, by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable)
     store.save(key, financial_ids=financial_ids, report_ids=report_ids, supporting_ids=extra, cutoff=cutoff.isoformat())
     ready = bool(financial_ids) if mode == "financial" else bool(report_ids) if mode == "research" else bool(financial_ids and report_ids)
     outside = [identifier for identifier in [*financial_ids, *report_ids, *extra] if identifier not in eligible_ids]
@@ -565,7 +600,10 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
                     for identifier in sorted(subset, key=lambda value: ((periods[value] or (9999, ""))[0],
                             {"Q1": 1, "H1": 2, "Q3": 3, "FY": 4}.get((periods[value] or (9999, ""))[1], 5), by_id[value]["published_at"])):
                         st.write(by_id[identifier]["title"] + " · " + by_id[identifier]["period"] + " · 公开日 " + by_id[identifier]["published_at"])
-    ready = ready and not outside and not _material_range_issues(draft, cutoff)
+    over_limit = len(financial_ids) > 14 or len(report_ids) > 6 or len(extra) > 12
+    if over_limit:
+        st.warning("原选择超过本次资料上限，已完整保留；请取消部分勾选后再开始。")
+    ready = ready and not outside and not over_limit and not _material_range_issues(draft, cutoff)
     if not shown:
         st.info("所选范围内暂无资料。请先搜索公开原文、上传资料，或调整日期范围。")
     if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):

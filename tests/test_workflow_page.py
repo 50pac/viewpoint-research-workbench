@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from test_online_analysis_ui import selected_materials, set_materials
 
 from viewpoint_archive.archive import RunArchive
 from viewpoint_archive.domain import DocumentMeta
@@ -32,7 +33,7 @@ def test_three_entries_and_drafts_survive_mode_company_switch_and_fresh_session(
     company = at.selectbox(key="workflow-company").value
     key = scope_key("financial", company)
     financial = [d.id for d in archive.documents() if d.meta.company == company and d.meta.kind == "disclosure"]
-    at.multiselect(key=key + "-financial_ids").set_value(financial).run()
+    set_materials(at, key, financial)
     assert not at.exception and not at.error
     at.radio(key="workflow-mode").set_value("research").run()
     assert not at.exception and not at.error
@@ -40,10 +41,10 @@ def test_three_entries_and_drafts_survive_mode_company_switch_and_fresh_session(
     at.selectbox(key="workflow-company").set_value("Company" if company == "Other" else "Other").run()
     at.radio(key="workflow-mode").set_value("financial").run()
     at.selectbox(key="workflow-company").set_value(company).run()
-    assert at.multiselect(key=key + "-financial_ids").value == financial
+    assert selected_materials(at, key) == financial
     fresh = AppTest.from_file(str(app), default_timeout=30).run()
     assert not fresh.exception and not fresh.error
-    assert fresh.multiselect(key=key + "-financial_ids").value == financial
+    assert selected_materials(fresh, key) == financial
 
 
 def test_single_result_labels_and_exports_do_not_pretend_comparison(archive):

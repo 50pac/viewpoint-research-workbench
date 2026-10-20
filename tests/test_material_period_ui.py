@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 import test_online_analysis_ui as online_test
 from test_archive import finish
-from test_online_analysis_ui import COMPANY, OTHER, app, assert_clean
+from test_online_analysis_ui import COMPANY, OTHER, app, assert_clean, selected_materials, set_materials
 
 from viewpoint_archive.domain import DocumentMeta
 from viewpoint_archive.workflow_state import scope_key
@@ -51,7 +51,7 @@ def test_publication_range_and_choices_survive_mode_company_switch_and_refresh(p
     ui = app(owner)
     ui.date_input(key=key + "-material-start").set_value(date(2023, 1, 1)).run()
     ui.date_input(key=key + "-material-end").set_value(date(2026, 7, 1)).run()
-    ui.multiselect(key=key + "-financial_ids").set_value([document.id]).run()
+    set_materials(ui, key, [document.id])
     ui.radio(key="workflow-mode").set_value("research").run()
     research_key = scope_key("research", COMPANY)
     ui.date_input(key=research_key + "-material-start").set_value(date(2025, 1, 1)).run()
@@ -60,10 +60,11 @@ def test_publication_range_and_choices_survive_mode_company_switch_and_refresh(p
     ui.selectbox(key="workflow-company").set_value(COMPANY["code"]).run()
     assert_clean(ui)
     assert ui.date_input(key=key + "-material-start").value == date(2023, 1, 1)
-    assert ui.multiselect(key=key + "-financial_ids").value == [document.id]
+    assert selected_materials(ui, key) == [document.id]
     fresh = app(owner)
     assert fresh.date_input(key=key + "-material-end").value == date(2026, 7, 1)
-    assert fresh.multiselect(key=key + "-financial_ids").value == [document.id]
+    assert selected_materials(fresh, key) == [document.id]
+    assert fresh.checkbox(key=key + "-financial_ids-check-" + document.id).value
     assert store.read(research_key)["material_start"] == "2025-01-01"
 
 
@@ -76,7 +77,7 @@ def test_date_narrowing_keeps_selected_material_and_requires_explicit_resolution
     ui = app(owner)
     ui.date_input(key=key + "-material-start").set_value(date(2025, 1, 1)).run()
     assert_clean(ui)
-    assert ui.multiselect(key=key + "-financial_ids").value == [latest.id, old.id]
+    assert selected_materials(ui, key) == [latest.id, old.id]
     assert store.read(key)["financial_ids"] == [latest.id, old.id]
     assert ui.button(key=key + "-start").disabled
     assert any("原选择已保留" in item.value for item in ui.warning)
@@ -93,12 +94,12 @@ def test_adopting_range_materials_is_explicit_and_keeps_mixed_report_periods(per
     key = scope_key("financial", COMPANY)
     store.save(key, financial_ids=[filings[0].id], cutoff="2026-10-20")
     ui = app(owner)
-    assert ui.multiselect(key=key + "-financial_ids").value == [filings[0].id]
+    assert selected_materials(ui, key) == [filings[0].id]
     ui.button(key=key + "-recommend-financial_ids").click().run()
     assert_clean(ui)
-    assert set(ui.multiselect(key=key + "-financial_ids").value) == {document.id for document in filings}
-    table = next(element.value for element in ui.dataframe if "发布日期" in element.value.columns)
-    assert "期间" in table.columns and "2025年第一季度" in set(table["期间"])
+    assert set(selected_materials(ui, key)) == {document.id for document in filings}
+    assert any("期间：2025年第一季度" in element.value for element in ui.caption)
+    assert all(ui.checkbox(key=key + "-financial_ids-check-" + document.id).value for document in filings)
 
 
 def test_old_main_and_auxiliary_draft_is_preserved_in_one_financial_selection(period_ui):
@@ -111,13 +112,13 @@ def test_old_main_and_auxiliary_draft_is_preserved_in_one_financial_selection(pe
     ui = app(owner)
     assert_clean(ui)
     assert ui.radio(key="workflow-mode").value == "financial"
-    assert ui.multiselect(key=key + "-financial_ids").value == [annual.id, quarter.id]
+    assert selected_materials(ui, key) == [annual.id, quarter.id]
     assert not ui.button(key=key + "-start").disabled
     assert not any(element.label == "按综合经营分析继续" for element in ui.button)
     ui.button(key=key + "-search-materials").click().run()
     assert_clean(ui)
     assert not manager.submissions
-    assert ui.multiselect(key=key + "-financial_ids").value == [annual.id, quarter.id]
+    assert selected_materials(ui, key) == [annual.id, quarter.id]
     assert store.read(key)["selected_run"] == "prior-history-result"
     assert store.read(key)["financial_comparison_type"] == "annual_interim"
 
@@ -127,7 +128,7 @@ def test_fourteen_financial_materials_submit_in_one_task_without_main_auxiliary_
     documents = [_filing(owner, tmp_path, f"2024年年度报告（原件{index}）", "2025-03-20") for index in range(14)]
     key = scope_key("financial", COMPANY)
     ui = app(owner)
-    ui.multiselect(key=key + "-financial_ids").set_value([document.id for document in documents]).run()
+    set_materials(ui, key, [document.id for document in documents])
     assert_clean(ui)
     assert not ui.button(key=key + "-start").disabled
     ui.button(key=key + "-start").click().run()
@@ -140,6 +141,42 @@ def test_fourteen_financial_materials_submit_in_one_task_without_main_auxiliary_
     assert selected["financial_comparison_type"] == "range_analysis"
     assert result["mode"] == "financial" and len(owner.analysis_runs(mode="financial")) == 1
     assert not owner.provider.calls
+
+
+@pytest.mark.parametrize("mode,field,maximum,kind", [
+    ("financial", "financial_ids", 14, "disclosure"),
+    ("research", "report_ids", 6, "report"),
+    ("research", "supporting", 12, "disclosure"),
+])
+def test_visible_checkboxes_enforce_capacity_and_allow_replacing_a_selection(period_ui, mode, field, maximum, kind):
+    owner, manager, store, tmp_path = period_ui
+    documents = []
+    for index in range(maximum + 1):
+        source = tmp_path / f"{field}-{index}.txt"
+        source.write_text(f"示例公司第{index}份资料。", encoding="utf-8")
+        documents.append(owner.ingest(source, DocumentMeta(company=COMPANY["short_name"], institution="示例证券",
+            kind=kind, title=f"2024年年度资料{index}", published_at=date(2025, 3, 20))))
+    store.save("global", mode=mode)
+    key = scope_key(mode, COMPANY)
+    draft_field = "supporting_ids" if field == "supporting" else field
+    store.save(key, **{draft_field: [document.id for document in documents[:maximum]]}, range_financial_selection=True,
+        material_start="2025-01-01", material_end="2026-10-20")
+    ui = app(owner)
+    first = key + "-" + field + "-check-" + documents[0].id
+    last = key + "-" + field + "-check-" + documents[-1].id
+    assert ui.checkbox(key=first).value and not ui.checkbox(key=first).disabled
+    assert ui.checkbox(key=last).disabled and not ui.checkbox(key=last).value
+    ui.checkbox(key=first).uncheck().run()
+    assert_clean(ui)
+    assert not ui.checkbox(key=last).disabled
+    ui.checkbox(key=last).check().run()
+    assert_clean(ui)
+    assert len(store.read(key)[draft_field]) == maximum
+    assert documents[-1].id in store.read(key)[draft_field] and documents[0].id not in store.read(key)[draft_field]
+    fresh = app(owner)
+    assert fresh.checkbox(key=last).value and not fresh.checkbox(key=first).value
+    assert fresh.checkbox(key=first).disabled
+    assert not manager.submissions and not owner.analysis_runs()
 
 
 def test_comprehensive_requires_research_and_cannot_restore_old_zero_report_choice(period_ui):

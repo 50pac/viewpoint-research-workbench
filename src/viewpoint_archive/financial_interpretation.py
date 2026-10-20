@@ -7,6 +7,7 @@ and aggregates unavailable analysis angles rather than generating empty findings
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
@@ -64,6 +65,51 @@ class _Unavailable(ValueError):
         self.missing = tuple(missing)
 
 
+def _native_restatement_declaration(proof):
+    """Read a declaration only after its complete native proof was validated."""
+    if (not isinstance(proof, dict)
+            or proof.get("version") not in {"quarter-relative-native-v1", "half-year-native-v1"}
+            or type(proof.get("side")) is not int or proof["side"] not in (0, 1)
+            or not isinstance(proof.get("restatement_question"), dict)
+            or not isinstance(proof.get("restatement_answer"), dict)
+            or not proof.get("restatement") or proof["restatement"] != proof["restatement_answer"]):
+        return None
+    return json.dumps({"question": proof["restatement_question"], "answer": proof["restatement_answer"]},
+                      ensure_ascii=False, sort_keys=True)
+
+
+def _restatement_declarations(value):
+    proof = value.relative_proof
+    native = _native_restatement_declaration(proof)
+    if native:
+        return {native} if proof["side"] == (0 if value.adjustment == "not_stated" else 1) else set()
+    if (not isinstance(proof, dict) or proof.get("version") != "quarter-summary-native-v1"
+            or type(proof.get("side")) is not int or proof["side"] not in (0, 1)
+            or proof["side"] != (0 if value.adjustment == "not_stated" else 1)
+            or not isinstance(proof.get("anchors"), list) or len(proof["anchors"]) != 6):
+        return set()
+    from .financial_proof_codec import decode_relative_proof
+
+    declarations, periods = set(), set()
+    for raw in proof["anchors"]:
+        if (not isinstance(raw, dict) or raw.get("pdf_sha256") != value.pdf_sha256
+                or raw.get("filing_id") != value.filing_id or raw.get("scope") != "consolidated"
+                or raw.get("currency") != "CNY" or raw.get("temporal") != "duration"
+                or raw.get("metric") not in {"revenue", "parent_profit", "operating_cash_flow"}):
+            return set()
+        anchor_proof = decode_relative_proof(raw.get("relative_proof"))
+        declaration = _native_restatement_declaration(anchor_proof)
+        if declaration is None:
+            return set()
+        expected_adjustment = "not_stated" if anchor_proof["side"] == 0 else "restated"
+        if raw.get("adjustment") != expected_adjustment:
+            return set()
+        declarations.add(declaration)
+        periods.add((raw["metric"], anchor_proof["side"]))
+    expected = {(metric, side) for metric in ("revenue", "parent_profit", "operating_cash_flow") for side in (0, 1)}
+    return declarations if periods == expected else set()
+
+
 class _Report:
     def __init__(self, raw):
         self.raw = raw
@@ -73,7 +119,7 @@ class _Report:
         self.sha = raw.get("source_sha256") or dimensions.get("pdf_sha256")
         if not self.sha or dimensions.get("pdf_sha256") != self.sha:
             raise _Unavailable("财报原件指纹与原格证明不一致，未建立分析关系。")
-        self.values, self.invalid = [], set()
+        self.values, self.invalid, self.restated_comparisons = [], set(), set()
         for value in dimensions.get("values", []):
             try:
                 verified = DimensionValue.model_validate(value)
@@ -118,9 +164,44 @@ class _Report:
                 missing.extend(error.missing)
         if reasons:
             raise _Unavailable("；".join(dict.fromkeys(reasons)), tuple(dict.fromkeys(missing)))
-        if len({(v.scope, v.currency, v.adjustment, v.pdf_sha256) for v in values}) > 1:
+        if len({(v.scope, v.currency, v.pdf_sha256) for v in values}) > 1:
             raise _Unavailable("跨指标主体、币种、调整状态或原件来源不一致。")
+        if len({v.adjustment for v in values}) > 1:
+            if not self._same_disclosure_restated_comparison(values):
+                raise _Unavailable("跨指标主体、币种、调整状态或原件来源不一致。")
+            self.restated_comparisons.add(frozenset(v.observation_id for v in values))
         return values
+
+    def _same_disclosure_restated_comparison(self, values):
+        """A current column may compare with this same report's restated prior.
+
+        This exception never reconciles an old original with a later restatement
+        and never treats arbitrary adjustment flags as a comparability bridge.
+        """
+        current = self.start, self.end
+        prior = (self.start.replace(year=self.start.year - 1), self.end.replace(year=self.end.year - 1))
+        if (not values or {v.adjustment for v in values} != {"not_stated", "restated"}
+                or {(v.start, v.end) for v in values} != {current, prior}
+                or any({(v.start, v.end) for v in values if v.metric == metric} != {current, prior}
+                       for metric in {v.metric for v in values})
+                or any(v.temporal != "duration" or v.filing_id != self.filing_id
+                       or v.pdf_sha256 != self.sha or v.scope != "consolidated" or v.currency != "CNY"
+                       or v.adjustment != ("not_stated" if (v.start, v.end) == current else "restated")
+                       for v in values)):
+            return False
+        declarations = set()
+        try:
+            for value in values:
+                # Recheck mutable nested proof dictionaries too; a caller cannot
+                # mutate a declaration after construction to obtain this bridge.
+                verified = DimensionValue.model_validate(value.model_dump(mode="python"))
+                source_declarations = _restatement_declarations(verified)
+                if len(source_declarations) != 1:
+                    return False
+                declarations.update(source_declarations)
+        except (ValueError, TypeError, KeyError, IndexError):
+            return False
+        return len(declarations) == 1
 
     def finding(self, key, title, text, meaning, values, calculations, *, changed=False, limitations=()):
         observations = list(dict.fromkeys(v.observation_id for v in values))
@@ -137,6 +218,8 @@ class _Report:
                     "period": _period(value.start, value.end), "scope": "合并报表",
                     "description": f"财报物理第{piece.physical_page}页，{'、'.join(row_labels)}原格为{value.raw_value}{value.scale}，"
                                    f"对应{_period(value.start, value.end)}。"})
+        if frozenset(v.observation_id for v in values) in self.restated_comparisons:
+            limitations = (*limitations, "采用本份报告已重述的上年同期比较列；不等于旧原件跨版本冲突已解除，也不等于已独立剔除全部并购或会计政策影响。")
         return {"id": "financial-relationship-" + hashlib.sha256(
                     f"{self.raw.get('document_id')}:{self.filing_id}:{key}".encode()).hexdigest()[:20],
             "key": key, "title": title, "category": "confirmed_change" if changed else "verified_fact",

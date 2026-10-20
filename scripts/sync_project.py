@@ -35,9 +35,9 @@ def _git(project: Path, *args: str, allowed=(0,)) -> subprocess.CompletedProcess
     return result
 
 
-def _require_clean_main(project: Path) -> str:
+def _require_clean_main(project: Path, expected_branch: str = "main") -> str:
     branch = _git(project, "symbolic-ref", "--quiet", "--short", "HEAD", allowed=(0, 1)).stdout.strip()
-    if branch != "main":
+    if branch != expected_branch:
         raise ProjectSyncError("当前不在 main；先保留当前改动并审查合并，再切换 main 运行同步。")
     if _git(project, "status", "--porcelain=v1", "-z", "--untracked-files=normal").stdout:
         raise ProjectSyncError("工作区有未提交或未跟踪改动；先保留并提交相关改动，再运行同步。")
@@ -90,16 +90,50 @@ def _protected_path(value: str) -> bool:
     )
 
 
-def synchronize(project: Path, *, remote: str = "origin", check: bool = False) -> int:
+def _development_baseline(root, local, heads, remote, branch, check):
+    """Bring main into an explicitly selected development branch, never the reverse."""
+    target = heads["main"]
+    if not _known(root, target):
+        print("需同步：远程 main 已变化；只读检查未获取对象。")
+        return 1
+    if not _ancestor(root, target, local):
+        if check:
+            print("需同步：当前开发分支尚未包含最新 main；保留开发提交并合入主分支更新。")
+            return 1
+        base = _git(root, "merge-base", local, target).stdout.strip()
+        changed = _git(root, "diff", "--name-only", "-z", base, target).stdout.split("\0")
+        if any(_protected_path(path) for path in changed if path):
+            raise ProjectSyncError("主分支更新包含运行资料或凭据路径；需审查，开发分支保持原样。")
+        if _require_clean_main(root, branch) != local:
+            raise ProjectSyncError("同步期间本地提交已变化，请保留并重新检查。")
+        _git(root, "merge", "--no-edit", "--no-overwrite-ignore", target)
+        local = _require_clean_main(root, branch)
+        if not _ancestor(root, target, local):
+            raise ProjectSyncError("开发分支尚未包含目标主分支，请保留双方提交并检查合并。")
+        print("已将最新 main 合入当前开发分支，保留开发提交；没有更新或推送 main。")
+    pending = [name for name, revision in heads.items() if name not in {"main", branch}
+               and (not _known(root, revision) or not _ancestor(root, revision, local))]
+    if _require_clean_main(root, branch) != local:
+        raise ProjectSyncError("检查期间当前开发分支已变化，请重新检查。")
+    print(f"开发基线已同步：{branch} 已包含 {remote}/main ({target[:12]})。")
+    if pending:
+        print("另有待审查的开发分支：" + "、".join(sorted(pending)) + "；没有自动合并或推送主分支。")
+        return 1
+    return 0
+
+
+def synchronize(project: Path, *, remote: str = "origin", check: bool = False, branch: str = "main") -> int:
     """Print a concise readiness report; never switch branches, reset or push."""
     project = project.resolve()
     root = Path(_git(project, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
-    local = _require_clean_main(root)
+    local = _require_clean_main(root, branch)
     if remote not in _git(root, "remote").stdout.splitlines():
         raise ProjectSyncError("指定的远程名称不存在；请检查本机仓库配置。")
     heads = _heads(root, remote, check=check)
     if "main" not in heads:
         raise ProjectSyncError("远程没有 main；请核对集成分支，当前 main 保持原样。")
+    if branch != "main":
+        return _development_baseline(root, local, heads, remote, branch, check)
     target = heads["main"]
     target_known = _known(root, target)
     pending = []
@@ -153,10 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--remote", default="origin", help="configured remote name (default: origin)")
+    parser.add_argument("--branch", default="main", help="explicit current development branch; merge main into it, never push main")
     parser.add_argument("--check", action="store_true", help="read-only remote check; never fetch or update files")
     arguments = parser.parse_args(argv)
     try:
-        return synchronize(arguments.project, remote=arguments.remote, check=arguments.check)
+        return synchronize(arguments.project, remote=arguments.remote, check=arguments.check, branch=arguments.branch)
     except ProjectSyncError as exc:
         print(f"未同步：{exc}")
         return 2

@@ -15,6 +15,55 @@ _spec.loader.exec_module(sync)
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="Git is required")
 
 
+def test_development_branch_preserves_own_work_and_merges_latest_main(devices):
+    remote, first, second = devices
+    git(second, "switch", "-c", "feature/period-analysis")
+    own = commit(second, "own.txt", "my development work", "Own change")
+    git(second, "push", "-u", "origin", "feature/period-analysis")
+    main = commit(first, "collaborator.txt", "main collaborator change", "Collaborator change")
+    git(first, "push", "origin", "main")
+    assert sync.main(["--project", str(second), "--branch", "feature/period-analysis"]) == 0
+    assert (second / "own.txt").read_text() == "my development work"
+    assert (second / "collaborator.txt").read_text() == "main collaborator change"
+    git(second, "merge-base", "--is-ancestor", own, "HEAD")
+    git(second, "merge-base", "--is-ancestor", main, "HEAD")
+    assert git(remote, "rev-parse", "refs/heads/main") == main
+    assert git(remote, "rev-parse", "refs/heads/feature/period-analysis") == own
+
+
+def test_development_check_is_read_only_and_reports_missing_main(devices):
+    _, first, second = devices
+    git(second, "switch", "-c", "feature/period-analysis")
+    commit(second, "own.txt", "own", "Own change")
+    commit(first, "other.txt", "main", "Main change")
+    git(first, "push", "origin", "main")
+    before = snapshot_tree(second)
+    assert sync.main(["--project", str(second), "--branch", "feature/period-analysis", "--check"]) == 1
+    assert snapshot_tree(second) == before
+
+
+def test_development_dirty_work_is_retained(devices):
+    _, _, second = devices
+    git(second, "switch", "-c", "feature/period-analysis")
+    (second / "source.txt").write_text("uncommitted work", encoding="utf-8")
+    before = snapshot_tree(second)
+    assert sync.main(["--project", str(second), "--branch", "feature/period-analysis"]) == 2
+    assert snapshot_tree(second) == before
+
+
+def test_development_merge_conflict_preserves_both_commits(devices):
+    remote, first, second = devices
+    git(second, "switch", "-c", "feature/period-analysis")
+    own = commit(second, "source.txt", "own change\n", "Own change")
+    main = commit(first, "source.txt", "collaborator change\n", "Main change")
+    git(first, "push", "origin", "main")
+    assert sync.main(["--project", str(second), "--branch", "feature/period-analysis"]) == 2
+    assert git(second, "rev-parse", "HEAD") == own
+    assert git(second, "rev-parse", "MERGE_HEAD") == main
+    assert "<<<<<<<" in (second / "source.txt").read_text()
+    assert git(remote, "rev-parse", "refs/heads/main") == main
+
+
 def git(project, *args):
     environment = os.environ.copy()
     environment.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1")

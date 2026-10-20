@@ -1,0 +1,555 @@
+{
+  "date": "2026-10-20",
+  "branch": "feature/material-period-analysis",
+  "source_commit": "c7c23504925bbce474760bc266afc6e1ef7aa82d",
+  "main_commit": "715a7dc5473ccb38739147a3e0873d0032802e54",
+  "main_unchanged": true,
+  "repairs": [
+    [
+      "年报主表与扣非漏读",
+      "增加有严格来源证明的年度主表和摘要适配；保留跨页原格、合并范围、年度、人民币单位及调整列。",
+      "铜陵2025年报0/17→14/17项维度可算，原格0→64个。"
+    ],
+    [
+      "调整后基期被误拦",
+      "仅允许同一报告、已验证重述声明及明确调整后比较列；跨原件版本冲突继续保留。",
+      "三份财报15项原始指标比较均可计算；不把重复指标数当作独立发现数。"
+    ],
+    [
+      "分红、回购等只有数字无结论",
+      "按完整研报原句独立列示披露；保存拟议、规划、下限和条件，单篇及多机构不制造前后变化。",
+      "真实研报新增独立披露，并在摘要优先保留分红规划与回购预算。"
+    ],
+    [
+      "图表整批超时",
+      "每页最多四幅、单批最多90秒，首轮完成后仅补一次未完成图；逐批落盘，共享任务总时限和预算。",
+      "实际读取完成情况见下表；取消、超时和预算耗尽保留已完成部分。"
+    ],
+    [
+      "局部算术掩盖图点冲突",
+      "已成立的原格算术和具体未核图点分别展示；来源版本差异不能被“零正文冲突”掩盖。",
+      "旧图9的两个年度版本均保留，待核原因进入阅读版重要风险；单季研发图不再套累计或全年金额变化。"
+    ],
+    [
+      "重复与勾稽数混入发现计数",
+      "同一算术只占一张主卡，原计算状态和待核边界均留存；资产与负债权益合计勾稽另列。",
+      "不改变原始分类，不靠增加条目制造研究质量提升。"
+    ],
+    [
+      "旧历史看起来没有结论",
+      "恢复旧记录已存观察、维度和原状态概览，保持只读，不补造新版已确认变化。",
+      "八份现存可见结果均可回放并导出。"
+    ],
+    [
+      "同标题不同机构来源误标",
+      "证据编号按原文件标识或指纹绑定；未知或歧义身份明确待补，停止按标题猜测。",
+      "同标题不同机构、同金额不同来源及未知身份回归均通过。"
+    ]
+  ],
+  "financial": [
+    {
+      "filing": "000630-2025FY",
+      "bound_values": 64,
+      "calculated_dimensions": 14,
+      "total_dimensions": 17,
+      "comparisons": [
+        {
+          "metric": "revenue",
+          "status": "calculated",
+          "conclusion": "2025 年对应期间的营业收入较 2024 年增加27,194,958,189.21 元，列示变化率 18.69%。"
+        },
+        {
+          "metric": "total_revenue",
+          "status": "calculated",
+          "conclusion": "2025 年对应期间的营业总收入较 2024 年增加27,204,589,297.47 元，列示变化率 18.68%。"
+        },
+        {
+          "metric": "parent_profit",
+          "status": "calculated",
+          "conclusion": "2025 年对应期间的归母净利润较 2024 年减少393,947,749.01 元，列示变化率 -14.02%。"
+        },
+        {
+          "metric": "parent_profit_ex_nonrecurring",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2025 年对应期间的扣非归母净利润较 2024 年增加827,946,369.85 元，列示变化率 31.44%。"
+        },
+        {
+          "metric": "operating_cash_flow",
+          "status": "calculated",
+          "conclusion": "2025 年对应期间的经营活动现金流量净额较 2024 年减少1,614,746,051.25 元，列示变化率 -116.35%。"
+        }
+      ]
+    },
+    {
+      "filing": "000630-2026Q1",
+      "bound_values": 62,
+      "calculated_dimensions": 14,
+      "total_dimensions": 17,
+      "comparisons": [
+        {
+          "metric": "revenue",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的营业收入较 2025 年增加29,447,991,156.79 元，列示变化率 83.61%。"
+        },
+        {
+          "metric": "total_revenue",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的营业总收入较 2025 年增加29,458,503,196.22 元，列示变化率 83.59%。"
+        },
+        {
+          "metric": "parent_profit",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的归母净利润较 2025 年增加214,808,805.75 元，列示变化率 19.12%。"
+        },
+        {
+          "metric": "parent_profit_ex_nonrecurring",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的扣非归母净利润较 2025 年减少564,955,182.17 元，列示变化率 -50.27%。"
+        },
+        {
+          "metric": "operating_cash_flow",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的经营活动现金流量净额较 2025 年增加5,474,397,574.76 元，列示变化率 473.09%。"
+        }
+      ]
+    },
+    {
+      "filing": "000630-2026H1",
+      "bound_values": 62,
+      "calculated_dimensions": 14,
+      "total_dimensions": 17,
+      "comparisons": [
+        {
+          "metric": "revenue",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的营业收入较 2025 年增加45,635,537,181.02 元，列示变化率 59.98%。"
+        },
+        {
+          "metric": "total_revenue",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的营业总收入较 2025 年增加45,641,678,662.22 元，列示变化率 59.95%。"
+        },
+        {
+          "metric": "parent_profit",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的归母净利润较 2025 年增加1,553,380,253.25 元，列示变化率 107.93%。"
+        },
+        {
+          "metric": "parent_profit_ex_nonrecurring",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的扣非归母净利润较 2025 年增加1,671,352,373.59 元，列示变化率 119.44%。"
+        },
+        {
+          "metric": "operating_cash_flow",
+          "status": "calculated",
+          "conclusion": "按本报告调整后的上期比较列，2026 年对应期间的经营活动现金流量净额较 2025 年增加22,196,822.71 元，列示变化率 68.95%。"
+        }
+      ]
+    }
+  ],
+  "independent_cells_checked": 188,
+  "independent_cell_mismatches": 0,
+  "all_originals_unchanged": true,
+  "runs": [
+    {
+      "id": "56ffb17d9e4b468abc0e9a462925474c",
+      "mode": "financial",
+      "status": "completed",
+      "errors": [],
+      "model": "gpt-6-astra",
+      "elapsed_seconds": 201.484,
+      "group_counts": {
+        "confirmed_change": 38,
+        "possible_change": 53,
+        "unchanged": 0
+      },
+      "critical_disclosures": 0,
+      "budget_limit": 8,
+      "model_attempts": 0,
+      "cache_hits": 0,
+      "cross_validation": null,
+      "replay": true,
+      "chart_summary": {
+        "approximate_consistent_points": 0,
+        "catalogued_charts": 0,
+        "certified_read_points": 0,
+        "charts_all_read_points_supported": 0,
+        "charts_latest_endpoint_supported": 0,
+        "charts_observed": 0,
+        "charts_partially_supported": 0,
+        "charts_read": 0,
+        "conflicting_points": 0,
+        "definition_unproved_points": 0,
+        "exact_label_matched_points": 0,
+        "numeric_source_compared_points": 0,
+        "omitted_charts": 0,
+        "raw_uncompared_points": 0,
+        "source_compared_points": 0,
+        "unchecked_points": 0,
+        "uncompared_points": 0,
+        "unique_read_points": 0,
+        "unreadable_point_slots": 0,
+        "unresolved_read_points": 0,
+        "unreviewed_charts": 0
+      },
+      "chart_status": null,
+      "batch_attempts": [],
+      "reading_pdf_pages": 4,
+      "finding_counts": {
+        "current_actual": 5,
+        "current_forecast": 0,
+        "current_judgment": 0,
+        "historical": 36,
+        "derived": 21,
+        "unresolved": 56,
+        "reconciliation": 0,
+        "legacy_observation": 0,
+        "reported_disclosure": 0,
+        "core_total": 5,
+        "duplicate_corroborations": 48,
+        "target_period": "2026H1",
+        "scope": "独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。"
+      }
+    },
+    {
+      "id": "dfe122658cf54eb78eb6b7882003b9fc",
+      "mode": "research",
+      "status": "completed",
+      "errors": [],
+      "model": "gpt-6-astra",
+      "elapsed_seconds": 339.36,
+      "group_counts": {
+        "confirmed_change": 25,
+        "possible_change": 40,
+        "unchanged": 5
+      },
+      "critical_disclosures": 11,
+      "budget_limit": 12,
+      "model_attempts": 4,
+      "cache_hits": 7,
+      "cross_validation": null,
+      "replay": true,
+      "chart_summary": {
+        "approximate_consistent_points": 30,
+        "catalogued_charts": 18,
+        "certified_read_points": 30,
+        "charts_all_read_points_supported": 3,
+        "charts_latest_endpoint_supported": 12,
+        "charts_observed": 16,
+        "charts_partially_supported": 15,
+        "charts_read": 16,
+        "conflicting_points": 1,
+        "definition_unproved_points": 8,
+        "exact_label_matched_points": 0,
+        "no_chart_candidates_detected": false,
+        "numeric_source_compared_points": 35,
+        "omitted_charts": 2,
+        "raw_uncompared_points": 29,
+        "source_compared_points": 31,
+        "unchecked_points": 33,
+        "uncompared_points": 33,
+        "unique_read_points": 64,
+        "unreadable_point_slots": 0,
+        "unresolved_inventory_pages": 0,
+        "unresolved_read_points": 33,
+        "unreviewed_charts": 0
+      },
+      "chart_status": "partial",
+      "batch_attempts": [
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-1",
+            "chart-2",
+            "chart-3",
+            "chart-4"
+          ],
+          "completed_chart_ids": [
+            "chart-1",
+            "chart-2",
+            "chart-3",
+            "chart-4"
+          ],
+          "round": 1,
+          "status": "completed"
+        },
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-5",
+            "chart-6",
+            "chart-7",
+            "chart-8"
+          ],
+          "completed_chart_ids": [
+            "chart-5",
+            "chart-6",
+            "chart-7",
+            "chart-8"
+          ],
+          "round": 1,
+          "status": "completed"
+        },
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-9",
+            "chart-10",
+            "chart-11",
+            "chart-12"
+          ],
+          "completed_chart_ids": [
+            "chart-10",
+            "chart-11",
+            "chart-12",
+            "chart-9"
+          ],
+          "round": 1,
+          "status": "completed"
+        },
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-13",
+            "chart-14",
+            "chart-15",
+            "chart-16"
+          ],
+          "completed_chart_ids": [
+            "chart-13",
+            "chart-14",
+            "chart-15",
+            "chart-16"
+          ],
+          "round": 1,
+          "status": "completed"
+        }
+      ],
+      "reading_pdf_pages": 4,
+      "finding_counts": {
+        "current_actual": 0,
+        "current_forecast": 2,
+        "current_judgment": 0,
+        "historical": 12,
+        "derived": 11,
+        "unresolved": 46,
+        "reconciliation": 0,
+        "legacy_observation": 0,
+        "reported_disclosure": 11,
+        "core_total": 2,
+        "duplicate_corroborations": 3,
+        "target_period": "2025FY",
+        "scope": "独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。"
+      }
+    },
+    {
+      "id": "4cb329419e564b6d8039cc3cc3719a2c",
+      "mode": "comprehensive",
+      "status": "completed",
+      "errors": [],
+      "model": "gpt-6-astra",
+      "elapsed_seconds": 160.641,
+      "group_counts": {
+        "confirmed_change": 39,
+        "possible_change": 40,
+        "unchanged": 5
+      },
+      "critical_disclosures": 11,
+      "budget_limit": 12,
+      "model_attempts": 0,
+      "cache_hits": 11,
+      "cross_validation": {
+        "conflict": 0,
+        "consistent": 19,
+        "insufficient": 17
+      },
+      "replay": true,
+      "chart_summary": {
+        "approximate_consistent_points": 30,
+        "catalogued_charts": 18,
+        "certified_read_points": 30,
+        "charts_all_read_points_supported": 3,
+        "charts_latest_endpoint_supported": 12,
+        "charts_observed": 16,
+        "charts_partially_supported": 15,
+        "charts_read": 16,
+        "conflicting_points": 1,
+        "definition_unproved_points": 8,
+        "exact_label_matched_points": 0,
+        "no_chart_candidates_detected": false,
+        "numeric_source_compared_points": 35,
+        "omitted_charts": 2,
+        "raw_uncompared_points": 29,
+        "source_compared_points": 31,
+        "unchecked_points": 33,
+        "uncompared_points": 33,
+        "unique_read_points": 64,
+        "unreadable_point_slots": 0,
+        "unresolved_inventory_pages": 0,
+        "unresolved_read_points": 33,
+        "unreviewed_charts": 0
+      },
+      "chart_status": "partial",
+      "batch_attempts": [
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-1",
+            "chart-2",
+            "chart-3",
+            "chart-4"
+          ],
+          "completed_chart_ids": [
+            "chart-1",
+            "chart-2",
+            "chart-3",
+            "chart-4"
+          ],
+          "round": 1,
+          "status": "completed"
+        },
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-5",
+            "chart-6",
+            "chart-7",
+            "chart-8"
+          ],
+          "completed_chart_ids": [
+            "chart-5",
+            "chart-6",
+            "chart-7",
+            "chart-8"
+          ],
+          "round": 1,
+          "status": "completed"
+        },
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-9",
+            "chart-10",
+            "chart-11",
+            "chart-12"
+          ],
+          "completed_chart_ids": [
+            "chart-10",
+            "chart-11",
+            "chart-12",
+            "chart-9"
+          ],
+          "round": 1,
+          "status": "completed"
+        },
+        {
+          "allocated_seconds": 90,
+          "chart_ids": [
+            "chart-13",
+            "chart-14",
+            "chart-15",
+            "chart-16"
+          ],
+          "completed_chart_ids": [
+            "chart-13",
+            "chart-14",
+            "chart-15",
+            "chart-16"
+          ],
+          "round": 1,
+          "status": "completed"
+        }
+      ],
+      "reading_pdf_pages": 5,
+      "finding_counts": {
+        "current_actual": 6,
+        "current_forecast": 4,
+        "current_judgment": 21,
+        "historical": 20,
+        "derived": 26,
+        "unresolved": 134,
+        "reconciliation": 0,
+        "legacy_observation": 0,
+        "reported_disclosure": 11,
+        "core_total": 10,
+        "duplicate_corroborations": 30,
+        "target_period": "2025FY",
+        "scope": "独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。"
+      }
+    }
+  ],
+  "history_records_checked": 8,
+  "formats_checked": 33,
+  "production_unchanged": true,
+  "visual_export_review": {
+    "reading_pdf_pages": {
+      "financial": 4,
+      "research": 4,
+      "comprehensive": 5
+    },
+    "pages_rendered_and_inspected": 13,
+    "observed_layout_issues": [],
+    "scope": "阅读版逐页渲染并检查标题、分页、表格、引文和字体；未观察到遮挡、溢出或替换乱码。"
+  },
+  "test_batches": [
+    {
+      "name": "财务及旧证明兼容",
+      "tests": 268,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "sha256": "c5f0bf2038a7e22d064f0f294b7d52dd453a629ceee88165ed8308a7823d8d82"
+    },
+    {
+      "name": "图表与研究相关回归",
+      "tests": 253,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 3,
+      "sha256": "14061cd71401c264dbc8058b5fff052df3bfd4916d41d13c6bef9d208d2d9adc"
+    },
+    {
+      "name": "披露、任务隔离与预算",
+      "tests": 110,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "sha256": "5a4523e419dc7724801b22bcfdf880c28c16c6bfa4ce4bbc0676e4db25319b08"
+    },
+    {
+      "name": "报告、来源身份及历史展示",
+      "tests": 89,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "sha256": "6e627cae3eefe2775aa44a1dcec460bf559fdfde84a649da36008c0d7585c646"
+    },
+    {
+      "name": "最终图表与展示集成",
+      "tests": 65,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "sha256": "538e61e639bef66e68f7161e624d8f710fbf51de2bc9aa611a955f2709a8f694"
+    }
+  ],
+  "test_counting_note": "测试批次有交集，不能相加成独立数量或研究准确率；本次未跑全项目测试。",
+  "research_count_explanation": {
+    "old_saved_confirmed": 26,
+    "new_confirmed": 25,
+    "shared_confirmed_text_unchanged": 24,
+    "removed_mis_scoped_research_amount_comparisons": 2,
+    "added_historical_revenue_comparison": 1,
+    "old_saved_pending": 27,
+    "new_pending": 40,
+    "old_projected_pending_under_current_rules": 43,
+    "meaning": "移除单季研发图误套累计或全年金额的两条核验，新增一个历史收入端点；研发原值和公式未丢。待核增加来自更明确展示图点未核范围，未提升或压低原正文证据状态。"
+  },
+  "limits": [
+    "铜陵三份财报各仍有3项明确数据缺口：一年内到期负债未拆出有息部分（影响有息债务、净现金两项），采购额未绑定（影响采购口径应付周转一项）；未填零。",
+    "海尔2024年收入在2024年报与2025年报比较列分别为2859.812252亿元、2860.152949亿元，差0.340697亿元；具体差异原因尚未核实，保留来源差异。",
+    "近似图点吻合及局部原格支撑不等于全图准确；扫描件OCR、所有公司与全部版式尚未穷尽测试。",
+    "三模式采用已存真实材料；研报为同一家券商两篇。跨机构来源污染有定向回归，未据此宣称真实多机构研究准确率。",
+    "新计算与披露结论在新分析中生效，历史结果不就地重写。本轮试跑使用隔离测试库，没有增加或覆盖生产历史。"
+  ]
+}

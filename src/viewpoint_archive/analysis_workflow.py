@@ -69,6 +69,13 @@ def normalize_spec(archive, supplied):
     request = str(spec.get("request_id", ""))
     if not request or len(request) > 128:
         raise ValueError("无效请求编号")
+    from .workflow_compatibility import KEY as COMPATIBILITY_KEY
+    from .workflow_compatibility import freeze_marker, frozen_retry, parent_context
+
+    recorded = frozen_retry(archive, spec)
+    if recorded is not None:
+        return recorded
+    compatibility = parent_context(archive, spec)
     company = spec.get("company")
     if isinstance(company, str):
         company = {"name": company, "code": "", "exchange": ""}
@@ -111,7 +118,7 @@ def normalize_spec(archive, supplied):
             not (0 if operating else 1) <= len(reports) <= MAX_RESEARCH_REPORTS):
         raise ValueError("综合分析需要一至十四份财报，以及一至六份同公司研报" if policy == "range_analysis"
                          else "综合分析需要一份或两份财报，以及一至六份同公司研报")
-    if len(supporting) > 12:
+    if len(supporting) > 12 and compatibility is None:
         raise ValueError("单次最多选择12份辅助资料，请缩小范围后分别分析")
     selected = financial + reports + supporting
     if len(set(selected)) != len(selected):
@@ -134,11 +141,21 @@ def normalize_spec(archive, supplied):
             raise ValueError("所选财报与研报类型不匹配")
     if len({docs[key].sha256 for key in financial}) != len(financial):
         raise ValueError("选中了同一原文的不同登记版本，不能将重复文件当作两份财报比较")
+    if financial:
+        from .temporal_material_plan import filing_period
+        known_periods = [filing_period(docs[key].meta.title) for key in financial]
+        if (compatibility and policy == "auto" and len(known_periods) == 2
+                and all(known_periods) and known_periods[0][1] != known_periods[1][1]):
+            policy = "range_analysis"
+            selection["financial_comparison_type"] = policy
+    legacy_financial_limit = MAX_FINANCIAL_REPORTS
     if policy == "range_analysis":
         all_financial = financial + [key for key in supporting if docs[key].meta.kind == "disclosure"]
-        if len(all_financial) > MAX_FINANCIAL_REPORTS:
+        if compatibility:
+            legacy_financial_limit = max(MAX_FINANCIAL_REPORTS, len(all_financial))
+        if len(all_financial) > legacy_financial_limit:
             raise ValueError("一次最多分析十四份财报，请缩小日期范围或分次分析")
-        if len({docs[key].sha256 for key in all_financial}) != len(all_financial):
+        if len({docs[key].sha256 for key in all_financial}) != len(all_financial) and compatibility is None:
             raise ValueError("财报及参考材料中有相同原件，请移除重复文件")
     if financial:
         from .temporal_material_plan import filing_period
@@ -202,6 +219,11 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    if compatibility and (policy == "range_analysis" or len(supporting) > 12):
+        freeze_marker(compatibility, normalized, financial_limit=legacy_financial_limit,
+            migrated=policy == "range_analysis")
+    elif COMPATIBILITY_KEY in spec:
+        raise ValueError("本次选材不需要旧任务兼容例外，不能自行保留兼容标记")
     if isinstance(getattr(archive, "provider", None), CodexProvider) and reports:
         policy = "chart-batches-v1"
         if parent and spec.get("finding_id"):
@@ -270,6 +292,8 @@ def submit_analysis(archive, spec):
             "schema_version": 4, "viewpoint_contract": "atomic-v2", "pairing_rejections": [],
             "source_checks": [], "limitations": [], "stages": {}, "supersedes": None,
             "analysis_revision": analysis_revision()}
+        if spec.get("legacy_workflow_compatibility"):
+            snapshot["limitations"].append("本次沿用旧任务的全部选材、原件版本和截止日；混合期间财报按期间分组，全年与中期金额不直接计算同比。")
         if spec.get("online_acquisition"):
             snapshot["online_acquisition"] = copy.deepcopy(spec["online_acquisition"])
             # Keep actual shortages in exports; successful selection counts are
@@ -411,7 +435,9 @@ def _financial_range_comparisons(archive, result, spec, docs, checkpoint):
     from .prepared_ledger import compare_prepared_filings
 
     reports = result["reports"] + result.get("supporting_reports", [])
-    plan = build_range_plan(reports)
+    from .workflow_compatibility import financial_limit
+
+    plan = build_range_plan(reports, max_reports=financial_limit(spec))
     by_id = {row["document_id"]: row for row in reports}
     groups = []
     result["range_analysis"] = {**plan, "comparison_groups": groups}
@@ -551,6 +577,9 @@ def task_documents(snapshot, docs):
     Stored metadata/source versions are untouched; replay applies the same exact
     full-name/short-name mapping. No substring or fuzzy company match is used.
     """
+    from .workflow_compatibility import validate_marker
+
+    validate_marker(snapshot.get("analysis_spec") or {})
     company = snapshot.get("company") or {}
     if not snapshot.get("analysis_spec") or not isinstance(company, dict):
         return docs
@@ -606,8 +635,8 @@ def _revise_single(archive, snapshot, spec, docs, document, deadline):
     snapshot["coverage"] = copy.deepcopy(parent["coverage"])
     snapshot["chart_review"] = copy.deepcopy(parent.get("chart_review", {}))
     snapshot["parent_errors"] = list(parent.get("errors", []))
-    snapshot["errors"] = [error for error in parent.get("errors", [])
-        if not error.startswith(spec["finding_id"] + " ") and not error.startswith(spec["finding_id"] + "/")]
+    snapshot["errors"] = list(dict.fromkeys([*snapshot.get("errors", []), *[error for error in parent.get("errors", [])
+        if not error.startswith(spec["finding_id"] + " ") and not error.startswith(spec["finding_id"] + "/")]]))
     snapshot["limitations"] = list(dict.fromkeys([*snapshot.get("limitations", []), *parent.get("limitations", []),
         "本修订仅重新核验所选观点；其他材料的读取、图表及证据缺口继续保留，完整重试可另建分析。 "]))
     selected = next(row for row in snapshot["findings"] if row["id"] == spec["finding_id"])
@@ -787,6 +816,7 @@ def work(archive, identifier, spec):
     # remaining time rather than starting a new allowance at every stage.
     deadline = started + snapshot.get("timeout_seconds", archive.timeout)
     docs = {}
+    rebuilt_legacy_financial = False
     def checkpoint():
         return archive._checkpoint(snapshot, deadline)
     try:
@@ -804,16 +834,25 @@ def work(archive, identifier, spec):
         archive._save(snapshot)
         if spec.get("finding_id"):
             parent = archive.replay(spec["parent"])
-            for key in ("financial_result", "financial_analysis"):
-                if key in parent:
-                    snapshot[key] = copy.deepcopy(parent[key])
             snapshot["stages"] = copy.deepcopy(parent.get("stages", {}))
+            from .workflow_compatibility import needs_financial_rebuild
+            rebuilt_legacy_financial = needs_financial_rebuild(spec, parent)
+            if rebuilt_legacy_financial:
+                # A legacy auto task did not have a range/quarter proof. Rebuild
+                # deterministic financial evidence in this new child instead of
+                # relabelling its parent's result or weakening replay checks.
+                financial_analysis(archive, snapshot, spec, docs, checkpoint)
+                snapshot["limitations"].append("本次修订按冻结原选材重新生成财务期间与分组证明；未新增资料或扩大模型调用额度。")
+            else:
+                for key in ("financial_result", "financial_analysis"):
+                    if key in parent:
+                        snapshot[key] = copy.deepcopy(parent[key])
             archive._save(snapshot)
         elif spec["financial_document_ids"]:
             financial_analysis(archive, snapshot, spec, docs, checkpoint)
             archive._save(snapshot)
         if spec["report_document_ids"]:
-            if not spec.get("finding_id"):
+            if not spec.get("finding_id") or rebuilt_legacy_financial:
                 from .chart_financial_sources import prepare_chart_financial_sources
                 prepare_chart_financial_sources(archive, snapshot, spec, docs, checkpoint)
             docs = task_documents(snapshot, docs)
@@ -836,6 +875,19 @@ def work(archive, identifier, spec):
             else:
                 single_research(archive, snapshot, spec, docs, deadline)
                 snapshot["stages"]["research"] = "partial" if snapshot["errors"] else "completed"
+        if rebuilt_legacy_financial:
+            # Keep the parent's visual observations, then recalculate only their
+            # deterministic ties to the child's freshly frozen financial proof.
+            review = snapshot.get("chart_review", {})
+            if review.get("grounding", {}).get("schema_version") == "chart-grounding-v1":
+                from .chart_grounding import ground_chart_review
+                from .chart_value_inference import build_chart_value_readouts
+                snapshot["chart_review"] = ground_chart_review(review, snapshot["financial_analysis"], docs)
+                snapshot["chart_review"]["value_readouts"] = build_chart_value_readouts(snapshot["financial_analysis"], docs)
+            from .fact_registry import attach_fact_checks
+            from .shared_evidence import attach_shared_evidence
+            attach_fact_checks(snapshot, docs)
+            attach_shared_evidence(snapshot, docs)
         enrich_analysis(snapshot, docs)
         if spec["mode"] == "comprehensive":
             snapshot["stage"] = "汇总财报事实与研报观点的交叉验证"

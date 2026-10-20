@@ -38,7 +38,9 @@ def _validate_range_groups(financial, spec, raw_values):
     if not isinstance(saved, dict):
         raise ValueError("范围分析缺少已归档的选材与对照计划")
     reports = financial.get("reports", []) + financial.get("supporting_reports", [])
-    expected = build_range_plan(reports)
+    from .workflow_compatibility import financial_limit
+
+    expected = build_range_plan(reports, max_reports=financial_limit(spec))
     if saved.get("rules_sha256") == expected.get("rules_sha256"):
         if any(saved.get(key) != value for key, value in expected.items() if key != "gaps"):
             raise ValueError("范围对照计划与本次原件期间不一致")

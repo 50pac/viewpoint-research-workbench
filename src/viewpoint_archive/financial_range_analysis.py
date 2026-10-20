@@ -111,7 +111,7 @@ def build_comparison_card(pair, comparison, row, group_index, row_index, *, sour
             "change_pct": row.get("change_pct")}], "limitations": [row["economic_comparability"]]}
 
 
-def build_range_plan(reports):
+def build_range_plan(reports, *, max_reports=14):
     """Return nearest-available-year pairs; source eligibility stays upstream.
 
     Each input is an already parsed workflow report with ``document_id``,
@@ -122,7 +122,9 @@ def build_range_plan(reports):
     """
     if not isinstance(reports, (list, tuple)):
         raise ValueError("范围分析需要已解析财报记录列表")
-    if len(reports) > 14:
+    if type(max_reports) is not int or max_reports < 14:
+        raise ValueError("范围分析的资料上限须为已核实的有界数量")
+    if len(reports) > max_reports:
         raise ValueError("范围分析最多接入十四份已选定财报，未静默截取材料")
     gaps, valid, unusable_periods = set(), [], set()
     for raw in reports:

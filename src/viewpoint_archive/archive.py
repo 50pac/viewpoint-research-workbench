@@ -752,14 +752,17 @@ class RunArchive:
                 parent = self.replay(spec["parent"])
                 # A local viewpoint correction preserves the paired financial
                 # proof and chart calculations from its parent as one unit.
-                if parent.get("financial_analysis"):
+                workflow_financial = (spec.get("workflow") and spec.get("skip_financial")
+                                      and snapshot.get("financial_analysis"))
+                if parent.get("financial_analysis") and not workflow_financial:
                     snapshot["financial_analysis"] = parent["financial_analysis"]
                 snapshot["source_ids"] = list(dict.fromkeys([*snapshot["source_ids"], *parent["source_ids"]]))
                 snapshot["findings"] = parent["findings"]
                 snapshot["coverage"] = parent["coverage"]
                 snapshot["parent_errors"] = list(parent["errors"])
-                snapshot["errors"] = [e for e in parent["errors"] if not e.startswith(spec["finding_id"] + " ")
-                                      and not e.startswith(spec["finding_id"] + "/")]
+                retained_errors = snapshot.get("errors", []) if workflow_financial else []
+                snapshot["errors"] = list(dict.fromkeys([*retained_errors, *[e for e in parent["errors"]
+                    if not e.startswith(spec["finding_id"] + " ") and not e.startswith(spec["finding_id"] + "/")]]))
                 snapshot["limitations"].append("本修订只重算所选条目；原任务的错误保存在 parent_errors 和原记录中。")
                 selected = [f for f in snapshot["findings"] if f["id"] == spec["finding_id"]]
                 selected[0]["correction"] = spec["correction"]

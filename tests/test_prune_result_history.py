@@ -156,6 +156,27 @@ def test_budget_attempts_protect_sibling_lineage_and_preserve_budget_count(tmp_p
     assert len(rows(archive, "attempts")) == 2
 
 
+def test_lookup_only_sibling_and_its_parent_remain_hidden_without_resetting_lookup_budget(tmp_path):
+    archive = fixture_archive(tmp_path)
+    add_run(archive, "lookup-parent", "2026-10-17T02:00:00+00:00")
+    add_run(archive, "lookup-sibling", "2026-10-18T01:00:00+00:00", parent="lookup-parent", budget="base")
+    with sqlite3.connect(archive / "archive.sqlite3") as db:
+        db.executemany("INSERT INTO lookups(run_id,budget_root,created_at) VALUES(?,?,?)", [
+            ("base", "base", "2026-10-17"), ("lookup-sibling", "base", "2026-10-18"),
+            ("lookup-sibling", "base", "2026-10-19"), ("old", "old", "2026-10-16")])
+        assert db.execute("SELECT COUNT(*) FROM attempts WHERE run_id='lookup-sibling'").fetchone()[0] == 0
+    before = [row for row in rows(archive, "lookups") if row[2] == "base"]
+    plan = prune.make_plan(archive, selected=["latest"])
+    assert plan["visible_ids"] == ["latest"]
+    assert plan["hidden_dependency_ids"] == ["base", "lookup-parent", "lookup-sibling"]
+    prune.apply_plan(plan, tmp_path / "backup")
+    assert rows(archive, "lookups") == before
+    assert set(rows(archive, "history_retention_hidden", "id")) == {
+        ("base",), ("lookup-parent",), ("lookup-sibling",)}
+    assert {row[0] for row in rows(archive, "runs", "id")} == {
+        "latest", "base", "lookup-parent", "lookup-sibling"}
+
+
 def test_missing_parent_or_unknown_reference_table_refuses_plan(tmp_path):
     archive = fixture_archive(tmp_path)
     with sqlite3.connect(archive / "archive.sqlite3") as db:

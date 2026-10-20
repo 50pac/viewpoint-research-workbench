@@ -130,8 +130,8 @@ def make_plan(archive, *, selected=None, companies=None, per_company=3):
                             raise ValueError("修订或预算父任务缺失，不能裁剪")
                         retained.add(dependency)
             budgets = {runs[i]["budget_root"] for i in retained}
-            if "attempts" in tables(db):
-                for run_id, budget in db.execute("SELECT run_id,budget_root FROM attempts"):
+            for table in sorted(tables(db) & {"attempts", "lookups"}):
+                for run_id, budget in db.execute(f'SELECT run_id,budget_root FROM "{table}"'):
                     if budget in budgets:
                         if run_id not in runs:
                             raise ValueError("预算调用来源任务缺失，不能裁剪")

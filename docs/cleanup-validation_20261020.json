@@ -292,7 +292,20 @@
       "unchanged": true,
       "new_model_calls": 0
     },
-    "snapshot_package_hygiene": 40
+    "snapshot_package_hygiene": 40,
+    "final_retention_guard": 16,
+    "final_retention_guard_receipt": "tmp/slim-retention-final-20261020/checks.xml",
+    "production_retained_budget": {
+      "before": {
+        "attempts": 0,
+        "lookups": 1
+      },
+      "after": {
+        "attempts": 0,
+        "lookups": 1
+      },
+      "unchanged": true
+    }
   },
   "code": {
     "removed_unused_entry_lines": 139,
@@ -325,7 +338,8 @@
     "The public workflow does not schedule automatic deletion of future analyses.",
     "Unique old-copy sources and the collaborator peer-runtime remain protected.",
     "Final managed-service checks are recorded in the release verification attachment.",
-    "Snapshot packaging exclusion was hardened in a subsequent source-only step; the verified runtime snapshot remains anchored to603d851 and its data is unchanged."
+    "Snapshot packaging exclusion was hardened in a subsequent source-only step; the verified runtime snapshot remains anchored to603d851 and its data is unchanged.",
+    "Lookup-only sibling budget protection was added after the runtime snapshot as a source-only maintenance step; the16 final tool tests passed and no further production pruning was performed."
   ],
   "changes_merged_or_pushed_to_main": false
 }

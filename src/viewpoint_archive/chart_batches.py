@@ -53,16 +53,30 @@ def chart_batch(review, identities):
 def merge_chart_batch(review, batch):
     """Merge only the batch's accepted observations; an omitted ID stays pending."""
     allowed = {chart["chart_id"] for chart in batch["charts"]}
+    registered = {chart["chart_id"] for chart in review["charts"]}
+    rejected = set(batch.get("rejected_ids", []))
+    # An allowed ID can be rejected only after it was already returned once.
+    # Do not choose the first of duplicate readings as the formal observation;
+    # a clean, source-bound retry must resolve that ambiguity.
+    duplicates = rejected & allowed
     observed = {row["chart_id"]: row for row in review.get("observations", [])
                 if row["chart_id"] in completed_chart_ids(review)}
+    for identity in duplicates:
+        observed.pop(identity, None)
     observed.update({row["chart_id"]: copy.deepcopy(row) for row in batch.get("observations", [])
-                     if row["chart_id"] in allowed})
+                     if row["chart_id"] in allowed - duplicates})
     review["observations"] = [observed[chart["chart_id"]] for chart in review["charts"]
                               if chart["chart_id"] in observed]
-    rejected = review.setdefault("rejected_ids", [])
-    for identity in batch.get("rejected_ids", []):
-        if identity not in rejected:
-            rejected.append(identity)
+    if rejected:
+        review.setdefault("batch_rejections", []).append({"chart_ids": [chart["chart_id"] for chart in batch["charts"]],
+            "rejected_ids": list(batch["rejected_ids"]), "duplicate_ids": sorted(duplicates),
+            "reason": "外批或未知图表已丢弃；本批重复标识不采用任一候选读数，须由有效本批读取解决。"})
+    # Rejection history is immutable audit information, not a permanent missing
+    # result. A later valid response in that ID's own batch resolves it; a
+    # foreign response never replaces an already valid observation.
+    unresolved = ((set(review.get("rejected_ids", [])) | rejected) & registered) - set(observed)
+    review["rejected_ids"] = [chart["chart_id"] for chart in review["charts"]
+                              if chart["chart_id"] in unresolved]
     refresh_batch_status(review)
 
 
@@ -102,5 +116,6 @@ def resume_chart_batches(review, previous):
             accepted.pop("registered_point_checks", None)
             review["observations"].append(accepted)
     review["batch_attempts"] = copy.deepcopy(previous.get("batch_attempts", []))
+    review["batch_rejections"] = copy.deepcopy(previous.get("batch_rejections", []))
     review["resumed_chart_ids"] = sorted(completed_chart_ids(review))
     refresh_batch_status(review)

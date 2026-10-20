@@ -76,6 +76,66 @@ def test_same_global_ids_in_distinct_page_batches_do_not_reset_accepted_observat
     assert review["status"] == "completed" and not review["unreviewed_chart_ids"]
 
 
+def test_foreign_id_rejection_resolves_when_its_own_page_succeeds_but_audit_remains():
+    review = inventory(2)
+    first = chart_batch(review, ["chart-1", "chart-2", "chart-3", "chart-4"])
+    result = response(chart_payload(first))
+    foreign = response(chart_payload(chart_batch(review, ["chart-5"]))).observations[0]
+    accept_chart_review(first, result.model_copy(update={"observations": [*result.observations, foreign]}))
+    merge_chart_batch(review, first)
+    assert review["rejected_ids"] == ["chart-5"]
+    second = chart_batch(review, ["chart-5", "chart-6", "chart-7", "chart-8"])
+    accept_chart_review(second, response(chart_payload(second)))
+    merge_chart_batch(review, second)
+    assert review["status"] == "completed" and not review["rejected_ids"]
+    assert len(completed_chart_ids(review)) == 8 and not review["unreviewed_chart_ids"]
+    assert review["batch_rejections"][0]["rejected_ids"] == ["chart-5"]
+
+
+def test_unknown_extra_id_is_never_imported_and_does_not_fabricate_a_missing_figure():
+    review = inventory(1)
+    batch = chart_batch(review, ["chart-1", "chart-2", "chart-3", "chart-4"])
+    result = response(chart_payload(batch))
+    unknown = result.observations[0].model_copy(update={"chart_id": "unknown-chart"})
+    accept_chart_review(batch, result.model_copy(update={"observations": [*result.observations, unknown]}))
+    merge_chart_batch(review, batch)
+    assert review["status"] == "completed" and not review["rejected_ids"]
+    assert "unknown-chart" not in completed_chart_ids(review)
+    assert review["batch_rejections"][0]["rejected_ids"] == ["unknown-chart"]
+
+
+def test_duplicate_in_batch_stays_unresolved_until_clean_retry_without_selecting_first_reading():
+    review = inventory(1)
+    batch = chart_batch(review, ["chart-1", "chart-2", "chart-3", "chart-4"])
+    result = response(chart_payload(batch))
+    duplicate = result.observations[0].model_copy(update={"reading": "与首个返回不同的视觉判断"})
+    accept_chart_review(batch, result.model_copy(update={"observations": [*result.observations, duplicate]}))
+    merge_chart_batch(review, batch)
+    assert completed_chart_ids(review) == {"chart-2", "chart-3", "chart-4"}
+    assert review["rejected_ids"] == review["unreviewed_chart_ids"] == ["chart-1"]
+    assert review["status"] == "partial" and pending_chart_batches(review) == [["chart-1"]]
+    clean = chart_batch(review, ["chart-1"])
+    accept_chart_review(clean, response(chart_payload(clean)))
+    merge_chart_batch(review, clean)
+    assert review["status"] == "completed" and len(completed_chart_ids(review)) == 4
+    assert not review["rejected_ids"] and review["batch_rejections"][0]["duplicate_ids"] == ["chart-1"]
+
+
+def test_later_foreign_response_cannot_replace_or_reopen_an_already_valid_figure():
+    review = inventory(2)
+    first = chart_batch(review, ["chart-1", "chart-2", "chart-3", "chart-4"])
+    accept_chart_review(first, response(chart_payload(first)))
+    merge_chart_batch(review, first)
+    saved = copy.deepcopy(review["observations"][0])
+    second = chart_batch(review, ["chart-5", "chart-6", "chart-7", "chart-8"])
+    result = response(chart_payload(second))
+    foreign = response(chart_payload(first)).observations[0].model_copy(update={"reading": "无权覆盖前图"})
+    accept_chart_review(second, result.model_copy(update={"observations": [*result.observations, foreign]}))
+    merge_chart_batch(review, second)
+    assert review["observations"][0] == saved and review["status"] == "completed"
+    assert review["batch_rejections"][0]["rejected_ids"] == ["chart-1"]
+
+
 def test_resume_only_matching_source_v2_completed_readings_not_placeholders_or_old_schema():
     old = inventory(2)
     batch = chart_batch(old, ["chart-1", "chart-2"])
@@ -174,6 +234,24 @@ def test_partial_valid_response_retries_only_omitted_ids(stage_setup):
     archive._review_charts(doc, doc, snapshot, time.monotonic() + 500)
     assert archive.calls[-1]["ids"] == ["chart-2"]
     assert len(archive.calls) == 5 and len(completed_chart_ids(snapshot["chart_review"])) == 16
+
+
+def test_persistent_duplicate_only_retries_ambiguous_figure_and_never_marks_it_completed(stage_setup):
+    root, snapshot, doc = stage_setup
+    def action(archive, payload):
+        result = response(payload)
+        if payload["charts"][0]["chart_id"] == "chart-1":
+            duplicate = result.observations[0].model_copy(update={"reading": "不同的重复判断"})
+            result = result.model_copy(update={"observations": [*result.observations, duplicate]})
+        return result
+    archive = StageHarness(root, action)
+    archive._review_charts(doc, doc, snapshot, time.monotonic() + 500)
+    review = snapshot["chart_review"]
+    assert len(archive.calls) == 5 and archive.calls[-1]["ids"] == ["chart-1"]
+    assert len(completed_chart_ids(review)) == 15
+    assert review["unreviewed_chart_ids"] == review["rejected_ids"] == ["chart-1"]
+    assert review["status"] == "partial" and len(snapshot["errors"]) == 1
+    assert len(review["batch_rejections"]) == 2
 
 
 def test_budget_stop_does_not_retry_or_discard_completed_pages(stage_setup):

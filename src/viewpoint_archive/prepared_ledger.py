@@ -167,6 +167,13 @@ def compare_prepared_filings(config: Path, old_id: str, new_id: str, *, cutoff: 
         if len({(v["amount_cny"], v["adjustment"]) for v in left}) > 1 or len({(v["amount_cny"], v["adjustment"]) for v in right}) > 1:
             gaps.append("同侧存在数值或调整状态冲突")
         prior, current = left[0] if left else None, right[0] if right else None
+        comparative_versions = []
+        if prior:
+            comparative_versions = [v for v in new["values"]
+                if (v.get("metric"), v.get("scope"), v.get("currency"), v.get("temporal")) == key
+                and (v.get("start"), v.get("end")) == (prior["start"], prior["end"])]
+            if any(Decimal(v["amount_cny"]) != Decimal(prior["amount_cny"]) for v in comparative_versions):
+                gaps.append("新报告同期间比较列与旧原件列示金额冲突，可能涉及追溯调整或重述；保留两版本，未硬算增幅")
         if prior and current:
             if prior["adjustment"] != current["adjustment"]:
                 gaps.append("调整或重述口径不一致")
@@ -175,6 +182,14 @@ def compare_prepared_filings(config: Path, old_id: str, new_id: str, *, cutoff: 
         row = {"metric": key[0], "scope": key[1], "currency": key[2], "temporal": key[3],
             "status": "not_comparable" if gaps else "calculated", "gaps": gaps, "old": prior, "new": current,
             "economic_comparability": "未调整经营范围、会计估计及重述影响；仅对照来源列示金额"}
+        if comparative_versions:
+            row["comparative_version_check"] = {
+                "status": "conflict" if any(Decimal(v["amount_cny"]) != Decimal(prior["amount_cny"])
+                    for v in comparative_versions) else "same_listed_amount",
+                "old_original": {name: prior.get(name) for name in ("amount_cny", "adjustment", "observation_id", "pdf_sha256")},
+                "latest_comparatives": [{name: v.get(name) for name in ("amount_cny", "adjustment", "observation_id", "pdf_sha256")}
+                    for v in comparative_versions],
+                "scope": "逐指标核对新报告的同期间比较金额；金额一致不证明全部经营范围或会计政策未改变。"}
         if not gaps:
             x, y = Decimal(prior["amount_cny"]), Decimal(current["amount_cny"])
             with localcontext() as ctx:

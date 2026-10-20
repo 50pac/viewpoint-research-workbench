@@ -421,7 +421,7 @@ def test_real_worker_preserves_primary_auxiliary_quarters_history_export_and_sou
             validate_operating_period_analysis(altered, documents)
         altered = copy.deepcopy(result)
         altered["financial_result"]["conclusions"].remove(cards["quarter-yoy-revenue"])
-        with pytest.raises(ValueError, match="分类结论与计算原结果"):
+        with pytest.raises(ValueError, match="分类结论集合与计算原结果"):
             validate_operating_period_analysis(altered, documents)
 
     # A fresh process-equivalent archive must retain and verify the same result.

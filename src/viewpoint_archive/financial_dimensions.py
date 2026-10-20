@@ -16,7 +16,7 @@ from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_serializer, field_validator, model_validator
 
 from ._financial_context import _numeric, _scale
 from ._financial_pdf import PdfEvidence, _validate_evidence, capture_pdf
@@ -86,7 +86,8 @@ def _label(text):
 def rules_digest() -> str:
     directory = Path(__file__).parent
     digest = hashlib.sha256(Path(__file__).read_bytes())
-    for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py"):
+    for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
+                 "financial_dimensions_halfyear.py", "financial_proof_codec.py"):
         extra_rules = directory / name
         if extra_rules.is_file():
             digest.update(extra_rules.read_bytes())
@@ -129,6 +130,20 @@ class DimensionValue(Record):
     evidence: tuple[EvidencePiece, ...]
     word_proof: dict | None = None
     summary_proof: dict | None = None
+    relative_proof: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("relative_proof", mode="before")
+    @classmethod
+    def restore_relative_proof(cls, value):
+        from .financial_proof_codec import decode_relative_proof
+
+        return decode_relative_proof(value)
+
+    @field_serializer("relative_proof", when_used="json")
+    def store_relative_proof(self, value):
+        from .financial_proof_codec import encode_relative_proof
+
+        return encode_relative_proof(value)
 
     @model_validator(mode="after")
     def validate_source(self):
@@ -147,6 +162,16 @@ class DimensionValue(Record):
             raise ValueError("缺少可回放的原格、标签、表头、单位、期间、范围证明")
         if self.temporal == "instant" and self.start != self.end:
             raise ValueError("资产负债表时点不可作为流量区间")
+        if self.relative_proof is not None:
+            from .financial_dimensions_quarter import validate_quarter_value
+
+            if self.word_proof is not None or self.summary_proof is not None:
+                raise ValueError("季度相对列证明不能混合其他来源证明")
+            try:
+                validate_quarter_value(self)
+            except (KeyError, IndexError, TypeError) as exc:
+                raise ValueError("季度原格证明结构不完整") from exc
+            return self
         if self.statement == "key_accounting":
             from .financial_dimensions_summary import validate_summary_value
 
@@ -967,7 +992,13 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
         lambda a: (a[0] + a[1]) / 2 / a[2] * days,
         positive=(2,),
     )
-    return tuple(output)
+    from .financial_dimensions_quarter import _CURRENCY_LIMIT
+
+    return tuple(item.model_copy(update={"limitations": (*item.limitations, _CURRENCY_LIMIT)})
+                 if any(v.relative_proof and v.relative_proof.get("currency_basis") != "explicit-report-cny-definition"
+                        and any(p.role == "unit" and "币种" not in _compact(p.exact_text)
+                                                for p in v.evidence) for v in item.inputs)
+                 and _CURRENCY_LIMIT not in item.limitations else item for item in output)
 
 
 def note_coverage(document: Document) -> tuple[NoteCoverage, ...]:
@@ -1006,8 +1037,21 @@ def analyze_dimension_evidence(
     document=None,
     attempted_pages=(),
     omitted_candidate_pages=(),
+    relative_context=None,
 ) -> FinancialDimensions:
     values, refusals = derive_values(evidence, filing_id)
+    from .financial_dimensions_quarter import derive_quarter_summary_values, derive_quarter_values
+
+    quarter_values, quarter_refusals = derive_quarter_values(evidence, filing_id)
+    from .financial_dimensions_halfyear import derive_halfyear_values
+
+    halfyear_values, halfyear_refusals = derive_halfyear_values(evidence, filing_id, relative_context)
+    quarter_values = (*quarter_values, *halfyear_values)
+    quarter_refusals = (*quarter_refusals, *halfyear_refusals)
+    values, refusals = (*values, *quarter_values), (*refusals, *quarter_refusals)
+    quarter_summary, quarter_summary_refusals = derive_quarter_summary_values(
+        evidence, filing_id, quarter_values, relative_context)
+    values, refusals = (*values, *quarter_summary), (*refusals, *quarter_summary_refusals)
     from .financial_dimensions_summary import derive_summary_values
 
     summary_values, summary_refusals = derive_summary_values(evidence, filing_id, values)
@@ -1063,6 +1107,12 @@ def prepare_dimensions(
         text = _compact(page.text)
         if re.search(r"(?:合并|母公司)(?:资产负债表|利润表|现金流量表)20\d{2}年", text):
             starts.append(page.number)
+        elif filing_id.endswith(("Q1", "Q3", "H1")) and re.search(
+            r"(?:\d+[、.])?合并(?:资产负债表|利润表|现金流量表)", text
+        ) and ("期末余额" in text or "本期发生额" in text or "单位：元" in text):
+            # Quarter statements may use relative periods and put their header
+            # on the next page. The adapter still requires dated original proof.
+            starts.append(page.number)
     # Consolidated statements first, complete four-page windows, explicit omitted candidates.
     starts.sort(key=lambda n: ("合并" not in document.pages[n - 1].text, n))
     selected = set()
@@ -1071,6 +1121,11 @@ def prepare_dimensions(
         window = set(range(p, min(p + 4, len(document.pages) + 1)))
         if len(selected | window) <= 16:
             selected.update(window)
+    if starts and filing_id.endswith(("Q1", "Q3")):
+        quarter_context = {p.number for p in document.pages if p.number <= 4}
+        candidates.update(quarter_context)
+        if len(selected | quarter_context) <= 16:
+            selected.update(quarter_context)
     summary_pages = {p.number for p in document.pages
                      if "主要会计数据" in _compact(p.text) and "上年同期" in _compact(p.text)
                      and "本报告期" in _compact(p.text) and "单位" in _compact(p.text)}
@@ -1114,11 +1169,20 @@ def prepare_dimensions(
             ),
         )
     evidence = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=tuple(sorted(selected)))
+    relative_context = None
+    context_pages = ()
+    if filing_id.endswith("H1"):
+        from .financial_dimensions_halfyear import halfyear_context_pages
+
+        context_pages = halfyear_context_pages(document, filing_id)
+        if context_pages:
+            relative_context = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=context_pages)
     return analyze_dimension_evidence(
         evidence,
         filing_id,
         bound_values=bound_values,
         document=document,
-        attempted_pages=tuple(sorted(selected)),
+        attempted_pages=tuple(sorted(selected | set(context_pages))),
         omitted_candidate_pages=tuple(sorted(candidates - selected)),
+        relative_context=relative_context,
     )

@@ -92,6 +92,8 @@ def analysis_revision():
         digest.update((root / name).read_bytes())
     for name in ("shared_evidence.py", "investment_inputs.py", "investment_cases.py", "financial_notes.py", "prepared_ledger.py", "historical_quarterly.py",
                  "chart_financial_sources.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
+                 "financial_dimensions_halfyear.py",
+                 "financial_proof_codec.py",
                  "financial_operating_trends.py", "material_selection.py"):
         if (root / name).is_file():
             digest.update(name.encode())

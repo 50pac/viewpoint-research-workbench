@@ -174,6 +174,14 @@ def shared_numeric_conflict_rows(snapshot):
                 scope += " 公式：" + check["formula"] + "。"
             originals = [quote, *[binding["row_quote"] for binding in bindings],
                          *[binding["scope_quote"] for binding in bindings]]
+            context = check.get("period_binding") or {}
+            if context.get("method") == "same_page_current_report_event_and_title":
+                anchors = [context.get(key) for key in ("title_quote", "event_quote", "report_issuer_code_quote",
+                    "financial_issuer_quote", "financial_code_quote", "legal_alias_quote")]
+                originals.extend(anchor for anchor in anchors if anchor)
+                scope += " 期间依据（同页原文）：" + "；".join(
+                    context[key]["text"] for key in ("title_quote", "event_quote"))
+                scope += " 仅将同句‘报告期’绑定至上述期间，不扩展核实范围。"
             rows.append({"title": raw + component, "period": check.get("period"), "primary": primary,
                 "conclusion": primary + "\n" + scope + "\n研报原句（仅核验所列数字）：" + quote.get("text", ""),
                 "scope": scope, "proof": {"metric": check["metric"], "period": check.get("period"),

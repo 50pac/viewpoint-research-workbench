@@ -98,7 +98,7 @@ def analysis_revision():
                  "financial_operating_trends.py", "material_selection.py", "financial_range_analysis.py",
                  "workflow_compatibility.py", "financial_segment_analysis.py", "financial_dimensions_reconciled_summary.py",
                  "financial_applicability.py", "research_target_prices.py",
-                 "research_source_identity.py", "financial_income_components.py"):
+                 "research_source_identity.py", "financial_income_components.py", "research_period_context.py"):
         if (root / name).is_file():
             digest.update(name.encode())
             digest.update((root / name).read_bytes())

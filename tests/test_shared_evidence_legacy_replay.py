@@ -36,6 +36,7 @@ def legacy_sample():
     evidence = snapshot["findings"][0]["evidence"][0]
     evidence.update(evidence.pop("statement_scope_original"))
     evidence.pop("statement_scope_guard")
+    snapshot["shared_fact_ledger"].pop("report_period_context_policy", None)
     snapshot["shared_fact_ledger"].pop("rules_version")
     return snapshot, docs
 
@@ -83,6 +84,7 @@ def test_explicit_current_rules_take_precedence_over_a_legacy_revision():
 def test_unversioned_post_guard_record_uses_guarded_policy_at_same_display_version():
     snapshot, docs = compound_sample()
     snapshot["analysis_revision"]["rules_sha256"] = "post-guard-research-9.0"
+    snapshot["shared_fact_ledger"].pop("report_period_context_policy", None)
     snapshot["shared_fact_ledger"].pop("rules_version")
     before = deepcopy(snapshot)
     verify_shared_evidence(snapshot, docs)
@@ -94,6 +96,7 @@ def test_unversioned_post_guard_record_uses_guarded_policy_at_same_display_versi
 
 def test_legacy_revision_with_guard_metadata_cannot_claim_the_legacy_policy():
     snapshot, docs = compound_sample()
+    snapshot["shared_fact_ledger"].pop("report_period_context_policy", None)
     snapshot["shared_fact_ledger"].pop("rules_version")
     with pytest.raises(ValueError, match="旧规则记录混入"):
         verify_shared_evidence(snapshot, docs)
@@ -110,6 +113,7 @@ def test_legacy_replay_still_enforces_forecast_business_scope_and_currency_block
     snapshot["analysis_revision"] = deepcopy(LEGACY_REVISION)
     attach_fact_checks(snapshot, docs)
     attach_shared_evidence(snapshot, docs)
+    snapshot["shared_fact_ledger"].pop("report_period_context_policy", None)
     snapshot["shared_fact_ledger"].pop("rules_version")
     finding = snapshot["findings"][0]
     assert finding["shared_fact_blocks"][0]["reason_code"] == reason
@@ -204,6 +208,7 @@ def test_archive_envelope_rejects_changes_to_preserved_assessment_or_rule_identi
         evidence.pop("statement_scope_guard")
         evidence.pop("statement_scope_original")
     else:
+        snapshot["shared_fact_ledger"].pop("report_period_context_policy", None)
         snapshot["shared_fact_ledger"].pop("rules_version")
         snapshot["analysis_revision"] = deepcopy(LEGACY_REVISION)
     with sqlite3.connect(db_path) as db:

@@ -184,7 +184,7 @@ def _income_components_for_original(snapshot, report, document, components):
     return rebound
 
 
-def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION):
+def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION, context_policy=None):
     from .chart_grounding import _quarter_values
 
     bundle = snapshot.get("financial_analysis") or {}
@@ -226,8 +226,14 @@ def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION):
                     fact["income_component_proof"]["source_identity_rebinding"] = components["source_identity_rebinding"]
             facts.extend(extra)
         facts = sorted({fact["id"]: fact for fact in facts}.values(), key=lambda fact: fact["id"])
-    return {"schema_version": VERSION, "rules_version": rules_version, "facts": facts, "digest": _digest(facts),
+    ledger = {"schema_version": VERSION, "rules_version": rules_version, "facts": facts, "digest": _digest(facts),
         "scope": "统一复用财报原格、已验证季度原格和派生公式；本期水平、同比和因果分开核验。"}
+    if context_policy is not None:
+        from .research_period_context import POLICY
+        if rules_version != RULES_VERSION or context_policy != POLICY:
+            raise ValueError("统一证据报告期上下文规则无法校验")
+        ledger["report_period_context_policy"] = context_policy
+    return ledger
 
 
 def _candidates(ledger, documents, report_id, metric, period, unit, adjustment=None):
@@ -475,6 +481,12 @@ def _report_review(point, side, ledger, documents):
                 block("forecast_or_conditional_text", "同句年份前文含预测或条件限定，不能用于放行历史季度。", period_binding=period_binding)
                 return [], blocks
             quoted_period = period_binding["period"]
+    if quoted_period is None and metric == "noninterest_net_income":
+        from .research_period_context import POLICY, bind_current_report_period
+        if ledger.get("report_period_context_policy") == POLICY:
+            period_binding = bind_current_report_period(quote, raw, ledger, documents)
+            if period_binding:
+                quoted_period = period_binding["period"]
     if quoted_period is None:
         block("quoted_period_missing", "原句未唯一明确年份及期间，不能由模型期间补齐后放行。")
         return [], blocks
@@ -504,7 +516,10 @@ def _report_review(point, side, ledger, documents):
     # Searching the entire sentence can borrow another metric's nearby 10%.
     level = re.match(r"\s*(?:为|达|达到|实现|约|至)?\s*[-+]?\d+(?:\.\d+)?\s*(?:亿元|百万元|万元|亿|元)", tail)
     growth_tail = tail[level.end():] if level else tail
-    match = re.match(r"\s*[，,]?\s*同比\s*(?P<direction>增长|增加|上升|下降|减少|下滑)?\s*(?P<value>[+-]?\d+(?:\.\d+)?)\s*%", growth_tail)
+    separator = r"[，,]?"
+    if metric == "noninterest_net_income" and ledger.get("report_period_context_policy"):
+        separator = r"[，,、]?"
+    match = re.match(r"\s*" + separator + r"\s*同比\s*(?P<direction>增长|增加|上升|下降|减少|下滑)?\s*(?P<value>[+-]?\d+(?:\.\d+)?)\s*%", growth_tail)
     if match and raw != "营收":
         growth = _yoy(ledger, documents, quote.get("document_id"), metric, period, adjustment)
         if growth:
@@ -537,6 +552,9 @@ def _report_review(point, side, ledger, documents):
             unresolved.append("营收与会计收入定义的语义等价性未证明")
         if is_forecast_period(tail):
             unresolved.append("同句其他前瞻或预期表述未由本期数字证明")
+        if (period_binding and period_binding.get("method") == "same_page_current_report_event_and_title"
+                and re.search(r"净利息收入|占比|占营业收入|成本收入比|净手续费", period_binding["quote"]["text"])):
+            unresolved.append("同句其他指标、比重及其变化未由非利息净收入原格证明")
         for check in checks:
             if metric == "noninterest_net_income":
                 fact_ids = set(check["fact_ids"])
@@ -666,10 +684,10 @@ def _restore_blocked_legacy_evidence(finding):
             evidence["explanation"] = (base + " " + note).strip()
 
 
-def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules_version=RULES_VERSION):
+def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules_version=RULES_VERSION, context_policy=None):
     from .analysis_planning import fact_statement_scope_gaps
 
-    ledger = build_shared_ledger(snapshot, documents, rules_version=rules_version)
+    ledger = build_shared_ledger(snapshot, documents, rules_version=rules_version, context_policy=context_policy)
     snapshot["shared_fact_ledger"] = ledger
     for finding in snapshot.get("findings") or []:
         reviews = [_report_review(finding[side], side, ledger, documents)
@@ -680,6 +698,14 @@ def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules
         for evidence in finding.get("evidence") or [] if statement_scope_guard else []:
             point = finding.get(evidence.get("side")) or {}
             gaps = fact_statement_scope_gaps(point)
+            if context_policy is not None:
+                # New same-page inheritance never broadens a single-metric
+                # check into validation of sibling amounts or causal prose.
+                for check in finding["shared_fact_checks"]:
+                    if (check.get("side") == evidence.get("side") and
+                            (check.get("period_binding") or {}).get("method") == "same_page_current_report_event_and_title"):
+                        gaps.extend(check.get("unproven_components") or [])
+                gaps = list(dict.fromkeys(gaps))
             if gaps and evidence.get("status") == "supports":
                 # Preserve the original claim assessment, citations and statement.
                 # Only the scope-wide certification is withheld downstream.
@@ -704,7 +730,8 @@ def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules
 
 def attach_shared_evidence(snapshot, documents):
     """New analysis always uses the complete-statement guard and records it."""
-    return _attach_shared_evidence(snapshot, documents, statement_scope_guard=True)
+    from .research_period_context import POLICY
+    return _attach_shared_evidence(snapshot, documents, statement_scope_guard=True, context_policy=POLICY)
 
 
 def verify_shared_evidence(snapshot, documents):
@@ -713,6 +740,11 @@ def verify_shared_evidence(snapshot, documents):
         raise ValueError("统一证据层版本无法校验")
     if "rules_version" in ledger and ledger["rules_version"] not in {RULES_VERSION, _PREVIOUS_RULES_VERSION}:
         raise ValueError("统一证据规则版本无法校验")
+    context_policy = ledger.get("report_period_context_policy")
+    if "report_period_context_policy" in ledger:
+        from .research_period_context import POLICY
+        if ledger.get("rules_version") != RULES_VERSION or context_policy != POLICY:
+            raise ValueError("统一证据报告期上下文规则无法校验")
     revision = snapshot.get("analysis_revision") or {}
     legacy = "rules_version" not in ledger and (
         revision.get("version"), revision.get("rules_sha256")) in _LEGACY_RULE_REVISIONS
@@ -739,7 +771,7 @@ def verify_shared_evidence(snapshot, documents):
                 evidence.pop("statement_scope_guard")
                 evidence.pop("statement_scope_original")
     _attach_shared_evidence(expected, documents, statement_scope_guard=not legacy,
-        rules_version=ledger.get("rules_version", _PREVIOUS_RULES_VERSION))
+        rules_version=ledger.get("rules_version", _PREVIOUS_RULES_VERSION), context_policy=context_policy)
     if "rules_version" not in ledger:
         # Missing markers are historical data, never added during replay.
         expected["shared_fact_ledger"].pop("rules_version")

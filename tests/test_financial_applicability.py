@@ -69,6 +69,50 @@ def test_bank_balance_can_repeat_heading_on_liability_continuation():
     assert resolve_financial_profile(raw_for(doc, profile)) == profile
 
 
+@pytest.mark.parametrize("loan_label", ["贷款和垫款", "贷款及垫款"])
+def test_native_bank_row_aliases_need_both_balance_rows_and_income_corroboration(loan_label):
+    # Native bank formats may omit 发放/客户, and put 净 before 手续费.
+    # No bank word in the issuer name: only the two statements corroborate it.
+    doc = document(["金融样本股份有限公司2026年半年度报告",
+        f"未经审计合并资产负债表\n单位：人民币百万元\n{loan_label} 9 7,194,263 7,004,238",
+        "未经审计合并资产负债表（续）\n客户存款 27 10,240,529 9,924,558",
+        "未经审计合并利润表\n净利息收入 112,022 106,085\n净手续费及佣金收入 39,855 37,602"],
+        company="金融样本股份有限公司")
+    frozen = doc.model_dump(mode="json")
+    profile = build_financial_profile(doc)
+    assert is_bank_profile(profile)
+    assert profile["bank_balance_pages"] == [2, 3]
+    roles = {row["role"]: row for row in profile["evidence"]}
+    assert "bank_issuer" not in roles
+    assert roles["bank_loans"]["exact_text"] == loan_label
+    assert roles["bank_net_fee"]["exact_text"] == "净手续费及佣金收入"
+    for row in roles.values():
+        page = doc.pages[row["physical_page"] - 1]
+        assert page.text[row["start_offset"]:row["end_offset"]] == row["exact_text"]
+        assert row["source_sha256"] == doc.sha256
+    assert resolve_financial_profile(raw_for(doc, profile)) == profile
+    assert doc.model_dump(mode="json") == frozen
+
+
+@pytest.mark.parametrize("loan_label", ["贷款和垫款", "贷款及垫款"])
+def test_short_loan_aliases_do_not_promote_policy_or_lone_balance_labels(loan_label):
+    policy = document(["样本银行股份有限公司\n合并资产负债表\n"
+        f"{loan_label}按照摊余成本计量，客户存款以实际利率法计量。"])
+    assert build_financial_profile(policy)["kind"] == "unknown"
+    industrial = document([f"合并资产负债表\n{loan_label} 200\n客户存款 300"],
+        company="制造样本股份有限公司")
+    assert build_financial_profile(industrial)["kind"] == "unknown"
+
+
+def test_existing_unknown_profile_is_not_reclassified_or_mutated_by_new_aliases():
+    historical = {"document_id": "old-reading", "source_sha256": "a" * 64,
+        "analysis_profile": {"schema_version": "financial-applicability-v1", "kind": "unknown",
+            "status": "unclassified", "reason": "此前未识别", "evidence": []}}
+    frozen = copy.deepcopy(historical)
+    assert resolve_financial_profile(historical)["kind"] == "unknown"
+    assert historical == frozen
+
+
 def test_short_bank_name_alone_does_not_disable_industrial_analysis():
     doc = document(["样本银行股份有限公司年度报告\n营业收入 100\n存货 50"])
     assert build_financial_profile(doc)["kind"] == "unknown"

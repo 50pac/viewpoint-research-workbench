@@ -76,6 +76,7 @@ WORKBENCH_CSS = """
   background: var(--wb-surface);
 }
 [data-testid="stButton"] button[kind="primary"],
+[data-testid="stDownloadButton"] button[kind="primary"],
 [data-testid="stFormSubmitButton"] button[kind="primary"],
 [data-testid="stLinkButton"] a[kind="primary"] {
   background: var(--wb-accent);
@@ -83,6 +84,7 @@ WORKBENCH_CSS = """
   color: #fff;
 }
 [data-testid="stButton"] button[kind="primary"]:hover:not(:disabled),
+[data-testid="stDownloadButton"] button[kind="primary"]:hover:not(:disabled),
 [data-testid="stFormSubmitButton"] button[kind="primary"]:hover:not(:disabled) {
   background: var(--wb-accent-dark);
   border-color: var(--wb-accent-dark);

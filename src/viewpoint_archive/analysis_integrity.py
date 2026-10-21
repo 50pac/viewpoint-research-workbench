@@ -224,6 +224,8 @@ def validate_analysis_interpretations(snapshot, docs) -> dict:
 
     documents = {key: value if isinstance(value, Document) else Document.model_validate(value)
                  for key, value in docs.items()}
+    from .research_source_identity import validate_source_identity_review
+    validate_source_identity_review(snapshot, documents)
     if any(key != value.id for key, value in documents.items()):
         raise ValueError("资料目录编号与原件身份不一致")
     receipt = {"schema_version": "derived-analysis-replay-v1", "checked_fields": [], "recomputed_fields": [],

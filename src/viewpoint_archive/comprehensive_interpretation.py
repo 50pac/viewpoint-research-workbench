@@ -46,7 +46,7 @@ def rules_digest():
     digest = hashlib.sha256()
     for name in ("comprehensive_interpretation.py", "financial_dimensions.py", "financial_dimensions_words.py",
                  "_financial_context.py", "_financial_values.py", "_financial_periods.py",
-                 "_research_financial.py", "fact_registry.py", "domain.py"):
+                 "_research_financial.py", "fact_registry.py", "research_source_identity.py", "domain.py"):
         digest.update(name.encode())
         digest.update((directory / name).read_bytes())
     return digest.hexdigest()
@@ -235,7 +235,10 @@ def _rows(snapshot, sources):
             "statement": raw.get("statement") or point.get("statement") or quote.get("text") or ""}
 
 
-def _adjudicate(row, facts, sources, originals):
+def _adjudicate(row, facts, sources, originals, identity_snapshot=None):
+    from .research_source_identity import identity_risks
+    if identity_risks(identity_snapshot or {}, row.get("report_quote") or {}):
+        return None, "该观点所在页出现与封面不一致的公司标题，暂不裁定目标公司的事实或预测支撑。"
     report_date = _date(row.get("report_cutoff"))
     if not row.get("report_document_id") or not report_date or row.get("date_conflict"):
         return None, "研报身份或发表日期缺失／冲突，未建立截至发表时的裁决。"
@@ -250,6 +253,8 @@ def _adjudicate(row, facts, sources, originals):
             if bound:
                 evidence.append(bound)
     for citation in row.get("citations", []):
+        if identity_risks(identity_snapshot or {}, citation):
+            continue
         bound = _quotation(citation, sources, originals, before=report_date, company=row.get("company"))
         if bound and (row["future"] or _citation_period_compatible(bound, row["period"])):
             evidence.append(bound)
@@ -364,6 +369,9 @@ def _group_gaps(gaps):
 def build_comprehensive_interpretation(snapshot, docs=None) -> dict:
     """Create bounded, source-linked decisions without editing the saved inputs."""
     sources, originals = _sources(snapshot, docs)
+    from .research_source_identity import identity_risks, validate_source_identity_review
+    if originals:
+        validate_source_identity_review(snapshot, originals)
     facts = {f["id"]: f for f in (snapshot.get("fact_registry") or {}).get("facts", []) if f.get("id")}
     conclusions, gaps, groups = [], [], defaultdict(list)
     for row in _rows(snapshot, sources):
@@ -371,7 +379,7 @@ def build_comprehensive_interpretation(snapshot, docs=None) -> dict:
             gaps.append({"title": "观点对齐范围待补", "reason": "缺少明确指标或目标期间，未强行归并。",
                          "document_id": row.get("report_document_id"), "finding_id": row.get("finding_id")})
             continue
-        verdict, reason = _adjudicate(row, facts, sources, originals)
+        verdict, reason = _adjudicate(row, facts, sources, originals, snapshot)
         key = (row.get("company"), row["topic"], row["period"], row["future"])
         if verdict:
             groups[key].append(verdict)
@@ -401,6 +409,8 @@ def build_comprehensive_interpretation(snapshot, docs=None) -> dict:
             continue
         evidence, eligible = [], []
         for observation in group.get("observations", []):
+            if identity_risks(snapshot, observation.get("quote") or {}):
+                continue
             source = sources.get(observation.get("document_id"), {})
             quote = _quotation(observation.get("quote"), sources, originals)
             if quote and _date(source.get("published_at")) and not source.get("date_conflict"):

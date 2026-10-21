@@ -16,7 +16,8 @@ from .domain import VerifiedQuote, verify_quote
 from .fact_registry import _period, _reported_value, build_fact_registry
 
 VERSION = "shared-evidence-v1"
-RULES_VERSION = "shared-evidence-rules-v2"
+RULES_VERSION = "shared-evidence-rules-v3"
+_PREVIOUS_RULES_VERSION = "shared-evidence-rules-v2"
 # Only frozen revisions known to predate the complete-statement guard may use
 # the old policy. research-9.0 also contains guarded revisions, so its display
 # version alone cannot select a replay policy. These digests use exact source
@@ -42,6 +43,8 @@ _METRICS = {
     "销售费用率": "selling_expense_ratio", "管理费用率": "administrative_expense_ratio",
     "财务费用率": "finance_expense_ratio",
 }
+_V3_METRICS = {**_METRICS, "非利息净收入": "noninterest_net_income",
+    "非利息净收入总额": "noninterest_net_income"}
 _SCOPES = {"consolidated", "issuer_reported_quarterly", "consolidated_derived_listed", "consolidated_listed_ratio"}
 _SCALES = {"元": Decimal(1), "CNY": Decimal(1), "人民币元": Decimal(1), "万元": Decimal(10000),
            "百万元": Decimal(1000000), "亿元": Decimal(100000000), "亿": Decimal(100000000)}
@@ -139,7 +142,49 @@ def _numeric(value):
         return None
 
 
-def build_shared_ledger(snapshot, documents):
+def _income_components_for_original(snapshot, report, document, components):
+    from .financial_income_components import rebind_income_components, validate_income_components
+    from .filing_intake import _encode
+
+    if components.get("document_id") == document.id:
+        validate_income_components(components, document)
+        return components
+    matching = []
+    financial = snapshot.get("financial_result") or {}
+    for row in [*financial.get("reports", []), *financial.get("supporting_reports", [])]:
+        prepared = row.get("preparation") or {}
+        dimensions = prepared.get("dimension_report") or {}
+        pin = row.get("preparation_proof") or {}
+        intake_id = row.get("intake_id", "")
+        if (row.get("document_id") != document.id or row.get("source_sha256") != document.sha256
+                or prepared.get("source_sha256") != document.sha256 or prepared.get("intake_id") != intake_id
+                or not re.fullmatch(r"intake-[0-9a-f]{64}", intake_id)
+                or row.get("dimensions") != dimensions or report.get("analysis", {}).get("dimensions") != dimensions
+                or dimensions.get("income_components") != components
+                or hashlib.sha256(_encode(prepared)).hexdigest() != pin.get("sha256")
+                or pin.get("path") != f"outputs/filing-intake-v1/preparations/{intake_id}-{pin.get('sha256')}.json"
+                or pin.get("reading_packet_sha256") != prepared.get("reading_packet_sha256")
+                or pin.get("rules_sha256") != dimensions.get("rules_sha256")):
+            continue
+        # Replay the registration's exact identity, including explicit legacy
+        # registrations which predated an archive ID. Other IDs never alias it.
+        for registered_id in (document.id, ""):
+            identity = {"sha256": document.sha256, "metadata": components.get("metadata"),
+                "filing_id": dimensions.get("filing_id"), "document_id": registered_id, "pages": len(document.pages)}
+            if "intake-" + hashlib.sha256(_encode(identity)).hexdigest() == intake_id:
+                matching.append((row, registered_id))
+    if len(matching) != 1:
+        raise ValueError("非息读包身份未与唯一固定注册、准备内容及本次原件对应")
+    row, registered_id = matching[0]
+    rebound = rebind_income_components(components, document)
+    rebound["source_identity_rebinding"]["preparation"] = {
+        "intake_id": row["intake_id"], "registered_document_id": registered_id,
+        "preparation_sha256": row["preparation_proof"]["sha256"],
+        "reading_packet_sha256": row["preparation_proof"]["reading_packet_sha256"]}
+    return rebound
+
+
+def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION):
     from .chart_grounding import _quarter_values
 
     bundle = snapshot.get("financial_analysis") or {}
@@ -154,7 +199,34 @@ def build_shared_ledger(snapshot, documents):
     expanded = {**snapshot, "financial_analysis": {**bundle, "reports": reports}}
     registry = build_fact_registry(expanded, documents)
     facts = registry["facts"]
-    return {"schema_version": VERSION, "rules_version": RULES_VERSION, "facts": facts, "digest": _digest(facts),
+    if rules_version == RULES_VERSION:
+        from .financial_income_components import validate_income_components
+        source_ids = set(snapshot.get("source_ids") or [])
+        for report in [*bundle.get("reports", []), *bundle.get("supplemental_reports", [])]:
+            components = (report.get("analysis", {}).get("dimensions") or {}).get("income_components")
+            if components is None:
+                continue
+            identifier = report.get("filing_document_id") or report.get("document_id")
+            document = documents.get(identifier)
+            if (identifier not in source_ids or document is None or document.meta.kind != "disclosure"
+                    or document.sha256 != report.get("pdf_sha256")):
+                raise ValueError("非息原格不在本任务冻结发行人原件内")
+            components = _income_components_for_original(snapshot, report, document, components)
+            values = validate_income_components(components, document)
+            projection = {**report, "analysis": {"comparisons": [{"current": value} for value in values]}, "extended": {}}
+            extra = build_fact_registry({"financial_analysis": {"reports": [projection]}}, documents)["facts"]
+            by_row = {value["row"]["value_id"]: value for value in values}
+            for fact in extra:
+                value = by_row[fact["source_row"]["value_id"]]
+                fact["income_component_proof"] = {"version": components["schema_version"],
+                    "rounding_step_cny": value["rounding_step_cny"], "row_key": value["row_quote_key"],
+                    "row_quote": components["source_quotes"][value["row_quote_key"]],
+                    "scope_quote": components["source_quotes"][value["scope_quote_key"]]}
+                if components.get("source_identity_rebinding"):
+                    fact["income_component_proof"]["source_identity_rebinding"] = components["source_identity_rebinding"]
+            facts.extend(extra)
+        facts = sorted({fact["id"]: fact for fact in facts}.values(), key=lambda fact: fact["id"])
+    return {"schema_version": VERSION, "rules_version": rules_version, "facts": facts, "digest": _digest(facts),
         "scope": "统一复用财报原格、已验证季度原格和派生公式；本期水平、同比和因果分开核验。"}
 
 
@@ -200,9 +272,38 @@ def _yoy(ledger, documents, report_id, metric, period, adjustment=None):
     with localcontext() as context:
         context.prec = 50
         result = (after - before) / before * 100
-    return {"value": result, "fact_ids": sorted({f["id"] for f in [*prior, *current]}),
+    output = {"value": result, "fact_ids": sorted({f["id"] for f in [*prior, *current]}),
         "formula": f"({after} - {before}) / {before} × 100", "prior_period": prior_period,
         "current_period": period}
+    if metric == "noninterest_net_income" and ledger.get("rules_version") == RULES_VERSION:
+        pair_keys = [{(f["key"]["pdf_sha256"], (f.get("income_component_proof") or {}).get("row_key"))
+                     for f in side} for side in (prior, current)]
+        if pair_keys[0] != pair_keys[1] or any(not f.get("income_component_proof") for f in [*prior, *current]):
+            return None
+        prior_step = max(Decimal(f["income_component_proof"]["rounding_step_cny"]) for f in prior)
+        current_step = max(Decimal(f["income_component_proof"]["rounding_step_cny"]) for f in current)
+        low_before, high_before = before - prior_step / 2, before + prior_step / 2
+        if low_before <= 0:
+            return None
+        with localcontext() as context:
+            context.prec = 50
+            corners = [(numerator / denominator - 1) * 100
+                for numerator in (after - current_step / 2, after + current_step / 2)
+                for denominator in (low_before, high_before)]
+            output["rounding_bounds_percent"] = [str(min(corners)), str(max(corners))]
+    return output
+
+
+def _growth_display_matches(growth, display):
+    bounds = growth.get("rounding_bounds_percent")
+    if not bounds:
+        return _same_display(growth["value"], display)
+    value = Decimal(display)
+    half = Decimal(1).scaleb(value.as_tuple().exponent) / 2
+    # The source cells and the reported rate each have a disclosed precision.
+    # Overlap is rounding compatibility, never proof of extra precise decimals.
+    return Decimal(bounds[0]) < value + half and Decimal(bounds[1]) >= value - half
+
 
 
 def _quoted_period(prefix):
@@ -252,8 +353,8 @@ def _forecast_at_metric(prefix, raw, tail):
         r"(?:以上|上述|该数值|该数据|该组|均为).{0,10}(?:预测|预计|预估|估计|假设|情景)", tail))
 
 
-def _metric_mentions(text, raw):
-    labels = set(_METRICS) | {"扣非归母利润", "扣非后归母净利润", "扣除非经常性损益后的归母净利润",
+def _metric_mentions(text, raw, metrics=None):
+    labels = set(_METRICS if metrics is None else metrics) | {"扣非归母利润", "扣非后归母净利润", "扣除非经常性损益后的归母净利润",
         "扣除非经常性损益后的归母利润", "扣除非经常性损益的归母净利润"}
     # Longest accounting labels own their complete span: the parent-profit
     # substring inside 扣非归母净利润 is a different metric, not a second mention.
@@ -312,7 +413,8 @@ def _report_review(point, side, ledger, documents):
     claim = point.get("claim") or {}
     quote = point.get("verified_quote") or {}
     raw = claim.get("raw_metric") or claim.get("metric")
-    metric = _METRICS.get(raw)
+    metrics = _V3_METRICS if ledger.get("rules_version") == RULES_VERSION else _METRICS
+    metric = metrics.get(raw)
     period = _period(claim.get("period"))
     blocks = []
 
@@ -334,14 +436,14 @@ def _report_review(point, side, ledger, documents):
     if not metric or not period or raw not in quote.get("text", ""):
         return [], blocks
     text = quote["text"]
-    positions = _metric_mentions(text, raw)
+    positions = _metric_mentions(text, raw, metrics)
     if len(positions) != 1:
         block("metric_mentions_ambiguous", "原句未唯一列示本项完整会计指标，不能从其他口径子串或多个同指标选取金额。")
         return [], blocks
     occurrence = positions[0]
     prefix = re.split(r"[。；;]", text[:occurrence.start()])[-1]
     tail = re.split(r"[。；;]", text[occurrence.end():])[0]
-    other_metrics = sorted(set(_METRICS) | {"营业成本", "销售费用", "管理费用", "财务费用", "研发费用", "应收账款", "净利润", "资产总额"}, key=len, reverse=True)
+    other_metrics = sorted(set(metrics) | {"营业成本", "销售费用", "管理费用", "财务费用", "研发费用", "应收账款", "净利润", "资产总额"}, key=len, reverse=True)
     following = re.search("|".join(map(re.escape, other_metrics)), tail)
     if following:
         tail = tail[:following.start()]
@@ -357,6 +459,9 @@ def _report_review(point, side, ledger, documents):
     scope_text = (prefix + raw).replace(report.meta.company, "公司") if report else prefix + raw
     if re.search(r"国内|海外|内销|外销|境内|境外|地区|区域|分部|分业务|分产品|冰箱|空调|洗衣机|白酒|北美|欧洲", scope_text):
         block("business_scope_mismatch", "原句含地区、业务或其他范围限定，不能用公司整体金额认证。")
+        return [], blocks
+    if metric == "noninterest_net_income" and re.search(r"母公司|母行|本行", scope_text):
+        block("business_scope_mismatch", "原句为母公司或本行口径，不能用本集团非息总额认证。")
         return [], blocks
     if raw in {"归母净利润", "归母利润"} and re.search(r"扣非\s*$", prefix):
         block("metric_definition_mismatch", "扣非归母利润不能作为未扣非归母利润认证。")
@@ -406,11 +511,18 @@ def _report_review(point, side, ledger, documents):
             display = match["value"]
             if match["direction"] in {"下降", "减少", "下滑"}:
                 display = str(-abs(Decimal(display)))
-            matched = _same_display(growth["value"], display)
+            matched = _growth_display_matches(growth, display)
             checks.append({"side": side, "component": "year_on_year", "status": "supported" if matched else "conflict",
                 "metric": metric, "period": period, "unit": "%", "reported_display": display,
                 "source_value": str(growth["value"]), "fact_ids": growth["fact_ids"], "formula": growth["formula"],
                 "conclusion": f"{period}{raw}同比{display}%{'已由同期间原格计算支持' if matched else '与同期间原格计算不符'}。"})
+            if growth.get("rounding_bounds_percent"):
+                checks[-1]["source_rounding_bounds_percent"] = growth["rounding_bounds_percent"]
+                checks[-1]["rounding_policy"] = "同时保留金额原格和研报百分数的披露精度；舍入区间相交仅表示数字相容。"
+                computed = growth["value"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                checks[-1]["conclusion"] = (f"{period}{raw}：研报原句列示同比{display}%，"
+                    f"财报同行原格复算为{computed}%；" + ("在披露舍入范围内相符。" if matched else "超出披露舍入范围，存在数字冲突。"))
+
     if "同比" in text and match is None:
         block("growth_not_bound_to_metric", "原句同比未紧邻本指标金额，或属于另一指标，不能借用其变化率。", components=("year_on_year",))
     if checks:
@@ -426,6 +538,12 @@ def _report_review(point, side, ledger, documents):
         if is_forecast_period(tail):
             unresolved.append("同句其他前瞻或预期表述未由本期数字证明")
         for check in checks:
+            if metric == "noninterest_net_income":
+                fact_ids = set(check["fact_ids"])
+                check["source_bindings"] = [{"fact_id": f["id"], "document_id": f["document_id"],
+                    "value_cny": f["value"], "period": f["key"]["period"],
+                    **f["income_component_proof"]} for f in ledger["facts"]
+                    if f["id"] in fact_ids and f.get("income_component_proof")]
             check["unproven_components"] = list(unresolved)
             if period_binding:
                 check["period_binding"] = period_binding
@@ -548,10 +666,10 @@ def _restore_blocked_legacy_evidence(finding):
             evidence["explanation"] = (base + " " + note).strip()
 
 
-def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard):
+def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules_version=RULES_VERSION):
     from .analysis_planning import fact_statement_scope_gaps
 
-    ledger = build_shared_ledger(snapshot, documents)
+    ledger = build_shared_ledger(snapshot, documents, rules_version=rules_version)
     snapshot["shared_fact_ledger"] = ledger
     for finding in snapshot.get("findings") or []:
         reviews = [_report_review(finding[side], side, ledger, documents)
@@ -578,6 +696,9 @@ def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard):
             observation["registered_point_checks"] = checks
         if blocks or "registered_point_blocks" in observation:
             observation["registered_point_blocks"] = blocks
+    if rules_version == RULES_VERSION:
+        from .research_source_identity import restrict_research_findings
+        restrict_research_findings(snapshot)
     return ledger
 
 
@@ -590,7 +711,7 @@ def verify_shared_evidence(snapshot, documents):
     ledger = snapshot.get("shared_fact_ledger", {})
     if ledger.get("schema_version") != VERSION:
         raise ValueError("统一证据层版本无法校验")
-    if "rules_version" in ledger and ledger["rules_version"] != RULES_VERSION:
+    if "rules_version" in ledger and ledger["rules_version"] not in {RULES_VERSION, _PREVIOUS_RULES_VERSION}:
         raise ValueError("统一证据规则版本无法校验")
     revision = snapshot.get("analysis_revision") or {}
     legacy = "rules_version" not in ledger and (
@@ -617,7 +738,8 @@ def verify_shared_evidence(snapshot, documents):
                 evidence.update(copy.deepcopy(original))
                 evidence.pop("statement_scope_guard")
                 evidence.pop("statement_scope_original")
-    _attach_shared_evidence(expected, documents, statement_scope_guard=not legacy)
+    _attach_shared_evidence(expected, documents, statement_scope_guard=not legacy,
+        rules_version=ledger.get("rules_version", _PREVIOUS_RULES_VERSION))
     if "rules_version" not in ledger:
         # Missing markers are historical data, never added during replay.
         expected["shared_fact_ledger"].pop("rules_version")

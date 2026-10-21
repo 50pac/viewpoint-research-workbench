@@ -72,6 +72,9 @@ def classify_finding(finding, forecast_rows=()):
     def result(category, reason, scope=""):
         return {"category": category, "label": GROUP_LABELS[category], "reason": reason, "scope": scope}
 
+    if finding.get("source_identity", {}).get("status") == "page_identity_unresolved":
+        return result("possible_change", finding["source_identity"]["reason"],
+                      "观点原文保留；所在页公司归属未明确，不计为已确认变化。")
     if finding.get("review_status") == "pending":
         return result("possible_change", "人工纠正尚在重判，不能沿用旧版的确定结论。")
     old, new = finding.get("old"), finding.get("new")
@@ -120,6 +123,7 @@ def classify_finding(finding, forecast_rows=()):
 def group_results(snapshot):
     """Return all items once; do not confuse one-sided candidates with confirmed changes."""
     grouped = {key: [] for key in GROUP_LABELS}
+    from .research_source_identity import identity_risks
     for row in snapshot.get("financial_analysis", {}).get("conclusions", []):
         if row.get("status") != "calculated" or row.get("category") not in {"confirmed_change", "unchanged"}:
             continue
@@ -146,7 +150,11 @@ def group_results(snapshot):
         if (row["year"], row["metric"]) in covered_forecasts:
             continue
         # A source-bound series may contain an annual target omitted by model selection.
-        confirmed = _valid_forecast_row(row)
+        risks = [risk for side in ("old", "new") for risk in identity_risks(snapshot, (row.get(side) or {}).get("quote") or {})]
+        confirmed = _valid_forecast_row(row) and not risks
+        if risks:
+            row = {**row, "source_identity": {"status": "page_identity_unresolved", "pages": risks},
+                "conclusion": "预测所在页的公司归属待核，暂不确认预测修订；原文比较留存：" + row["conclusion"]}
         category = ("unchanged" if Decimal(row["difference"]) == 0 else "confirmed_change") if confirmed else "possible_change"
         grouped[category].append({"type": "forecast", "id": f"forecast-{row['year']}-{row['metric']}",
             "row": row, "classification": {"category": category, "label": GROUP_LABELS[category],
@@ -210,6 +218,15 @@ def group_results(snapshot):
             if row.get("metric") not in topic_metrics or row.get("status") not in {"reported_change", "reported_unchanged"}:
                 continue
             if not all(_verified({"verified_quote": (row.get(side) or {}).get("quote")}) for side in ("old", "new")):
+                continue
+            risks = [risk for side in ("old", "new") for risk in identity_risks(snapshot, (row.get(side) or {}).get("quote") or {})]
+            if risks:
+                identity = row.get("id") or f"topic-{topic['key']}-{row['metric']}-{row.get('period')}"
+                projected = {**row, "source_identity": {"status": "page_identity_unresolved", "pages": risks},
+                    "conclusion": "重要主题所在页的公司归属待核，暂不确认变化；原文比较留存：" + row["conclusion"]}
+                grouped["possible_change"].append({"type": "critical_topic", "id": identity, "row": projected,
+                    "topic": topic["label"], "classification": {"category": "possible_change",
+                    "label": GROUP_LABELS["possible_change"], "reason": projected["conclusion"], "scope": row["scope"]}})
                 continue
             if row["metric"] == "investment_rating" and any(
                 classify_finding(f, rows)["category"] in {"confirmed_change", "unchanged"}

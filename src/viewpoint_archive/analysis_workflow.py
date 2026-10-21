@@ -63,6 +63,9 @@ def _hash(path):
 
 def normalize_spec(archive, supplied):
     spec = copy.deepcopy(supplied)
+    from .research_source_identity import SCHEMA as source_identity_policy
+    if spec.get("research_source_identity_policy") not in {None, source_identity_policy}:
+        raise ValueError("研报页级身份检查策略无法识别")
     mode = spec.get("mode")
     if mode not in MODES:
         raise ValueError("请选择财报分析、研报分析或综合分析")
@@ -222,6 +225,8 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    if reports:
+        normalized["research_source_identity_policy"] = source_identity_policy
     if compatibility and (policy == "range_analysis" or len(supporting) > 12):
         freeze_marker(compatibility, normalized, financial_limit=legacy_financial_limit,
             migrated=policy == "range_analysis")
@@ -920,6 +925,8 @@ def _finalize_report_findings(snapshot, result, comparison_note):
         # A numeric component does not prove the forecast, cause, or remaining sentence.
         if any(e.get("fact_reuse", {}).get("unproven_components") for e in evidence):
             supported = False
+        if finding.get("source_identity", {}).get("status") == "page_identity_unresolved":
+            supported = False
         finding["category"] = "verified_fact" if supported else "possible_judgment"
         finding["conclusion"] = {"comparison": comparison_note, "statement": point.get("statement", ""),
             "evidence": "已取得本条事实依据。" if supported else "保留原文判断及其尚未闭合的依据。"}
@@ -999,6 +1006,8 @@ def collection_research(archive, snapshot, spec, docs, deadline):
 
 def enrich_analysis(snapshot, docs):
     """Publish versioned, source-derived interpretations inside this new task."""
+    from .research_source_identity import restrict_research_findings
+    restrict_research_findings(snapshot)
     if snapshot.get("financial_result"):
         from .financial_interpretation import build_financial_interpretation
         snapshot["financial_interpretation"] = build_financial_interpretation(snapshot["financial_result"])
@@ -1090,6 +1099,9 @@ def work(archive, identifier, spec):
                 from .chart_financial_sources import prepare_chart_financial_sources
                 prepare_chart_financial_sources(archive, snapshot, spec, docs, checkpoint)
             docs = task_documents(snapshot, docs)
+            from .research_source_identity import build_source_identity_review
+            snapshot["research_source_identity_review"] = build_source_identity_review(docs, spec["report_document_ids"])
+            archive._save(snapshot)
             checkpoint()
             if spec.get("research_submode") == "synthesis":
                 collection_research(archive, snapshot, spec, docs, deadline)
@@ -1141,6 +1153,8 @@ def work(archive, identifier, spec):
         snapshot["errors"].append(f"{type(error).__name__}: {error}")
         snapshot["stage"] = "流程部分未完成，已有结果仍保留"
     finally:
+        from .research_source_identity import restrict_research_findings
+        restrict_research_findings(snapshot)
         finalize_single(snapshot)
         finalize_collection(snapshot)
         try:

@@ -270,6 +270,8 @@ def build_report_model(snapshot):
     summary = [{key: item.get(key, "") for key in ("ref", "title", "text", "category")}
                for item in editorial["highlights"][:4]]
 
+    from .research_source_identity import identity_notices
+    notices.extend(value for value in identity_notices(snapshot) if value not in notices)
     for source in source_rows:
         for gap in source["gaps"]:
             text = source["ref"] + " 原件解析缺口：" + gap

@@ -22,7 +22,7 @@ def rules_digest():
     """Fingerprint interpretation dependencies for replay compatibility."""
     root = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in ("research_synthesis.py", "research_table_facts.py", "research_target_prices.py", "critical_topics.py", "research_review.py", "domain.py"):
+    for name in ("research_synthesis.py", "research_table_facts.py", "research_target_prices.py", "research_source_identity.py", "critical_topics.py", "research_review.py", "domain.py"):
         digest.update(name.encode("utf-8"))
         digest.update((root / name).read_bytes())
     return digest.hexdigest()
@@ -509,6 +509,9 @@ def _row(rows, classification, conclusion, *, differences=(), reasons=()):
 def _classify(rows):
     institutions = {r["institution"] for r in rows if r["institution"]}
     metric = rows[0]["metric"] or "该主题"
+    if any(row.get("source_identity") for row in rows):
+        return _row(rows, "incomparable", f"{metric}的部分原文页出现与封面不一致的公司标题；保留各家观点，"
+                    "暂不认定机构共识、分歧或计算差额。", reasons=["先核对原件异常页的公司归属。"])
     if metric == "目标价":
         from .research_target_prices import target_price_label
 
@@ -614,6 +617,8 @@ def build_research_synthesis(snapshot, docs) -> dict:
     findings share a task. ``analysis_spec.report_document_ids`` limits eligible
     originals when present. Do not merge assessment sides between documents.
     """
+    from .research_source_identity import restrict_observation, validate_source_identity_review
+    validate_source_identity_review(snapshot, docs)
     result = {"version": SYNTHESIS_VERSION, "rules_sha256": rules_digest(), "mode": "single", "company": "", "summary": "",
               "consensus": [], "disagreements": [], "incomparable": [], "unique_views": [],
               "observations": [], "history": [], "exclusions": [], "coverage": {}, "reports": [], "topics": [], "table_gaps": [],
@@ -662,7 +667,7 @@ def build_research_synthesis(snapshot, docs) -> dict:
         if identity in seen:
             continue
         seen.add(identity)
-        observations.append(_observation(point, assessments, finding_id, doc, bound))
+        observations.append(restrict_observation(snapshot, _observation(point, assessments, finding_id, doc, bound)))
     result["observations"] = observations
     groups = defaultdict(list)
     for row in observations:
@@ -676,7 +681,7 @@ def build_research_synthesis(snapshot, docs) -> dict:
         result[group["classification"]].append(group)
     all_groups = [group for category in ("consensus", "disagreements", "incomparable", "unique_views")
                   for group in result[category]]
-    result["incomparable"].extend(_cross_basis_rows(current, all_groups))
+    result["incomparable"].extend(_cross_basis_rows([row for row in current if not row.get("source_identity")], all_groups))
     if len(companies) > 1:
         result["notes"].append("所选材料包含不同公司；只在同一公司内部对齐，不形成跨公司共识。")
     for category in ("consensus", "disagreements", "incomparable", "unique_views"):

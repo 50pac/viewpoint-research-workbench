@@ -104,6 +104,10 @@ def report_rows(snapshot, *, presentation=False):
         rows.append(row)
         return row
 
+    from .result_editorial import shared_numeric_conflict_rows
+    for row in shared_numeric_conflict_rows(snapshot):
+        add("数字交叉核对", "有冲突", row["title"], row["conclusion"], row["period"], row["proof"], row["scope"],
+            kind="shared_numeric_conflict", primary=row["primary"])
     financial = snapshot.get("financial_result") or {}
     reports_by_id = {report.get("document_id"): report for report in financial.get("reports", [])}
     selected_range = financial.get("range_analysis") or {}

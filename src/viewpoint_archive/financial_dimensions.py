@@ -102,7 +102,8 @@ def rules_digest() -> str:
     digest = hashlib.sha256(Path(__file__).read_bytes())
     for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
                  "financial_dimensions_halfyear.py", "financial_dimensions_annual.py",
-                 "financial_dimensions_annual_summary.py", "financial_dimensions_reconciled_summary.py", "financial_proof_codec.py"):
+                 "financial_dimensions_annual_summary.py", "financial_dimensions_reconciled_summary.py", "financial_proof_codec.py",
+                 "financial_income_components.py"):
         extra_rules = directory / name
         if extra_rules.is_file():
             digest.update(extra_rules.read_bytes())
@@ -299,11 +300,21 @@ class FinancialDimensions(Record):
     values: tuple[DimensionValue, ...] = ()
     dimensions: tuple[DimensionResult, ...] = ()
     notes: tuple[NoteCoverage, ...] = ()
+    income_components: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     attempted_pages: tuple[int, ...] = ()
     omitted_candidate_pages: tuple[int, ...] = ()
     refusals: tuple[str, ...] = ()
     project_model_calls: Literal[0] = 0
     scope: str = "原表财务比率和附注定位；未证明变化原因、偿债安全或投资价值。"
+
+
+    @field_validator("income_components")
+    @classmethod
+    def validate_income_component_proof(cls, value):
+        if value is not None:
+            from .financial_income_components import validate_income_components
+            validate_income_components(value)
+        return value
 
 
 def _filing(filing_id):
@@ -1168,6 +1179,8 @@ def prepare_dimensions(
     document, receipt = load_reading_record(reading_directory)
     if receipt.source_sha256 != expected_sha256 or document.sha256 != expected_sha256:
         raise ValueError("完整阅读包与财报来源不一致")
+    from .financial_income_components import prepare_income_components
+    income_components = prepare_income_components(pdf_path, document, filing_id, expected_sha256)
     starts = []
     for page in document.pages:
         text = _compact(page.text)
@@ -1219,6 +1232,7 @@ def prepare_dimensions(
                 pdf_sha256=expected_sha256,
                 rules_sha256=rules_digest(),
                 values=values,
+                income_components=income_components,
                 dimensions=dimension_results(values, filing_id),
                 notes=note_coverage(document),
                 attempted_pages=tuple(word_pages),
@@ -1228,6 +1242,7 @@ def prepare_dimensions(
             filing_id=filing_id,
             pdf_sha256=expected_sha256,
             rules_sha256=rules_digest(),
+            income_components=income_components,
             dimensions=dimension_results((), filing_id),
             notes=note_coverage(document),
             refusals=(
@@ -1256,7 +1271,7 @@ def prepare_dimensions(
     elif quarter_context:
         context_pages = tuple(sorted(quarter_context))
         relative_context = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=context_pages)
-    return analyze_dimension_evidence(
+    result = analyze_dimension_evidence(
         evidence,
         filing_id,
         bound_values=bound_values,
@@ -1265,3 +1280,4 @@ def prepare_dimensions(
         omitted_candidate_pages=tuple(sorted(candidates - selected - set(context_pages))),
         relative_context=relative_context,
     )
+    return result.model_copy(update={"income_components": income_components}) if income_components is not None else result

@@ -109,6 +109,78 @@ def verified_fact_statement(finding):
             "metric": metric, "period": period, "assessment_count": len(checks)}
 
 
+def shared_numeric_conflict_rows(snapshot):
+    """Expose only source-bound numerical conflicts, never a whole-page verdict."""
+    ledger = snapshot.get("shared_fact_ledger") or {}
+    if ledger.get("rules_version") != "shared-evidence-rules-v3":
+        return []
+    facts = {row["id"]: row for row in ledger.get("facts", [])}
+    source_ids = set(snapshot.get("source_ids") or [])
+    rows, seen = [], set()
+    for finding in snapshot.get("findings") or []:
+        if finding.get("review_status") == "pending":
+            continue
+        for check in finding.get("shared_fact_checks") or []:
+            if check.get("status") != "conflict" or check.get("component") not in {"numeric_level", "year_on_year"}:
+                continue
+            side = check.get("side")
+            point = finding.get(side) or {}
+            quote = point.get("verified_quote") or {}
+            identity = finding.get("source_identity") or {}
+            if (identity.get("sides", {}).get(side) or identity and not identity.get("sides")
+                    or any(row.get("side") == side and row.get("source_identity_restriction") for row in finding.get("evidence") or [])
+                    or quote.get("document_id") not in source_ids):
+                continue
+            bindings = check.get("source_bindings") or []
+            identifiers = set(check.get("fact_ids") or [])
+            if not bindings or identifiers != {row.get("fact_id") for row in bindings}:
+                continue
+            valid = True
+            for binding in bindings:
+                fact = facts.get(binding.get("fact_id")) or {}
+                proof = fact.get("income_component_proof") or {}
+                row_quote = binding.get("row_quote") or {}
+                if (not proof or binding.get("document_id") not in source_ids
+                        or binding.get("value_cny") != fact.get("value")
+                        or fact.get("key", {}).get("metric") != check.get("metric")
+                        or row_quote != proof.get("row_quote") or binding.get("scope_quote") != proof.get("scope_quote")
+                        or row_quote.get("document_id") != fact.get("document_id")
+                        or row_quote.get("source_sha256") != fact.get("key", {}).get("pdf_sha256")):
+                    valid = False
+                    break
+            key = (side, check.get("metric"), check.get("period"), check.get("component"),
+                   check.get("reported_display"), tuple(sorted(identifiers)), quote.get("document_id"))
+            if not valid or key in seen:
+                continue
+            seen.add(key)
+            raw = (point.get("claim") or {}).get("raw_metric") or "所列指标"
+            component = "同比" if check["component"] == "year_on_year" else "金额"
+            primary = check.get("conclusion") or "所列数字与同口径原格不符。"
+            matched_level = next((row for row in finding.get("shared_fact_checks") or []
+                if row.get("side") == side and row.get("metric") == check["metric"]
+                and row.get("period") == check.get("period") and row.get("component") == "numeric_level"
+                and row.get("status") == "supported"), None)
+            if component == "同比" and matched_level:
+                unit = {"100000000": "亿元", "1000000": "百万元", "10000": "万元", "1": "元"}.get(
+                    matched_level.get("display_scale"), "（按原句单位）")
+                primary += f" 同句金额{matched_level['reported_display']}{unit}与原格一致；冲突仅针对同比数字。"
+            limitations = list(dict.fromkeys(check.get("unproven_components") or []))
+            scope = "只核验本指标、本期间及所列数字；不将整段研报、经营原因或其他观点一并判为错误。"
+            if limitations:
+                scope += " 未决范围：" + "；".join(limitations) + "。"
+            if check.get("rounding_policy"):
+                scope += " " + check["rounding_policy"]
+            if check.get("formula"):
+                scope += " 公式：" + check["formula"] + "。"
+            originals = [quote, *[binding["row_quote"] for binding in bindings],
+                         *[binding["scope_quote"] for binding in bindings]]
+            rows.append({"title": raw + component, "period": check.get("period"), "primary": primary,
+                "conclusion": primary + "\n" + scope + "\n研报原句（仅核验所列数字）：" + quote.get("text", ""),
+                "scope": scope, "proof": {"metric": check["metric"], "period": check.get("period"),
+                    "status": "conflict", "quotes": originals, "formula": check.get("formula", "")}})
+    return rows
+
+
 def _saved_text(row):
     """Use a whole stored conclusion/line, without cutting a sentence to fit."""
     value = row.get("_primary_text") or row.get("display_conclusion") or row.get("conclusion") or row.get("结论与原文") or ""

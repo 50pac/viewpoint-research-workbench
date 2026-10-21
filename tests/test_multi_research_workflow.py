@@ -179,22 +179,51 @@ def test_single_report_remains_single_with_no_cross_institution_invention(tmp_pa
 
 
 def test_comprehensive_collection_with_real_financial_fixture_keeps_cross_identity(tmp_path):
+    from decimal import Decimal
+
+    from test_financial_dimensions_annual import annual_pdf
     from test_financial_workspace import _build_case
 
+    from viewpoint_archive.financial_dimensions import DimensionValue
+
+    # The workspace helper's own one-page profit-only PDF deliberately has no
+    # issuer code, balance sheet or cash statement. Use a fresh complete native
+    # annual original here; all three statements and identity witnesses must
+    # survive the actual intake instead of weakening its production guard.
     case = _build_case(tmp_path / "financial-fixture")
+    full_original = tmp_path / "complete-synthetic-annual.pdf"
+    annual_pdf(full_original, security="600001")
     provider = CollectionSyntheticProvider()
     with _archive(tmp_path / "archive", provider, financial_config=case.root / "workspace.json") as archive:
-        reports, support = _materials(archive, tmp_path, company="海尔智家")
-        filing = archive.ingest(case.root / "financial" / case.pdf_object, DocumentMeta(company="海尔智家",
-            institution="海尔智家股份有限公司", title="Explicit test fixture 海尔智家2024年年度报告", kind="disclosure",
-            published_at=date(2025, 2, 20), date_note="Synthetic integration fixture date, not production data"))
-        request = _spec(reports, support, mode="comprehensive", company="海尔智家")
-        request["company"]["code"] = "600690"
+        reports, support = _materials(archive, tmp_path, company="样本")
+        reports = [archive.ingest(tmp_path / f"synthetic-report-{index}.pdf", report.meta.model_copy(
+            update={"published_at": report.meta.published_at.replace(year=2026)}))
+            for index, report in enumerate(reports)]
+        filing = archive.ingest(full_original, DocumentMeta(company="样本",
+            institution="样本股份有限公司", title="样本股份有限公司2025年年度报告", kind="disclosure",
+            published_at=date(2026, 2, 20), date_note="Synthetic integration fixture date, not production data"))
+        request = _spec(reports, support, mode="comprehensive", company="样本")
+        request["cutoff"] = "2026-07-01"
         request["financial_document_ids"] = [filing.id]
         result = finish(archive, archive.submit_analysis(request))
         assert result["status"] == "completed", result["errors"]
         assert result["mode"] == "comprehensive" and result["research_submode"] == "synthesis"
-        assert result["financial_result"]["reports"][0]["document_id"] == filing.id
+        financial = result["financial_result"]["reports"][0]
+        assert financial["document_id"] == filing.id and financial["filing_id"] == "600001-2025FY"
+        assert financial["source_binding"]["status"] == "ready"
+        assert not financial["source_binding"]["missing_primary_facts"]
+        values = financial["dimensions"]["values"]
+        current = {value["metric"]: Decimal(value["amount_cny"]) for value in values
+                   if value["scope"] == "consolidated" and value["end"] == "2025-12-31"}
+        assert {metric: current[metric] for metric in
+                ("revenue", "parent_profit", "total_assets", "operating_cash_flow")} == {
+                    "revenue": Decimal("1000"), "parent_profit": Decimal("90"),
+                    "total_assets": Decimal("500"), "operating_cash_flow": Decimal("120")}
+        assert values and all(value["pdf_sha256"] == filing.sha256 for value in values)
+        restored = [DimensionValue.model_validate(value) for value in values]
+        annual_values = [value for value in restored if (value.relative_proof or {}).get("version") == "annual-native-v1"]
+        assert annual_values
+        assert all(value.relative_proof["security"]["exact_text"] == "证券代码：600001" for value in annual_values)
         assert result["financial_interpretation"]
         rows = result["cross_validation"]["rows"]
         assert {row["report_document_id"] for row in rows} == {r.id for r in reports}

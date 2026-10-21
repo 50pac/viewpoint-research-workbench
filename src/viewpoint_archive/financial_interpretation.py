@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
@@ -409,10 +410,41 @@ def _cash_rounding_bound(values):
     return sum(Decimal(row["half_display_step_cny"]) for row in inputs), inputs
 
 
+def _same_bank_word_cash_statement(report, values):
+    """Recognize only revalidated bank-v2 rows from one scoped cash table.
+
+    Generic word statements and a mixture of native/word sources retain their
+    existing gap. The bank source preserves its actual title and original unit.
+    """
+    from .financial_bank_statements import VERSION
+
+    if not is_bank_profile(report.profile):
+        return False
+    signatures = set()
+    for value in values:
+        if value.statement != "word_statement" or (value.word_proof or {}).get("schema_version") != VERSION:
+            return False
+        try:
+            value = DimensionValue.model_validate(value.model_dump(mode="python"))
+        except (ValueError, TypeError, KeyError, IndexError):
+            return False
+        proof = value.word_proof
+        start = proof["statement_start_page"]
+        titles = [piece for piece in value.evidence if piece.role == "continuation" and piece.physical_page == start]
+        if (len(titles) != 1 or not re.fullmatch(r"(?:未经审计)?合并(?:及(?:本行|公司))?现金流量表",
+                re.sub(r"\s+", "", titles[0].exact_text))
+                or value.scope != "consolidated" or value.currency != "CNY"):
+            return False
+        signatures.add((value.filing_id, value.pdf_sha256, value.scope, value.currency, value.start, value.end,
+                        value.temporal, value.adjustment, value.scale, start, value.row.table_id))
+    return len(signatures) == 1
+
+
 def _cash_movement_bridge(report):
     metrics = ("operating_cash_flow", *_CASH_BRIDGE_METRICS)
     values = report.join([(metric, "current") for metric in metrics])
-    if any(v.statement != "cash_flow" for v in values) or len({v.adjustment for v in values}) != 1:
+    if ((not all(v.statement == "cash_flow" for v in values)
+            and not _same_bank_word_cash_statement(report, values)) or len({v.adjustment for v in values}) != 1):
         raise _Unavailable("现金变动桥接须来自同一合并现金流量表、同一期间和同一调整口径。")
     operating, investing, financing, fx, reported = [v.amount_cny for v in values]
     total = operating + investing + financing + fx

@@ -40,6 +40,69 @@ def test_cash_bridge_reconciles_native_rows_and_explains_financing_dependency(tm
     assert data==frozen
 
 
+def bank_word_cash_bundle(*, cross_table=False):
+    from test_financial_bank_statements import SHA, cash_page, profile
+    from viewpoint_archive._financial_words import _recipe
+    from viewpoint_archive.financial_bank_statements import _derive_statement
+    from viewpoint_archive.financial_dimensions import DimensionValue, FinancialDimensions
+
+    values, _ = _derive_statement({7: cash_page(7), 8: cash_page(8, continuation=True)},
+        _recipe(), SHA, "600001-2026H1", profile(), 7)
+    if cross_table:
+        second, _ = _derive_statement({9: cash_page(9), 10: cash_page(10, continuation=True)},
+            _recipe(), SHA, "600001-2026H1", profile(), 9)
+        replacement = {v["metric"]: v for v in second if v["end"] == "2026-06-30"}
+        values = [replacement[v["metric"]] if v["metric"] == "fx_cash_effect" and v["end"] == "2026-06-30"
+                  else v for v in values]
+    dimensions = FinancialDimensions(filing_id="600001-2026H1", pdf_sha256=SHA, rules_sha256="b" * 64,
+        values=tuple(DimensionValue.model_validate(v) for v in values))
+    return {"reports": [{"document_id": "bank", "filing_id": "600001-2026H1", "source_sha256": SHA,
+        "analysis_profile": profile(), "dimensions": dimensions.model_dump(mode="json")}]}
+
+
+def test_bank_v2_word_cash_bridge_reconciles_same_table_and_preserves_industry_boundary():
+    data = bank_word_cash_bundle()
+    before = copy.deepcopy(data)
+    result = build_financial_interpretation(data)
+    item = by_key(result)["cash_movement_bridge"]
+    assert item["reconciliation"]["status"] == "matched"
+    assert Decimal(item["reconciliation"]["difference_cny"]) == 0
+    assert Decimal(item["reconciliation"]["reported_net_change_cny"]) == -5000000
+    assert len(item["inputs"]) == 5
+    assert all(value["statement"] == "word_statement" and value["scope"] == "consolidated" for value in item["inputs"])
+    assert "不以经营现金流相对利润的倍数" in item["business_meaning"]
+    assert all(row["unit"] == "百万元" for row in item["reconciliation"]["rounding_inputs"])
+    assert "cash_profit_support" not in by_key(result)
+    assert data == before
+
+
+def test_bank_word_cash_bridge_cannot_mix_two_independently_valid_statement_tables():
+    data = bank_word_cash_bundle(cross_table=True)
+    result = build_financial_interpretation(data)
+    assert "cash_movement_bridge" not in by_key(result)
+    assert any("同一合并现金流量表" in angle["reason"] for gap in result["gaps"] for angle in gap["affected_angles"])
+
+
+@pytest.mark.parametrize("change", ["unknown_profile", "old_word_recipe", "wrong_source", "wrong_table", "wrong_period", "wrong_title"])
+def test_bank_word_cash_bridge_requires_typed_original_scope_period_table_and_kind(change):
+    data = bank_word_cash_bundle()
+    row = data["reports"][0]
+    value = next(v for v in row["dimensions"]["values"] if v["metric"] == "fx_cash_effect" and v["end"] == "2026-06-30")
+    if change == "unknown_profile":
+        row.pop("analysis_profile")
+    elif change == "old_word_recipe":
+        value["word_proof"]["schema_version"] = "four-column-word-dimensions-v1"
+    elif change == "wrong_source":
+        value["pdf_sha256"] = "b" * 64
+    elif change == "wrong_table":
+        value["row"]["table_id"] = "other-table"
+    elif change == "wrong_period":
+        value["start"] = "2026-02-01"
+    else:
+        next(p for p in value["evidence"] if p["role"] == "continuation")["exact_text"] = "未经审计合并利润表"
+    assert "cash_movement_bridge" not in by_key(build_financial_interpretation(data))
+
+
 def test_cash_bridge_keeps_original_difference_as_conflict(tmp_path):
     data=bundle(report(tmp_path,cash_bridge=cash_bridge_rows(cash_net_change=("19","2"))))
     item=by_key(build_financial_interpretation(data))["cash_movement_bridge"]

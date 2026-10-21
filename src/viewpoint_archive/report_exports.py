@@ -84,6 +84,7 @@ def _citations(snapshot, value, *, source_aliases=None):
 
 
 def report_rows(snapshot, *, presentation=False):
+    from .analysis_workflow import financial_card_not_applicable, project_financial_dimensions
     rows = []
     source_aliases = None
     if presentation:
@@ -104,6 +105,7 @@ def report_rows(snapshot, *, presentation=False):
         return row
 
     financial = snapshot.get("financial_result") or {}
+    reports_by_id = {report.get("document_id"): report for report in financial.get("reports", [])}
     selected_range = financial.get("range_analysis") or {}
     if selected_range:
         spec = snapshot.get("analysis_spec") or {}
@@ -126,8 +128,10 @@ def report_rows(snapshot, *, presentation=False):
             str(gap.get("angle", "经营分析")) + "：" + str(gap.get("reason", "证据尚未齐备")))
     dimension_rows = {(report.get("document_id"), row.get("name"), row.get("conclusion"), row.get("status"))
                       for report in financial.get("reports", [])
-                      for row in (report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}).get("dimensions", [])}
+                      for row in project_financial_dimensions(report)["dimensions"]}
     for row in financial.get("conclusions", []):
+        if financial_card_not_applicable(reports_by_id.get(row.get("document_id"), {}), row):
+            continue
         if (row.get("fact_type") == "financial_level" and row.get("document_id")
                 and row.get("status") == "needs_evidence" and not row.get("values")
                 and (row["document_id"], row.get("title"), row.get("conclusion"), row.get("status")) in dimension_rows):
@@ -159,8 +163,7 @@ def report_rows(snapshot, *, presentation=False):
                 add("历史财务分析", angle.get("status") or "needs_evidence", angle.get("name") or "历史财务观察",
                     angle.get("conclusion", ""), report.get("filing_id", ""), proof, scope,
                     kind="legacy_angle", primary=angle.get("conclusion", ""))
-        dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
-        for row in dimensions.get("dimensions", []):
+        for row in project_financial_dimensions(report)["dimensions"]:
             add("财务维度", row.get("status", ""), row.get("name", ""), row.get("conclusion", ""),
                 row.get("period") or report.get("filing_id"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")),
                 fact_period=report.get("filing_id", ""))
@@ -419,6 +422,12 @@ def metadata_lines(snapshot):
     acquisition_notes = (snapshot.get("online_acquisition") or {}).get("notes") or []
     if acquisition_notes:
         lines.append("联网取材范围：" + _text(acquisition_notes[0]))
+    from .analysis_workflow import project_financial_dimensions
+    profiles = [project_financial_dimensions(report) for report in (snapshot.get("financial_result") or {}).get("reports", [])]
+    banks = [profile for profile in profiles if profile["profile"].get("kind") == "bank"]
+    if banks:
+        lines.append(f"行业适用性：{len(banks)}份选定财报依据原文按银行业务口径解读；工业流动/速动比率、贸易周转及OCF/利润等工业维度不适用，"
+                     "不计为缺证、冲突或独立核心发现；仍适用的财务维度与真实缺口另行保留。完整原始17项维度及原格仍可在JSON底稿查看。")
     return lines
 
 

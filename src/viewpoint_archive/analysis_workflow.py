@@ -337,6 +337,7 @@ def _infer_filing_id(document, company):
 
 
 def _financial_document(archive, document, spec, checkpoint):
+    from .financial_applicability import build_financial_profile
     from .financial_notes import analyze_notes
     from .materials import source_path
     checkpoint()
@@ -344,6 +345,12 @@ def _financial_document(archive, document, spec, checkpoint):
     result = {"document_id": document.id, "filing_id": None, "analysis": {}, "dimensions": {},
         "notes": analyze_notes(document), "reading": {}, "receipt": {}, "issues": [],
         "source_sha256": document.sha256}
+    # Task-level issuer aliases are a lookup view; classification must replay
+    # against the immutable imported Document, just like the reading packet.
+    original = next(iter(archive.documents(ids=[document.id])), None)
+    if original is None or (original.id, original.sha256, original.text_sha256) != (document.id, document.sha256, document.text_sha256):
+        raise ValueError("行业适用性所用原件与本次选定文档版本不一致")
+    result["analysis_profile"] = build_financial_profile(original)
     reading = archive.reading_record(document.id)
     if reading is not None:
         result["reading"] = reading.model_dump(mode="json")
@@ -509,8 +516,14 @@ def verify_business_segment_proofs(archive, snapshot, docs):
     financial = snapshot.get("financial_result") or {}
     reports = [*financial.get("reports", []), *financial.get("supporting_reports", [])]
     originals = {document.id: document for document in archive.documents(ids=[row["document_id"]
-        for row in reports if row.get("business_segments") is not None])}
+        for row in reports if row.get("business_segments") is not None or row.get("analysis_profile") is not None])}
     for report in reports:
+        profile = report.get("analysis_profile")
+        if profile is not None:
+            original = originals.get(report.get("document_id"))
+            if original is None or report.get("source_sha256") != original.sha256:
+                raise ValueError("行业适用性证明没有匹配的不可变原件")
+            _replay_financial_profile_v1(report, original)
         segments = report.get("business_segments")
         if segments is None:
             continue  # Historical tasks predate business-classification analysis.
@@ -527,6 +540,97 @@ def verify_business_segment_proofs(archive, snapshot, docs):
                                   filing_id=report["filing_id"])
         count += 1
     return count
+
+
+def _replay_financial_profile_v1(report, original):
+    """Replay saved V1 witnesses, without rerunning a newer classifier."""
+    from .financial_applicability import resolve_financial_profile
+    profile = report.get("analysis_profile")
+    if not isinstance(profile, dict) or profile.get("schema_version") != "financial-applicability-v1":
+        raise ValueError("行业适用性证明结构或版本无效")
+    if profile.get("kind") == "unknown":
+        if profile.get("status") != "unclassified" or profile.get("evidence") != []:
+            raise ValueError("未分类行业适用性记录结构无效")
+        return  # A later classifier must not upgrade or invalidate this history.
+    if (original.meta.kind != "disclosure" or resolve_financial_profile(report).get("kind") != "bank"):
+        raise ValueError("银行行业适用性证明与本次原件不一致")
+    roles = {}
+    for piece in profile["evidence"]:
+        page_number = piece["physical_page"]
+        if not 1 <= page_number <= len(original.pages) or piece["role"] in roles:
+            raise ValueError("行业适用性原文物理页或角色重复")
+        page = original.pages[page_number - 1]
+        start, end = piece["start_offset"], piece["end_offset"]
+        if (page.number != page_number or page.status != "text" or not 0 <= start < end <= len(page.text)
+                or hashlib.sha256(page.text.encode()).hexdigest() != piece["page_text_sha256"]
+                or page.text[start:end] != piece["exact_text"]):
+            raise ValueError("行业适用性原文片段与固定页面不一致")
+        roles[piece["role"]] = (piece, page)
+    heading, heading_page = roles["bank_statement"]
+    def compact(text):
+        return re.sub(r"\s+", "", text)
+    if not re.fullmatch(r"合并(?:及|和)?(?:本行|银行|公司)?(?:资产负债表|财务状况表)", compact(heading["exact_text"])):
+        raise ValueError("行业适用性缺少明确合并资产负债表标题")
+    for role in ("bank_loans", "bank_deposits"):
+        piece, page = roles[role]
+        # A liability continuation may repeat the consolidated heading. Its
+        # saved witness may follow the loan row; validate the earlier row's
+        # own local heading instead of rejecting a valid fixed V1 packet.
+        local_heading = any(re.search(r"合并(?:及|和)?(?:本行|银行|公司)?(?:资产负债表|财务状况表)", compact(p.text))
+                            for p in original.pages[max(0, page.number - 3):page.number])
+        if (abs(page.number - heading_page.number) > 2 or not local_heading or not re.match(
+                r"[\s（(]*(?:[\d一二三四五六七八九十]+[)）]?\s*)?[-−－(（]?\d",
+                page.text[piece["end_offset"]:piece["end_offset"] + 80])):
+            raise ValueError("行业适用性贷款或存款缺少同一合并表及数字原文")
+    issuer = roles.get("bank_issuer")
+    if issuer:
+        if "银行" not in original.meta.company or compact(issuer[0]["exact_text"]) != compact(original.meta.company):
+            raise ValueError("行业适用性发行人不能对应固定原件名称")
+    else:
+        for role in ("bank_net_interest", "bank_net_fee"):
+            piece, page = roles[role]
+            if (not re.search(r"(?:合并|本行|银行).{0,8}(?:利润表|损益表)", compact(page.text))
+                    or not re.search(r"\d", page.text[piece["end_offset"]:piece["end_offset"] + 80])):
+                raise ValueError("行业适用性缺少银行利润表的交叉原文")
+
+
+def project_financial_dimensions(report):
+    """A read-only applicability view; frozen dimensions and statuses stay intact."""
+    from .financial_applicability import (
+        BANK_NOT_APPLICABLE_DIMENSIONS,
+        not_applicable,
+        resolve_financial_profile,
+    )
+    dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
+    rows = dimensions.get("dimensions", [])
+    profile = resolve_financial_profile(report)
+    applicable, excluded = [], []
+    for row in rows:
+        if profile.get("kind") == "bank" and row.get("key") in BANK_NOT_APPLICABLE_DIMENSIONS:
+            excluded.append(not_applicable(profile, row["key"], row.get("name", row["key"]),
+                "银行存贷款属于核心经营活动，工业流动性、贸易周转及经营现金质量指标不直接适用；按银行专属风险和盈利指标另行分析。",
+                document_id=report.get("document_id"), filing_id=report.get("filing_id")))
+        else:
+            applicable.append(row)
+    return {"profile": profile, "dimensions": applicable, "not_applicable": excluded,
+            "original_count": len(rows)}
+
+
+def financial_card_not_applicable(report, card):
+    """Recognise only defined industrial projections, never blanket-filter facts."""
+    from .financial_applicability import (
+        BANK_CASH_QUALITY_INSIGHTS,
+        BANK_NOT_APPLICABLE_DIMENSIONS,
+        resolve_financial_profile,
+    )
+    if resolve_financial_profile(report).get("kind") != "bank":
+        return False
+    identifier = str(card.get("id") or "")
+    if any(identifier.endswith("financial-insight-" + key) for key in BANK_CASH_QUALITY_INSIGHTS):
+        return True
+    return (card.get("fact_type") == "financial_level" and (
+        card.get("dimension_key") in BANK_NOT_APPLICABLE_DIMENSIONS
+        or any(identifier.endswith("-" + key) for key in BANK_NOT_APPLICABLE_DIMENSIONS)))
 
 
 def _analyze_prepared_dimensions(row, document):
@@ -631,13 +735,14 @@ def financial_analysis(archive, snapshot, spec, docs, checkpoint):
                 continue
             from .research_financial_bridge import financial_cards
             cards = financial_cards(row["analysis"]) if row["analysis"] else []
-            for dimension in row["dimensions"].get("dimensions", []):
+            cards = [card for card in cards if not financial_card_not_applicable(row, card)]
+            for dimension in project_financial_dimensions(row)["dimensions"]:
                 cards.append({"id": f"dimension-{identifier}-{dimension['key']}", "title": dimension["name"],
                     "category": "possible_change", "conclusion": dimension["conclusion"],
                     "business_meaning": dimension.get("business_meaning", "按已绑定期间与原格评价财务关系，单期比率不等于跨期变化。"),
                     "status": dimension["status"], "inputs": dimension.get("inputs", []),
                     "formula": dimension.get("substituted_formula"), "gaps": dimension.get("gaps", []),
-                    "fact_type": "financial_level"})
+                    "fact_type": "financial_level", "dimension_key": dimension["key"]})
             for card in cards:
                 card.update(document_id=identifier, filing_id=row["filing_id"], cutoff=spec["cutoff"],
                     pdf_sha256=docs[identifier].sha256)

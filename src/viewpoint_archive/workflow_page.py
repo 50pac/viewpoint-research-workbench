@@ -902,7 +902,19 @@ def _reading_receipt_summary(report):
 
 
 def _financial_results(result, key, documents=None, *, snapshot=None):
+    from .analysis_workflow import financial_card_not_applicable, project_financial_dimensions
     context = with_source_documents(snapshot or {}, documents)
+    report_views = {report.get("document_id"): project_financial_dimensions(report)
+                    for report in result.get("reports", [])}
+    banking = [view for view in report_views.values() if view["profile"].get("kind") == "bank"]
+    if banking:
+        st.info("本次有财报经原文识别为银行业务口径。工业流动性、贸易周转和OCF/利润等维度单独标为不适用；不等于数据缺失或经营异常。")
+        angles = [*((result.get("period_analysis") or {}).get("not_applicable") or []),
+                  *((((snapshot or {}).get("financial_interpretation") or {}).get("not_applicable")) or [])]
+        if angles:
+            with st.expander("银行口径下本次未采用的工业分析角度"):
+                st.dataframe([{"分析角度": item.get("title", ""), "适用性说明": item.get("reason", "")} for item in angles],
+                             hide_index=True, width="stretch")
     material_range = result.get("range_analysis") or {}
     if material_range:
         count = len(result.get("reports", [])) + len(result.get("supporting_reports", []))
@@ -938,7 +950,9 @@ def _financial_results(result, key, documents=None, *, snapshot=None):
                 for gap in period["gaps"]:
                     st.write(gap.get("angle", "分析角度") + "：" + gap.get("reason", ""))
                 st.caption("补充同期间季报或完整年度材料后，可新建分析；原有历史结果继续保留。")
-    conclusions = result.get("conclusions", [])
+    reports = {report.get("document_id"): report for report in result.get("reports", [])}
+    conclusions = [row for row in result.get("conclusions", [])
+                   if not financial_card_not_applicable(reports.get(row.get("document_id"), {}), row)]
     labels = {"已确认变化": "confirmed_change", "可能变化／待核": "possible_change", "未变化对照": "unchanged"}
     counts = {label: sum(c.get("category", "possible_change") == value for c in conclusions) for label, value in labels.items()}
     category_key = key + "-financial-category"
@@ -969,6 +983,11 @@ def _financial_results(result, key, documents=None, *, snapshot=None):
     if not selected:
         st.info("本次没有该分类下的财报结论。请结合下面的分析维度与缺口查看。")
     for number, report in enumerate(result.get("reports", [])):
+        projection = report_views[report.get("document_id")]
+        if projection["not_applicable"]:
+            st.caption(format_document(report.get("document_id"), context)
+                + f"：{len(projection['dimensions'])}项适用维度另核，{len(projection['not_applicable'])}项工业维度不适用；"
+                  f"原始{projection['original_count']}项维度及原格保留于JSON底稿。")
         panel = st.expander("财报阅读、财务指标、附注与原格 · " + format_document(report.get("document_id") or report.get("filing_id"), context),
             key=key + f"-financial-detail-{number}", on_change="rerun")
         if not panel.open:
@@ -979,8 +998,11 @@ def _financial_results(result, key, documents=None, *, snapshot=None):
                 value = row.get("result", {})
                 st.write(value.get("conclusion", ""))
                 st.caption(value.get("basis", ""))
-            dimensions = report.get("dimensions") or analysis.get("dimensions") or {}
-            for row in dimensions.get("dimensions", []):
+            if projection["not_applicable"]:
+                with st.expander("不适用的工业维度（不计为数据缺口）"):
+                    st.dataframe([{"维度": item["title"], "状态": "不适用", "原因": item["reason"]}
+                                  for item in projection["not_applicable"]], hide_index=True, width="stretch")
+            for row in projection["dimensions"]:
                 st.markdown("**" + row.get("name", "财务维度") + "**")
                 st.write(row.get("conclusion", ""))
                 st.caption(format_formula(row.get("formula", "")))

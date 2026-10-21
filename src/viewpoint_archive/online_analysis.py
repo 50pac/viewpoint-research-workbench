@@ -28,7 +28,7 @@ from .company_sources import (
     verify_local_material,
 )
 from .domain import DocumentMeta
-from .limits import MAX_BATCH_BYTES, hash_file, validate_file_size
+from .limits import MAX_BATCH_BYTES, MAX_FILE_BYTES, hash_file, validate_file_size
 from .material_selection import (
     FINANCIAL_COMPARISON_TYPES,
     MAX_RANGE_FINANCIAL,
@@ -250,7 +250,45 @@ class OnlineAnalysisManager:
     def get(self, identifier):
         with self.archive._db() as db:
             row = db.execute("SELECT value FROM online_analysis_jobs WHERE id=?", (identifier,)).fetchone()
-        return json.loads(row[0]) if row else None
+        job = json.loads(row[0]) if row else None
+        if job:
+            for material in job.get("materials", []):
+                if material.get("status") == "failed" and not material.get("path"):
+                    self._saved_failed_original(job, material)
+        return job
+
+    def _saved_failed_original(self, job, material):
+        """Recover an inspection reference, never promote a failed verification.
+
+        The downloader saves the PDF and sidecar before metadata verification.
+        Older queue errors lost that reference. Reads may project it without
+        rewriting history; explicit retries can persist it with their progress.
+        File integrity is checked again before download/ingest, not on polling.
+        """
+        from .company_sources import _source_version
+        try:
+            candidate = Candidate(**material["candidate"])
+            version = _source_version(candidate)
+            key = hashlib.sha256(json.dumps(version, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32]
+            legacy = hashlib.sha256(candidate.id.encode()).hexdigest()[:32]
+            directory = Path(self.archive.root) / "online-sources"
+            for suffix in dict.fromkeys((key, legacy)):
+                path, record_path = directory / f"source-{suffix}.pdf", directory / f"source-{suffix}.json"
+                if not record_path.is_file() or record_path.stat().st_size > 8 * 1024 * 1024:
+                    continue
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                if (not isinstance(record, dict) or not isinstance(record.get("candidate"), dict)
+                        or _source_version(record["candidate"]) != version
+                        or not re.fullmatch(r"[a-f0-9]{64}", str(record.get("sha256") or ""))
+                        or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES):
+                    continue
+                material.update(path=path.resolve().relative_to(Path(self.archive.root).resolve()).as_posix(),
+                    bytes=path.stat().st_size, original_reference_recovered=True,
+                    provenance={**record, "online_analysis_id": job["id"], "candidate_id": candidate.id,
+                                "source_reference_status": "saved_unverified"})
+                return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return  # No other cached candidate is substituted for this selection.
 
     def jobs(self, company=None, mode=None):
         with self.archive._db() as db:
@@ -714,6 +752,8 @@ class OnlineAnalysisManager:
             raise
         except Exception as error:
             material.update(status="failed", message=str(error))
+            if not material.get("path"):
+                self._saved_failed_original(job, material)
             material.setdefault("failures", []).append({"at": _now(), "attempt": job["attempt"], "message": str(error)})
             self._event(job, "候选资料未就绪", f"《{candidate.title}》：{error}。将检查其余合格候选。")
             return None

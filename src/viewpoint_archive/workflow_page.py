@@ -362,6 +362,9 @@ def _automatic_material_progress(archive, company, mode, store, key):
             candidate = material.get("candidate") or {}
             if candidate.get("source_url"):
                 st.link_button("查看来源 · " + str(candidate.get("title") or "原文"), candidate["source_url"])
+            if material.get("path") and st.checkbox("复核已保存原件 · " + str(candidate.get("title") or "原文"),
+                    key=key + "-saved-original-" + str(candidate.get("id") or "unknown")):
+                _online_saved_original(archive, material)
     if run_id:
         if draft.get("auto_open_online_job") == selected and _company_selection_confirmed(company, store):
             store.save(key, auto_open_online_job=None, progress_run=run_id, selected_run=run_id)
@@ -377,7 +380,7 @@ def _automatic_material_progress(archive, company, mode, store, key):
         store.save(key, auto_open_online_job=None)
         st.rerun()
     explicit_selection = "selected_candidates" in (job.get("spec") or {})
-    retryable = job.get("status") in {"failed", "cancelled", "interrupted", "blocked"}
+    retryable = job.get("status") in {"failed", "cancelled", "interrupted"}
     if retryable and not explicit_selection:
         st.caption("这份历史任务使用旧版自动选材方式。重新分析请回到新建分析，先搜索清单并勾选资料；历史记录与已保存原件继续保留。")
     if right.button("重试本次联网取材", disabled=not retryable or not explicit_selection, key=key + "-online-retry") and explicit_selection:
@@ -412,6 +415,7 @@ def _online_date_confirmation(manager, job, store, key):
         "原文核实日期": row["verified_date"], "日期依据": row.get("basis") or "已核验原文"}
         for row in corrections], hide_index=True, width="stretch")
     st.caption("确认后会新建任务并记录日期调整依据；这份失败记录、原选材范围和原件继续保留，可随时回查。")
+    st.caption("普通重试会保留原选材日期，不会自动接受这项差异；请使用下方日期确认按钮继续。")
     if st.button("确认采用原文日期并继续", key=key + "-online-confirm-dates",
                  help="一次确认上表所列原文日期，并使用已保存的原件继续分析。"):
         try:
@@ -423,6 +427,30 @@ def _online_date_confirmation(manager, job, store, key):
             st.rerun()
         except Exception as exc:
             st.error(f"原文日期确认未能完成：{exc}。未覆盖原任务，可稍后重试。")
+
+
+def _online_saved_original(archive, material):
+    """An explicit inspection action, outside the lightweight polling path."""
+    import re
+
+    from .limits import MAX_FILE_BYTES, hash_file
+    try:
+        root = Path(archive.root).resolve()
+        path = (root / material["path"]).resolve()
+        if (path.suffix.lower() != ".pdf" or not any(path.is_relative_to(root / folder)
+                for folder in ("sources", "online-sources")) or not path.is_file()
+                or path.stat().st_size > MAX_FILE_BYTES):
+            raise ValueError("保存的PDF位置或大小不符合原件记录")
+        digest = (material.get("provenance") or {}).get("sha256") or material.get("sha256")
+        if not digest or hash_file(path) != digest:
+            raise ValueError("保存的PDF与记录指纹不一致，请重新取得原件")
+        st.caption("原始PDF仅供人工复核；保存和下载不表示公司、券商、日期或内容已全部核实，未就绪材料不会进入分析。")
+        title = str((material.get("candidate") or {}).get("title") or "已保存原件")
+        filename = re.sub(r'[\\/:*?"<>|\r\n]', "_", title)[:120] + ".pdf"
+        st.download_button("下载已保存原始PDF", path.read_bytes(), file_name=filename, mime="application/pdf",
+                           key="online-original-" + str((material.get("candidate") or {}).get("id") or digest), on_click="ignore")
+    except (OSError, ValueError, KeyError) as error:
+        st.warning("这份已保存原件暂不能下载：" + str(error) + "。原失败记录保留，可稍后重试。")
 
 
 def _material_preferences(draft):

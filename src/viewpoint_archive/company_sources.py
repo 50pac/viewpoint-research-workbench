@@ -100,6 +100,43 @@ class Candidate:
     short_name: str = ""
     recommended_pair_id: str = ""
     source_code: str = ""
+    # Point-in-time version dates derived from the same listing (evidence-gap fill).
+    first_announced_at: str = ""
+    corrected_at: str = ""
+
+
+def link_filing_versions(items):
+    """Link 更新后/修订版 full texts to their original within one listing.
+
+    A revision inherits the original's first announcement date; the original
+    records the earliest later revision as its correction date.  Only dates
+    the listing itself shows are used, so no extra network request is made.
+    """
+    from dataclasses import replace
+
+    from .temporal_material_plan import REVISION_PATTERN, filing_period
+
+    def key(item):
+        return filing_period(item.title, item.period) if "摘要" not in item.title else None
+
+    originals, revisions = {}, {}
+    for item in items:
+        period = key(item)
+        if period:
+            (revisions if REVISION_PATTERN.search(item.title) else originals).setdefault(period, []).append(item.published_at)
+    linked = []
+    for item in items:
+        period = key(item)
+        if not period:
+            linked.append(item)
+        elif REVISION_PATTERN.search(item.title):
+            earlier = [day for day in originals.get(period, []) if day <= item.published_at]
+            linked.append(replace(item, first_announced_at=min(earlier, default=item.published_at),
+                                  corrected_at=item.published_at))
+        else:
+            later = [day for day in revisions.get(period, []) if day > item.published_at]
+            linked.append(replace(item, first_announced_at=item.published_at, corrected_at=min(later, default="")))
+    return linked
 
 
 @dataclass
@@ -449,7 +486,7 @@ class MaterialDiscovery:
                 break
         if len(items) > limit or (data.get("hasMore") and (page == 4 or len(items) >= limit)):
             warnings.append(f"候选最多展示 {limit} 份，请缩小日期范围查找其余资料")
-        return DiscoveryResult(items[:limit], list(dict.fromkeys(warnings)))
+        return DiscoveryResult(link_filing_versions(items[:limit]), list(dict.fromkeys(warnings)))
 
     def _reports(self, client, company, start, end, limit) -> DiscoveryResult:
         data = _query_json(client, "GET", REPORTS_URL, params={

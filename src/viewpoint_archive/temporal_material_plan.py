@@ -8,6 +8,9 @@ from __future__ import annotations
 import re
 from datetime import date
 
+# A later full-text version of the same filing (更新后 / 修订版 / 更正后).
+REVISION_PATTERN = re.compile(r"[（(]\s*(?:更新后|修订版|修订稿|更正后|修订后|更新版)\s*[)）]")
+
 
 def filing_period(title, period=""):
     text = str(title) + " " + str(period)

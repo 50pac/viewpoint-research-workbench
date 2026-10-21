@@ -23,8 +23,9 @@ REPORTS = {"report-a": ("某证券｜铜陵有色2025年三季报点评：铜价
 FILINGS = [
     {"id": "filing-2025h1", "kind": "disclosure", "title": "铜陵有色2025年半年度报告", "published_at": "2025-08-20"},
     {"id": "filing-2025q3", "kind": "disclosure", "title": "铜陵有色2025年第三季度报告", "published_at": "2025-10-28"},
-    {"id": "filing-2025fy", "kind": "disclosure", "title": "铜陵有色2025年年度报告", "published_at": "2026-03-28",
-     "corrected_at": "2026-04-10"},
+    {"id": "filing-2025fy", "kind": "disclosure", "title": "铜陵有色2025年年度报告", "published_at": "2026-03-28"},
+    # A corrected full text published before report B: preferred over the original.
+    {"id": "filing-2025fy-rev", "kind": "disclosure", "title": "铜陵有色2025年年度报告（更新后）", "published_at": "2026-04-10"},
     {"id": "filing-2026q1", "kind": "disclosure", "title": "铜陵有色2026年第一季度报告", "published_at": "2026-04-28"},
     # Announced after both reports: must never be suggested.
     {"id": "filing-2026h1", "kind": "disclosure", "title": "铜陵有色2026年半年度报告", "published_at": "2026-08-25"},
@@ -62,5 +63,5 @@ if __name__ == "__main__":
     print(json.dumps({"label": "FIXTURE（形状对齐铜陵 4/18 一致、14/18 依据不足；非真实模型运行）",
                       "before": {k: before[k] for k in ("supported", "contradicted", "insufficient", "total", "insufficient_ratio", "reasons")},
                       "after_projection": {k: after[k] for k in ("insufficient", "pending", "insufficient_ratio")},
-                      "gaps": [{k: g[k] for k in ("label", "first_announced_at", "corrected_at", "earliest_report_published_at", "unlock_count")}
+                      "gaps": [{k: g[k] for k in ("title", "first_announced_at", "available_at", "earliest_report_published_at", "unlock_count", "note")}
                                for g in result["gaps"]]}, ensure_ascii=False, indent=2))

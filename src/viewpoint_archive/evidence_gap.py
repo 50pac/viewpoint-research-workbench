@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 
 from .material_selection import material_row
-from .temporal_material_plan import filing_period, period_end
+from .temporal_material_plan import REVISION_PATTERN, filing_period, period_end
 
 SCHEMA_VERSION = "evidence-gap-fill-v1"
 KIND_LABELS = {"Q1": "第一季度报告", "H1": "半年度报告", "Q3": "第三季度报告", "FY": "年度报告"}
@@ -44,11 +44,22 @@ class AtomicClaim:
     required: tuple[tuple[int, str], ...] = ()
 
 
+
+
 @dataclass(frozen=True)
 class FilingVersion:
+    """One file of a filing.  ``available_at`` is when *this* text became public.
+
+    ``first_announced_at`` is the period's first announcement (equal to
+    ``available_at`` for an original); ``corrected_at`` on an original records
+    when a corrected text replaced it.  Point-in-time use depends only on
+    ``available_at``: a corrected text published after a report never serves
+    as that report's evidence, even though the period was first announced earlier.
+    """
     filing_id: str
     title: str
     period: tuple[int, str]
+    available_at: date
     first_announced_at: date
     corrected_at: date | None = None
     selected: bool = False
@@ -59,11 +70,13 @@ class FilingVersion:
     def label(self):
         return f"{self.period[0]}年{KIND_LABELS[self.period[1]]}"
 
-    def effective_at(self, cutoff):
-        """Point-in-time: a correction counts only if it, too, preceded the cutoff."""
-        if self.corrected_at and self.corrected_at < cutoff:
-            return self.corrected_at
-        return self.first_announced_at
+    @property
+    def is_revision(self):
+        return self.available_at > self.first_announced_at
+
+    def superseded_before(self, cutoff):
+        """An original whose correction was already public at the cutoff."""
+        return not self.is_revision and bool(self.corrected_at) and self.corrected_at < cutoff
 
 
 @dataclass
@@ -74,12 +87,14 @@ class GapItem:
     filing_id: str
     title: str
     first_announced_at: str
+    available_at: str
     corrected_at: str | None
     earliest_report_published_at: str
     unlocks_claim_ids: list[str] = field(default_factory=list)
     unlock_count: int = 0
-    # Only claims whose report postdates this filing's (corrected) announcement are unlocked.
+    # Only claims whose report postdates this file's own publication are unlocked.
     pit_ok: bool = True
+    note: str = ""
 
 
 def parse_claim_period(value):
@@ -111,7 +126,9 @@ def decompose_claims(cross_validation, documents=None, company=""):
     claims = []
     for row in (cross_validation or {}).get("rows", []):
         report = documents.get(row.get("report_document_id"))
-        published = row.get("report_cutoff") or (str(report.meta.published_at) if report else "")
+        # Rows record "未记录" when the report date was unknown; fall back to the document.
+        published = row.get("report_cutoff") if _date(row.get("report_cutoff")) else (
+            str(report.meta.published_at) if report and report.meta.published_at else "")
         claims.append(AtomicClaim(
             claim_id=f"{row.get('finding_id', '')}:{row.get('side', '')}",
             report_document_id=str(row.get("report_document_id") or ""),
@@ -135,28 +152,46 @@ def filing_versions(candidates, selected_ids=(), verified_ids=None):
     """Normalize declared filings; undated, conflicted or summary versions are dropped.
 
     ``verified_ids`` are the filings the explained verdict used; by default the
-    current selection.
+    current selection.  Versions of one period are linked: a revision title
+    inherits the original's first announcement date, and the original records
+    the earliest later revision as its correction date unless the listing
+    already carries ``first_announced_at`` / ``corrected_at``.
     """
     selected_ids = set(selected_ids)
     verified_ids = selected_ids if verified_ids is None else set(verified_ids)
-    result = []
+    rows = []
     for candidate in candidates:
         row = material_row(candidate)
-        if row.get("kind", "disclosure") != "disclosure" or row.get("date_conflict"):
+        if row.get("kind", "disclosure") != "disclosure" or row.get("date_conflict") or "摘要" in str(row.get("title", "")):
             continue
         period = filing_period(row.get("title", ""), row.get("period", ""))
-        announced = _date(row.get("first_announced_at") or row.get("published_at"))
-        if not period or not announced or period_end(period) >= announced:
+        available = _date(row.get("published_at"))
+        if not period or not available or period_end(period) >= available:
             continue
-        result.append(FilingVersion(row["id"], str(row.get("title", "")), period, announced,
-                                    _date(row.get("corrected_at")), row["id"] in selected_ids,
-                                    row["id"] in verified_ids))
+        rows.append((row, period, available, bool(REVISION_PATTERN.search(str(row.get("title", ""))))))
+    originals = {}
+    for row, period, available, revision in rows:
+        if not revision:
+            originals.setdefault(period, []).append(available)
+    revisions = {}
+    for row, period, available, revision in rows:
+        if revision:
+            revisions.setdefault(period, []).append(available)
+    result = []
+    for row, period, available, revision in rows:
+        first = _date(row.get("first_announced_at")) or (
+            min((day for day in originals.get(period, []) if day <= available), default=available) if revision else available)
+        later = [day for day in revisions.get(period, []) if day > available]
+        corrected = _date(row.get("corrected_at")) or (available if revision else min(later, default=None))
+        result.append(FilingVersion(row["id"], str(row.get("title", "")), period, available, min(first, available),
+                                    corrected, row["id"] in selected_ids, row["id"] in verified_ids))
     return result
 
 
 def _usable(version, claim):
+    """Point-in-time: only text that was public strictly before the report's publication."""
     cutoff = _date(claim.report_published_at)
-    return bool(cutoff) and version.first_announced_at < cutoff and version.effective_at(cutoff) < cutoff
+    return bool(cutoff) and version.available_at < cutoff
 
 
 def tag_claim(claim, versions):
@@ -201,6 +236,16 @@ def tag_claim(claim, versions):
     return tags
 
 
+def _version_note(version, cutoff):
+    if version.is_revision:
+        return f"更正后版本，{version.available_at} 公开，早于研报；该期首次公告 {version.first_announced_at}。"
+    if version.superseded_before(cutoff):
+        return f"该期 {version.corrected_at} 已有更正版本早于研报，但候选中未列出；建议同时找更正后全文。"
+    if version.corrected_at:
+        return f"更正版本 {version.corrected_at} 晚于研报发布，按当时可见的原始版本核验。"
+    return ""
+
+
 def suggest_gaps(claims, versions):
     """FLARE-style back-derivation: missing filing periods ranked by claims they could unlock."""
     by_period = {}
@@ -214,21 +259,26 @@ def suggest_gaps(claims, versions):
     items = []
     for period, needing in by_period.items():
         options = [v for v in versions if v.period == period and not v.selected]
-        # Nearest same-type version: the latest one usable by the most claims.
-        ranked = sorted(options, key=lambda v: (sum(_usable(v, c) for c in needing), v.first_announced_at), reverse=True)
-        if not ranked:
-            continue
-        chosen = ranked[0]
-        unlocked = [c.claim_id for c in needing if _usable(chosen, c)]
-        if not unlocked:
-            continue
-        earliest = min(_date(c.report_published_at) for c in needing if c.claim_id in unlocked)
-        items.append(GapItem(gap_id=f"gap-{period[0]}{period[1]}", period=f"{period[0]}{period[1]}",
-            label=chosen.label, filing_id=chosen.filing_id, title=chosen.title,
-            first_announced_at=str(chosen.first_announced_at),
-            corrected_at=str(chosen.corrected_at) if chosen.corrected_at else None,
-            earliest_report_published_at=str(earliest), unlocks_claim_ids=unlocked,
-            unlock_count=len(unlocked), pit_ok=all(_usable(chosen, c) for c in needing if c.claim_id in unlocked)))
+        # Point-in-time "as known then": each claim takes the latest text public before
+        # its own report, so reports with different dates may need different versions.
+        by_version = {}
+        for claim in needing:
+            usable = [v for v in options if _usable(v, claim)]
+            if usable:
+                best = max(usable, key=lambda v: (v.available_at, v.filing_id))
+                by_version.setdefault(best, []).append(claim)
+        ranked = sorted(by_version.items(), key=lambda pair: (len(pair[1]), pair[0].available_at), reverse=True)
+        for index, (chosen, unlocked) in enumerate(ranked):
+            earliest = min(_date(c.report_published_at) for c in unlocked)
+            items.append(GapItem(
+                gap_id=f"gap-{period[0]}{period[1]}" + (f"-{index + 1}" if index else ""),
+                period=f"{period[0]}{period[1]}", label=chosen.label, filing_id=chosen.filing_id,
+                title=chosen.title, first_announced_at=str(chosen.first_announced_at),
+                available_at=str(chosen.available_at),
+                corrected_at=str(chosen.corrected_at) if chosen.corrected_at else None,
+                earliest_report_published_at=str(earliest), unlocks_claim_ids=[c.claim_id for c in unlocked],
+                unlock_count=len(unlocked), pit_ok=all(_usable(chosen, c) for c in unlocked),
+                note=_version_note(chosen, earliest)))
     # Most claims unlocked first, then the nearest (latest) accounting period.
     return sorted(items, key=lambda item: (item.unlock_count, item.period[:4], "Q1H1Q3FY".find(item.period[4:])),
                   reverse=True)
@@ -284,7 +334,85 @@ def apply_confirmation(selected_ids, gaps, accepted_gap_ids, *, maximum=None, de
         if item["filing_id"] not in selected:
             selected.append(item["filing_id"])
         decisions.append({"gap_id": gap_id, "filing_id": item["filing_id"], "action": "add",
-                          "decided_at": decided_at, "source": "补齐建议（用户确认）"})
+                          "decided_at": decided_at, "source": CONFIRMATION_SOURCE,
+                          "title": item["title"], "period": item["period"],
+                          "first_announced_at": item["first_announced_at"],
+                          "available_at": item.get("available_at") or item["first_announced_at"],
+                          "report_published_at": item["earliest_report_published_at"],
+                          "unlock_count": item["unlock_count"]})
     if maximum is not None and len(selected) > maximum:
         raise ValueError(f"补入后共 {len(selected)} 份财报，超过本次上限 {maximum} 份；请先取消部分财报或只补入部分建议。")
     return selected, decisions
+
+
+CONFIRMATION_SOURCE = "补齐建议（用户确认）"
+CONFIRMATION_FIELDS = ("title", "period", "first_announced_at", "available_at", "report_published_at",
+                       "unlock_count", "decided_at", "source")
+
+
+def confirmations_for(decisions, selected_ids):
+    """The audit record for a submission: confirmed additions that are still selected."""
+    selected_ids = set(selected_ids)
+    latest = {}
+    for decision in decisions or []:
+        latest[decision.get("filing_id")] = decision  # an undo after an add cancels it
+    return normalize_confirmations([row for identifier, row in latest.items()
+                                    if row.get("action") == "add" and identifier in selected_ids])
+
+
+def normalize_confirmations(value):
+    """Bounded, display-only record carried in the analysis specification."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 14:
+        raise ValueError("补齐确认记录须为不超过十四项的清单")
+    result = []
+    for row in value:
+        if not isinstance(row, dict):
+            raise ValueError("补齐确认记录格式无效")
+        item = {key: row.get(key, "") for key in CONFIRMATION_FIELDS}
+        if type(item["unlock_count"]) is not int or not 0 <= item["unlock_count"] <= 10000:
+            raise ValueError("补齐确认记录的预计条数无效")
+        for key in CONFIRMATION_FIELDS:
+            if key != "unlock_count" and (not isinstance(item[key], str) or len(item[key]) > 500):
+                raise ValueError("补齐确认记录字段无效")
+        for key in ("first_announced_at", "available_at", "report_published_at"):
+            if not _date(item[key]):
+                raise ValueError("补齐确认记录日期无效")
+        if not item["available_at"] < item["report_published_at"]:
+            raise ValueError("补齐确认的财报须早于研报发布日公开")
+        result.append(item)
+    return result
+
+
+def snapshot_reasons(snapshot):
+    """Reason tags reproducible from a saved result alone (used by every export format).
+
+    Only the filings that result used are known here, so a missing period is
+    reported as 缺材料 without claiming whether a candidate exists.
+    """
+    cross = snapshot.get("cross_validation") or {}
+    if not cross.get("rows"):
+        return {}
+    spec = snapshot.get("analysis_spec") or {}
+    sources = snapshot.get("sources") or {}
+    used = [*spec.get("financial_document_ids", []), *spec.get("supporting_document_ids", [])]
+    rows = [{"id": key, "kind": (sources.get(key) or {}).get("kind", "disclosure"), "title": (sources.get(key) or {}).get("title", ""),
+             "published_at": (sources.get(key) or {}).get("published_at") or ""} for key in used]
+    claims = decompose_claims(cross, company=(snapshot.get("company") or {}).get("name", ""))
+    versions = filing_versions(rows, selected_ids=used)
+    return {tag["claim_id"]: tag for tag in (tag_claim(claim, versions) for claim in claims)}
+
+
+def reason_text(tag):
+    if not tag or not tag.get("insufficient_reason"):
+        return ""
+    missing = "、".join(tag.get("missing_periods") or [])
+    if tag["insufficient_reason"] == "missing_filing":
+        return "依据不足原因：" + REASONS["missing_filing"] + (f"（缺 {missing} 财报）" if missing else "")
+    return "依据不足原因：" + REASONS[tag["insufficient_reason"]] + "。" + tag.get("detail", "")
+
+
+def confirmation_text(row):
+    return (f"用户确认补入《{row['title']}》（报告期 {row['period']}，本版本公开 {row['available_at']}，"
+            f"早于研报发布 {row['report_published_at']}；预计多验证 {row['unlock_count']} 条；确认于 {row['decided_at'] or '未记录'}）。")

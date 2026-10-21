@@ -61,12 +61,52 @@ def test_point_in_time_never_suggests_filing_announced_on_or_after_report_date()
     assert suggest_gaps(claims(row("f2", "insufficient", period="2026Q1", cutoff="2026-11-05")), versions) == []
 
 
-def test_correction_after_cutoff_falls_back_to_original_and_correction_before_is_used():
-    rows = [{**FILINGS[1], "corrected_at": "2026-12-30"}]
-    (version,) = filing_versions(rows)
+def test_revision_is_used_only_when_its_own_text_preceded_the_report():
+    rows = FILINGS[:2] + [{"id": "q3-rev", "kind": "disclosure", "title": "铜陵有色2026年第三季度报告（更新后）",
+                           "published_at": "2026-11-20"}]
+    versions = {v.filing_id: v for v in filing_versions(rows)}
     from datetime import date
-    assert version.effective_at(date(2026, 11, 5)) == date(2026, 10, 28)
-    assert version.effective_at(date(2027, 1, 5)) == date(2026, 12, 30)
+    assert versions["q3-rev"].first_announced_at == date(2026, 10, 28) and versions["q3-rev"].is_revision
+    assert versions["q3"].corrected_at == date(2026, 11, 20)
+    early = suggest_gaps(claims(row("a", "insufficient", cutoff="2026-11-05")), list(versions.values()))
+    assert [(g.filing_id, "晚于研报发布" in g.note) for g in early] == [("q3", True)]
+    late = suggest_gaps(claims(row("b", "insufficient", cutoff="2026-12-01")), list(versions.values()))
+    assert late[0].filing_id == "q3-rev" and late[0].available_at == "2026-11-20"
+    assert late[0].first_announced_at == "2026-10-28"
+
+
+def test_listing_correction_without_revision_file_is_flagged():
+    rows = [{**FILINGS[1], "corrected_at": "2026-11-01"}]
+    (gap,) = suggest_gaps(claims(row("a", "insufficient", cutoff="2026-11-05")), filing_versions(rows))
+    assert gap.filing_id == "q3" and "候选中未列出" in gap.note
+
+
+def test_reports_with_different_dates_get_a_version_each():
+    rows = [FILINGS[0], {"id": "fy25-rev", "kind": "disclosure", "title": "铜陵有色2025年年度报告（修订版）",
+                         "published_at": "2026-05-10"}]
+    found = suggest_gaps(claims(row("early", "insufficient", period="2025", cutoff="2026-04-30"),
+                                row("late", "insufficient", period="2025", cutoff="2026-06-01")), filing_versions(rows))
+    assert sorted((g.filing_id, g.earliest_report_published_at) for g in found) == [
+        ("fy25", "2026-04-30"), ("fy25-rev", "2026-06-01")]
+    assert {g.gap_id for g in found} == {"gap-2025FY", "gap-2025FY-2"}
+    assert all(g.available_at < g.earliest_report_published_at for g in found)
+
+
+def test_abstracts_undated_and_unknown_report_dates_are_never_usable():
+    rows = [{"id": "abs", "kind": "disclosure", "title": "铜陵有色2026年第三季度报告摘要", "published_at": "2026-10-28"},
+            {"id": "nodate", "kind": "disclosure", "title": "铜陵有色2026年第三季度报告", "published_at": ""}]
+    assert filing_versions(rows) == []
+    (claim,) = claims(row("x", "insufficient", cutoff="未记录"))
+    assert claim.report_published_at == ""
+    assert suggest_gaps([claim], filing_versions(FILINGS)) == []
+
+
+def test_bank_and_insurer_filing_titles_parse_like_other_issuers():
+    rows = [{"id": "bank", "kind": "disclosure", "title": "招商银行股份有限公司2026年第三季度报告", "published_at": "2026-10-29"},
+            {"id": "h", "kind": "disclosure", "title": "中国平安2026年第三季度报告（H股公告）", "published_at": "2026-10-29"}]
+    assert [v.filing_id for v in filing_versions(rows)] == ["bank"]
+    (gap,) = suggest_gaps(claims(row("npl", "insufficient", metric="不良贷款率")), filing_versions(rows))
+    assert gap.filing_id == "bank"
 
 
 def test_nearest_same_type_version_and_ranking_by_unlocks():

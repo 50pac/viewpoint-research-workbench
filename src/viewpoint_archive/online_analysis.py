@@ -145,6 +145,10 @@ def _normalize(supplied):
                     if period_end(period) > published:
                         raise ValueError("勾选财报公开日期早于报告期结束日")
                 candidate_ids.add(candidate.id)
+                for field in ("first_announced_at", "corrected_at"):
+                    value = getattr(candidate, field)
+                    if value and (not isinstance(value, str) or date.fromisoformat(value) > end):
+                        raise ValueError("勾选候选资料的版本日期无效，请重新搜索确认")
                 explicit[kind].append(asdict(candidate))
         local = {}
         for key in ("financial_document_ids", "report_document_ids", "supporting_document_ids"):
@@ -179,6 +183,9 @@ def _normalize(supplied):
         if key in spec:
             normalized[key] = (str(end) if key == "material_end" else
                 starts["financial_start"] if key == "material_start" else spec[key])
+    if "evidence_gap_confirmations" in spec:
+        from .evidence_gap import normalize_confirmations
+        normalized["evidence_gap_confirmations"] = normalize_confirmations(spec["evidence_gap_confirmations"])
     if "parent_online_job_id" in spec or "date_confirmation" in spec:
         parent, confirmations = spec.get("parent_online_job_id"), spec.get("date_confirmation")
         required = {"candidate_id", "title", "listing_date", "verified_date", "basis"}
@@ -1090,7 +1097,8 @@ class OnlineAnalysisManager:
                     "mode": spec["mode"], "company": spec["company"], "cutoff": spec["cutoff"],
                     "financial_document_ids": financial, "report_document_ids": reports,
                     "supporting_document_ids": supporting,
-                    **{key: spec[key] for key in ("material_start", "material_end", "financial_comparison_type", "research_selection") if key in spec},
+                    **{key: spec[key] for key in ("material_start", "material_end", "financial_comparison_type", "research_selection",
+                                                  "evidence_gap_confirmations") if key in spec},
                     "online_acquisition": {"job_id": identifier,
                         "requested_financial_count": requested_financial,
                         "requested_report_count": requested_reports,

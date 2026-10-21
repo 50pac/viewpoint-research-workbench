@@ -86,7 +86,7 @@ def fact_statement_scope_gaps(point):
     gaps = []
     if re.search(r"预计|预期|有望|可能|拟|假设|如果|若(?!干)", cleaned):
         gaps.append("本条完整原文另含预测、条件或未实现事项，单一事实核查未证明这些表述。")
-    metrics = re.findall(r"扣非归母净利润|归母净利润|归母利润|营业总收入|营业收入|营收|收入|毛利率|净利率|经营(?:活动)?现金流(?:量净额)?|研发费用|销售费用|管理费用|财务费用|净利润|利润", statement)
+    metrics = re.findall(r"扣非归母净利润|归母净利润|归母利润|营业总收入|营业收入|营收|收入|毛利率|净利率|经营(?:活动)?现金流(?:量净额)?|研发费用|销售费用|管理费用|财务费用|净利润|利润|目标价|目前股价|总市值", statement)
     groups = {"收入" if m in {"营业总收入", "营业收入", "营收", "收入"} else
               "归母净利润" if m in {"归母净利润", "归母利润"} else m for m in metrics}
     if len(groups) > 1:

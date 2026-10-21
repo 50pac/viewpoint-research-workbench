@@ -2,6 +2,7 @@
 import pytest
 
 from viewpoint_archive.analysis_planning import SelectedExtraction, selected_extraction
+from viewpoint_archive.analysis_planning import fact_statement_scope_gaps
 
 
 @pytest.mark.parametrize("marker,period,expected", [
@@ -31,3 +32,10 @@ def test_selected_fact_keeps_explicit_fiscal_marker_without_backfilling_annual_b
     assert point["claim"]["period"] == expected
     assert point["quantity"] is None
     assert point["quote"] == {"document_id": "frozen-report", "page": 1, "text": text}
+
+
+def test_profit_fact_check_does_not_certify_a_cover_target_price_interleaved_in_the_same_statement():
+    statement = "归母净利润44.65亿元，同比 目标价（人民币）50.0 增长0.3%；"
+    point = {"claim": {"kind": "fact", "metric": "归母净利润"}, "statement": statement}
+    assert any("多个财务指标" in reason for reason in fact_statement_scope_gaps(point))
+    assert point["statement"] == statement

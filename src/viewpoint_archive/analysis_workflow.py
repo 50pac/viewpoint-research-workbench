@@ -284,6 +284,9 @@ def submit_analysis(archive, spec):
             budget_root = db.execute("SELECT budget_root FROM runs WHERE id=?", (spec["parent"],)).fetchone()[0]
         reports = spec["report_document_ids"]
         selected = spec["financial_document_ids"] + reports + spec["supporting_document_ids"]
+        from .analysis_deadlines import execution_time_plan
+        timeout_seconds, time_plan = execution_time_plan(spec, archive.documents(ids=selected), archive.timeout,
+            parent=archive.read(spec["parent"]) if spec.get("finding_id") else None)
         version = archive.read(spec["parent"]).get("result_version", 1) + 1 if spec["parent"] else 1
         snapshot = {"id": identifier, "status": "queued", "stage": "等待分析", "mode": spec["mode"],
             "company": spec["company"], "cutoff": spec["cutoff"], "analysis_spec": spec,
@@ -295,11 +298,13 @@ def submit_analysis(archive, spec):
             "model_new_attempts": 0, "model_cache_hits": 0, "model_cache_tasks": [],
             "budget_limit": model_attempt_limit(spec),
             "created_at": _now(), "model": archive.provider.model,
-            "timeout_seconds": archive.timeout * max(1, len(reports)),
+            "timeout_seconds": timeout_seconds,
             "alignment_strategy": archive.alignment_strategy, "source_ids": selected,
             "schema_version": 4, "viewpoint_contract": "atomic-v2", "pairing_rejections": [],
             "source_checks": [], "limitations": [], "stages": {}, "supersedes": None,
             "analysis_revision": analysis_revision()}
+        if time_plan is not None:
+            snapshot["execution_time_plan"] = time_plan
         if spec.get("legacy_workflow_compatibility"):
             snapshot["limitations"].append("本次沿用旧任务的全部选材、原件版本和截止日；混合期间财报按期间分组，全年与中期金额不直接计算同比。")
         if spec.get("online_acquisition"):
@@ -1073,6 +1078,9 @@ def work(archive, identifier, spec):
         snapshot["source_ids"] = list(docs)
         for document in docs.values():
             archive._check_source(document, identifier)
+        if spec["report_document_ids"]:
+            from .research_source_identity import build_source_identity_review
+            snapshot["research_source_identity_review"] = build_source_identity_review(docs, spec["report_document_ids"])
         snapshot["status"] = "running"
         archive._save(snapshot)
         if spec.get("finding_id"):
@@ -1099,8 +1107,6 @@ def work(archive, identifier, spec):
                 from .chart_financial_sources import prepare_chart_financial_sources
                 prepare_chart_financial_sources(archive, snapshot, spec, docs, checkpoint)
             docs = task_documents(snapshot, docs)
-            from .research_source_identity import build_source_identity_review
-            snapshot["research_source_identity_review"] = build_source_identity_review(docs, spec["report_document_ids"])
             archive._save(snapshot)
             checkpoint()
             if spec.get("research_submode") == "synthesis":

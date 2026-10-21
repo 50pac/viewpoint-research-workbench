@@ -84,7 +84,7 @@ Git 同步不是实时共同编辑：另一台设备必须先取得最新 `main`
 
 另一台设备先保留当前未提交改动，再获取远端、切换 `main` 并安全拉取最新版本；若发生分叉，保留双方提交并审查合并，不强制覆盖。随后按主支同步流程检查，在无运行任务时重启工作台。今后默认共同开发与问题检查以 `origin/main` 为准，临时工作分支完成后经检查集成回主支。
 
-归档分支保存源码和 Git 历史，原件及数据库依照相应私有 Release 快照恢复。当前瘦身后的运行资料仍使用 [maintenance-slim-20261020](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)，按清单只恢复运行资料，不用快照内的旧源码覆盖最新主支。本次分支调整没有再次清理或修改生产数据，也不会合并两台设备的 SQLite。
+归档分支保存源码和 Git 历史，原件及数据库依照相应私有 Release 快照恢复。主支集成时的瘦身运行资料保留在 [maintenance-slim-20261020](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)；其后完成联网修复、生产任务恢复及余额防护验收的完整资料见 [online-material-recovery-20261021](https://github.com/50pac/viewpoint-research-workbench/releases/tag/online-material-recovery-20261021)。按清单只恢复运行资料，不用快照内的旧源码覆盖最新主支。分支调整本身没有清理生产数据；后续新结果和修订保留各自历史，不合并两台设备的 SQLite。
 
 ## 资料库不能直接双机同步写入
 
@@ -109,14 +109,14 @@ Git 同步不是实时共同编辑：另一台设备必须先取得最新 `main`
 可先用 PowerShell 计算 ZIP 的指纹，与 Release 发布的 SHA256 记录逐字核对：
 
 ```powershell
-Get-FileHash -LiteralPath "D:\Downloads\workbench-full-snapshot-20261019.zip" -Algorithm SHA256
+Get-FileHash -LiteralPath "D:\Downloads\workbench-runtime-online-20261021.zip" -Algorithm SHA256
 ```
 
 在项目根目录执行：
 
 ```powershell
-.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-full-snapshot-20261019.zip" --project . --verify-only
-.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-full-snapshot-20261019.zip" --project .
+.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-runtime-online-20261021.zip" --project . --verify-only
+.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-runtime-online-20261021.zip" --project .
 ```
 
 ZIP 内的 `snapshot-manifest.json` 逐项记录路径、字节数、SHA256 及类别。恢复时完全相同的文件跳过；现有内容不同则拒绝覆盖。这种拒绝通常表示接收目录已有自己的资料或版本不同，应先保留现有目录，在另一个新克隆目录恢复并核对两套历史。不要直接替换数据库、删除日志或绕过校验。

@@ -1,0 +1,496 @@
+{
+  "verified_at": "2026-10-21T14:42:48.158378+08:00",
+  "implementation_commits": {
+    "online": "09d5203",
+    "download_label": "eea690e",
+    "balance_guard": "65cc27e"
+  },
+  "company": "铜陵有色金属集团股份有限公司",
+  "code": "000630",
+  "root_causes": [
+    "同一财报本地与网上同时勾选，原件已就绪却被去重计数误判为缺件",
+    "转载目录日期与原文报告日不同，原流程要求重确认却缺少接续入口"
+  ],
+  "source_protection": [
+    "同源原件复核后只分析一次，保留网上候选与本地文档对应关系",
+    "明确确认原文日期后派生幂等新任务，原失败任务不变",
+    "成文日与可证实公开日分开，资料资格和因果证据各按正确时间约束",
+    "更正标题或版本声明变化重新取材，保留旧原件，异版本不共用缓存",
+    "已知期末余额不参与季度流量与累计差分，原格仍保留"
+  ],
+  "production_recovery": {
+    "scope": "One selected failed online financial job recovered through UI; original rows/specs/budgets and original PDFs compared against explicit before receipt",
+    "passed": true,
+    "checks": {
+      "attempts_existing_rows_unchanged": true,
+      "documents_existing_rows_unchanged": true,
+      "events_existing_rows_unchanged": true,
+      "history_retention_hidden_existing_rows_unchanged": true,
+      "legacy_analysis_index_existing_rows_unchanged": true,
+      "lookups_existing_rows_unchanged": true,
+      "material_jobs_existing_rows_unchanged": true,
+      "reading_records_existing_rows_unchanged": true,
+      "runs_existing_rows_unchanged": true,
+      "snapshots_existing_rows_unchanged": true,
+      "documents_no_unexpected_new_rows": true,
+      "reading_records_no_unexpected_new_rows": true,
+      "attempts_no_unexpected_new_rows": true,
+      "lookups_no_unexpected_new_rows": true,
+      "material_jobs_no_unexpected_new_rows": true,
+      "legacy_analysis_index_no_unexpected_new_rows": true,
+      "history_retention_hidden_no_unexpected_new_rows": true,
+      "only_target_online_job_mutated": true,
+      "target_spec_raw_bytes_unchanged": true,
+      "target_events_preserved_as_prefix": true,
+      "target_one_retry_attempt": true,
+      "target_completed": true,
+      "exactly_one_new_financial_run": true,
+      "prior_run_specs_and_budgets_unchanged": true,
+      "all_pinned_files_still_match": true,
+      "registered_original_set_unchanged": true,
+      "no_active_tasks": true,
+      "sqlite_integrity_ok": true,
+      "verifier_no_database_changes": true,
+      "events_new_rows_belong_only_to_recovery_run": true,
+      "snapshots_new_rows_belong_only_to_recovery_run": true,
+      "same_unique_selected_local_materials_only": true,
+      "financial_mode_and_company_preserved": true,
+      "recovered_run_completed": true,
+      "no_model_attempts_or_lookup_budget_added": true,
+      "pdf_original_directory_has_no_new_duplicates_or_changed_bytes": true
+    },
+    "changes": {
+      "attempts": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "documents": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "events": {
+        "added": [
+          "[18921]",
+          "[18922]"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "history_retention_hidden": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "legacy_analysis_index": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "lookups": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "material_jobs": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "online_analysis_jobs": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "[\"f7a9c74caefa4582b929ad7c35dadf26\"]"
+        ]
+      },
+      "reading_records": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "runs": {
+        "added": [
+          "[\"f73c94e5c58743b7b59b846fc62d69f3\"]"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "snapshots": {
+        "added": [
+          "[263]",
+          "[264]",
+          "[265]",
+          "[266]",
+          "[267]",
+          "[268]",
+          "[269]",
+          "[270]"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "sqlite_sequence": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "1",
+          "2"
+        ]
+      },
+      "workflow_drafts": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "[\"global\"]",
+          "[\"workflow-d823eff05534928d0695dd25\"]"
+        ]
+      },
+      "workflow_index_state": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      }
+    },
+    "recovered_run": {
+      "run_id": "f73c94e5c58743b7b59b846fc62d69f3",
+      "status": "completed",
+      "errors": [],
+      "source_ids": [
+        "eba3b85a668b20d2056b8620",
+        "f26def31c46999ebd05e004f"
+      ],
+      "elapsed_seconds": 67.562,
+      "financial_report_count": 2,
+      "financial_conclusion_count": 63
+    },
+    "presentation_changes_reported_separately": {
+      "workflow_drafts": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "[\"global\"]",
+          "[\"workflow-d823eff05534928d0695dd25\"]"
+        ]
+      },
+      "workflow_index_state": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "sqlite_sequence": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "1",
+          "2"
+        ]
+      }
+    }
+  },
+  "balance_revision": {
+    "passed": true,
+    "checks": {
+      "attempts_old_rows_unchanged": true,
+      "attempts_no_extra_rows": true,
+      "documents_old_rows_unchanged": true,
+      "documents_no_extra_rows": true,
+      "events_old_rows_unchanged": true,
+      "history_retention_hidden_old_rows_unchanged": true,
+      "history_retention_hidden_no_extra_rows": true,
+      "legacy_analysis_index_old_rows_unchanged": true,
+      "legacy_analysis_index_no_extra_rows": true,
+      "lookups_old_rows_unchanged": true,
+      "lookups_no_extra_rows": true,
+      "material_jobs_old_rows_unchanged": true,
+      "material_jobs_no_extra_rows": true,
+      "online_analysis_jobs_old_rows_unchanged": true,
+      "online_analysis_jobs_no_extra_rows": true,
+      "reading_records_old_rows_unchanged": true,
+      "reading_records_no_extra_rows": true,
+      "runs_old_rows_unchanged": true,
+      "snapshots_old_rows_unchanged": true,
+      "sqlite_sequence_no_extra_rows": true,
+      "workflow_drafts_no_extra_rows": true,
+      "workflow_index_state_no_extra_rows": true,
+      "exactly_one_child_run": true,
+      "old_specs_budgets_unchanged": true,
+      "all_files_match_pins": true,
+      "registered_originals_unchanged": true,
+      "no_active_jobs": true,
+      "integrity_ok": true,
+      "snapshots_new_rows_child_only": true,
+      "events_new_rows_child_only": true,
+      "no_model_or_lookup_entries": true,
+      "parent_link_preserved": true,
+      "same_selected_sources": true,
+      "child_complete": true,
+      "old_balance_rows_still_frozen": true,
+      "new_series_excludes_cash_equivalents": true,
+      "replay_f73c94e5c58743b7b59b846fc62d69f3": true,
+      "replay_41d0e421c128423a954805ac64c54cc0": true,
+      "sourcecells_all_exactly_retained": true,
+      "normal_flows_all_exactly_retained": true,
+      "cash_quarter_points_zero": true,
+      "balance_gap_explained": true,
+      "manual_20_cells_8_flows_pass": true
+    },
+    "changes": {
+      "attempts": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "documents": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "events": {
+        "added": [
+          "[18925]",
+          "[18926]"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "history_retention_hidden": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "legacy_analysis_index": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "lookups": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "material_jobs": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "online_analysis_jobs": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "reading_records": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "runs": {
+        "added": [
+          "[\"41d0e421c128423a954805ac64c54cc0\"]"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "snapshots": {
+        "added": [
+          "[271]",
+          "[272]",
+          "[273]",
+          "[274]",
+          "[275]",
+          "[276]",
+          "[277]",
+          "[278]"
+        ],
+        "removed": [],
+        "changed": []
+      },
+      "sqlite_sequence": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "1",
+          "2"
+        ]
+      },
+      "workflow_drafts": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "[\"result-detail:production:f73c94e5c58743b7b59b846fc62d69f3\"]",
+          "[\"workflow-d823eff05534928d0695dd25\"]"
+        ]
+      },
+      "workflow_index_state": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      }
+    },
+    "parent_id": "f73c94e5c58743b7b59b846fc62d69f3",
+    "child_id": "41d0e421c128423a954805ac64c54cc0",
+    "parent_cash_balance_rows": 4,
+    "child_cash_balance_rows": 0,
+    "child_quarter_series_count": 48,
+    "child_status": "completed",
+    "child_errors": [],
+    "child_elapsed_seconds": 44.609,
+    "source_cell_proof_checks": [
+      {
+        "filing_id": "000630-2026Q1",
+        "original_cell_count": 62,
+        "before_values_sha256": "fd63368ad72d933fd4c4638d8dd00ddaeee9338c5816cf8bb2ae16aeddaf17a3",
+        "after_values_sha256": "fd63368ad72d933fd4c4638d8dd00ddaeee9338c5816cf8bb2ae16aeddaf17a3",
+        "source_cells_and_proofs_exactly_equal": true
+      },
+      {
+        "filing_id": "000630-2026H1",
+        "original_cell_count": 62,
+        "before_values_sha256": "7407cf4d023bef2cae13b69117f3239c571b5e52c4d5842a86cc3a77f7885d71",
+        "after_values_sha256": "7407cf4d023bef2cae13b69117f3239c571b5e52c4d5842a86cc3a77f7885d71",
+        "source_cells_and_proofs_exactly_equal": true
+      }
+    ],
+    "normal_flow_points": {
+      "before": 48,
+      "after": 48,
+      "all_rows_exactly_equal": true,
+      "before_sha256": "2fa6d57cedda9d0c90f58da58b0d01ca61aa7ff3026ff607be564aec772ed6c3",
+      "after_sha256": "2fa6d57cedda9d0c90f58da58b0d01ca61aa7ff3026ff607be564aec772ed6c3"
+    },
+    "cash_quarter_points": 0,
+    "balance_gap": [
+      {
+        "angle": "单季口径",
+        "missing_evidence": [],
+        "reason": "期末现金及现金等价物余额属于期末余额；期末余额不按累计流量相减，也不将季度末余额作为直接单季流量。原值与原格保留，期间口径须核对。"
+      }
+    ],
+    "run_summary": {
+      "run_id": "41d0e421c128423a954805ac64c54cc0",
+      "parent": "f73c94e5c58743b7b59b846fc62d69f3",
+      "status": "completed",
+      "errors": [],
+      "elapsed_seconds": 44.609,
+      "sources": [
+        "eba3b85a668b20d2056b8620",
+        "f26def31c46999ebd05e004f"
+      ],
+      "financial_report_count": 2,
+      "financial_conclusion_count": 63,
+      "conclusion_categories": {
+        "confirmed_change": 28,
+        "possible_change": 35
+      },
+      "model_new_attempts": 0,
+      "budget_used": 0,
+      "attempts_total": 0,
+      "lookups_total": 1
+    },
+    "source_cell_reference_checks_count": 20,
+    "quarterly_flow_reference_checks_count": 8,
+    "source_cell_and_flow_reference_checks_pass": true
+  },
+  "fresh_real_comprehensive": {
+    "run_id": "ff9b52f112db4efb8effb3baf17b793b",
+    "status": "completed",
+    "analysis_elapsed_seconds": 273.0,
+    "analysis_limit_seconds": 300,
+    "real_model_calls": 6,
+    "model_cache_hits": 0,
+    "selected_sources_only": true,
+    "parent_failed_job_unchanged": true,
+    "production_tables_unchanged": true,
+    "original_cell_checks_pass": true,
+    "original_cell_check_count": 10,
+    "financial_dimension_statuses": {
+      "calculated": 14,
+      "needs_evidence": 3
+    },
+    "financial_categories": {
+      "confirmed_change": 15,
+      "possible_change": 17
+    },
+    "research_categories": {
+      "possible_judgment": 17,
+      "verified_fact": 1
+    },
+    "cross_validation": {
+      "conflict": 0,
+      "consistent": 4,
+      "insufficient": 14
+    },
+    "replay_equal": true,
+    "reading_pdf_pages": 4,
+    "reading_pdf_sha256": "639f1d4652ea14f9e8742c308eeb991db42f41216f86e9e2a7adb9ff039cd89c",
+    "scope_note": "隔离财务配置只提供服务骨架，未选择其中的测试材料；本次只用两份真实铜陵原件。"
+  },
+  "tests": [
+    {
+      "label": "联网、日期、版本与来源",
+      "tests": 139,
+      "failures": 0,
+      "errors": 0,
+      "receipt_sha256": "7b219d465f213fb8dea4d7907026c1210a53a3f12b46facd5fe64c9efe45bcce"
+    },
+    {
+      "label": "可证实公开日及界面联合",
+      "tests": 70,
+      "failures": 0,
+      "errors": 0,
+      "receipt_sha256": "13d5511e5b5e60fc680a17299b4ffbda17830ffb931a7234aaf93b26725993a5"
+    },
+    {
+      "label": "旧工作流与兼容回归",
+      "tests": 56,
+      "failures": 0,
+      "errors": 0,
+      "receipt_sha256": "90e170dcd58ab0765544e73ca8d0076d278657255d7b532bf4f5af0daea7afeb"
+    },
+    {
+      "label": "工作流、生命周期与历史结果",
+      "tests": 40,
+      "failures": 0,
+      "errors": 0,
+      "receipt_sha256": "61d4fbe9906e052bf7230241a6465128e0714061bf919b5e039fbb0cdbcce360"
+    },
+    {
+      "label": "余额保护及相关回归",
+      "tests": 90,
+      "failures": 1,
+      "errors": 0,
+      "receipt_sha256": "56d70c424a18915f683fae05d50dbad4157a72fb7bd5c526aefc1326b81a5428"
+    },
+    {
+      "label": "旧等待边界的完整业务诊断",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "receipt_sha256": "54ce5498653538cc0dddcb487e889ac0f38f8c8737ffd74c219dfa48d87f043b"
+    },
+    {
+      "label": "页面样式",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "receipt_sha256": "24b3ad0f72c686a37d2313a63a99814e1603e19416a3c1d425fd06b251d5745c"
+    }
+  ],
+  "test_counts_overlap": true,
+  "legacy_wait_limit_note": "正式90项中89项通过，1项旧测试15秒等待超时；实际父任务在15.281/15.312秒完成且无错误。未改正式测试或业务时限，临时45秒等待诊断通过原用例全部业务、历史回放及八次预算断言。",
+  "remaining_limits": [
+    "No Q1 source was selected, so Q1/Q2 chart points remain unverified; sources were not expanded",
+    "One narrow original-cell reference check does not certify all conclusions",
+    "Future plans, forecasts and investment judgements retain limitations"
+  ],
+  "chart_coverage": {
+    "read_charts": 3,
+    "read_points": 7,
+    "source_certified_points": 0,
+    "reason": "本次只选H1，没有选Q1原件，不能把季度图点全部视作已核准，也未额外加入用户未选资料。"
+  },
+  "archive_branch": "archive/pre-slim-20261021",
+  "archive_commit": "715a7dc5473ccb38739147a3e0873d0032802e54",
+  "runtime_release": "https://github.com/50pac/viewpoint-research-workbench/releases/tag/online-material-recovery-20261021"
+}

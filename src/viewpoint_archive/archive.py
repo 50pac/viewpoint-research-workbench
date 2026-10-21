@@ -1491,9 +1491,9 @@ class ArchiveReader:
     replay = RunArchive.replay
     _check_source = RunArchive._check_source
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, financial_config: Path | None = None):
         self.root = Path(root).resolve()
-        self.financial_config = None
+        self.financial_config = Path(financial_config).resolve() if financial_config is not None else None
         if not (self.root / "archive.sqlite3").is_file():
             raise ValueError("只读资料库不存在，未创建新库")
 

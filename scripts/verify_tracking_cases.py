@@ -30,7 +30,7 @@ def database_digest(path):
 
 def verify(project, plans):
     database = project / "data/tracking-pilot/archive.sqlite3"
-    reader = ArchiveReader(database.parent)
+    reader = ArchiveReader(database.parent, financial_config=project / "financial-workspace.json")
     before = database_digest(database)
     selected = {}
     for plan in plans:

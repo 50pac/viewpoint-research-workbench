@@ -211,6 +211,9 @@ def test_worker_partial_then_recheck_restores_facts_without_mutating_old_result_
         assert child["budget_used"] == initial["budget_used"] == 0 and not provider.calls
         assert json.dumps(archive.read(initial["id"]), ensure_ascii=False, sort_keys=True) == initial_serialized
         assert archive.replay(initial["id"]) == initial and archive.replay(child["id"]) == child
+        from viewpoint_archive.archive import ArchiveReader
+        reader = ArchiveReader(archive.root, financial_config=config)
+        assert reader.replay(initial["id"]) == initial and reader.replay(child["id"]) == child
         assert len(_files(config)) == 2 and all(path.read_bytes() == value for path, value in saved.items())
         proof_path = config.parent / good_report["preparation_proof"]["path"]
         proof_bytes = proof_path.read_bytes()
@@ -218,6 +221,8 @@ def test_worker_partial_then_recheck_restores_facts_without_mutating_old_result_
         try:
             with pytest.raises(ValueError, match="准备证明核验失败"):
                 archive.replay(child["id"])
+            with pytest.raises(ValueError, match="准备证明核验失败"):
+                reader.replay(child["id"])
             assert archive.replay(initial["id"]) == initial
         finally:
             proof_path.write_bytes(proof_bytes)

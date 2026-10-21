@@ -40,7 +40,7 @@ def main():
         filings = audit_filings(ROOT, ROOT / "financial-workspace.json", "2026-10-15")
         draft = make_plan(audit, filings)
         archive_path = ROOT / "data/tracking-pilot"
-        reader = ArchiveReader(archive_path) if (archive_path / "archive.sqlite3").is_file() else None
+        reader = ArchiveReader(archive_path, financial_config=ROOT / "financial-workspace.json") if (archive_path / "archive.sqlite3").is_file() else None
         freeze_execution_materials(ROOT, audit["materials"] + filings, draft, reader=reader)
         plan = make_plan(audit, filings)
         path = save_version(output, plan, "plan")
@@ -76,7 +76,7 @@ def main():
         finally:
             archive.close()
     else:
-        reader = ArchiveReader(archive_root)
+        reader = ArchiveReader(archive_root, financial_config=ROOT / "financial-workspace.json")
         try:
             view, analyses = compile_cases(ROOT, reader, plans, case_id=args.case)
         except ValueError as error:

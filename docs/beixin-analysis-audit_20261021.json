@@ -1,0 +1,161 @@
+{
+  "assessment": "Needs revision",
+  "review_completeness": "Complete for this task, two-page PDF and identified major root causes; not an audit of all companies",
+  "reviewed_at": "2026-10-21T15:48:44.266423+08:00",
+  "source_commit": "0e6f8966ffaa909d992a5b2f6aa41d32b090e942",
+  "run_id": "17b7154d22ab4c1486462381a8b187fe",
+  "snapshot_sha256": "56cb6773afb107fc2ed52ef9f8d98c7e58f54342c4a02f6954f7953f8df6b506",
+  "user_pdf_sha256": "8ef5330228fed86528a1cf17dae4771a677addb142da1257931ffa021c08cb58",
+  "production_write": false,
+  "model_calls": 0,
+  "repairs_applied": false,
+  "task": {
+    "status": "completed",
+    "errors": [],
+    "bound_values_per_filing": [
+      0,
+      0
+    ],
+    "calculated_dimensions_per_filing": [
+      0,
+      0
+    ],
+    "financial_cards": 34,
+    "all_cards_needs_evidence": true,
+    "explanation_conclusions": 0,
+    "model_new_attempts": 0,
+    "runtime_seconds": 2.985,
+    "runtime_caveat": "This reused same-day prepared reading from an earlier approximately 132-second task; not total initial download/parse time"
+  },
+  "source_documents": {
+    "H1": {
+      "sha256": "57500ced1136d37ac42a5b61d7bc2a4d3c22472363e20c08dff720c629e74fc7",
+      "title": "2026年半年度报告",
+      "source_url": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=002307&announcementId=1225492458",
+      "published_at": "2026-08-24",
+      "physical_pages": 197
+    },
+    "Q1": {
+      "sha256": "31464ec0d49e7b8cd45771b603f59f314a1d20c0a2af38559632906770a9b015",
+      "title": "2026年一季度报告",
+      "source_url": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=002307&announcementId=1225202580",
+      "published_at": "2026-04-28",
+      "physical_pages": 10
+    }
+  },
+  "independent_calculations": {
+    "revenue_h1_yuan": "4497262811.88",
+    "revenue_yoy_pct": "-9.261720924604353192748735660",
+    "parent_loss_h1_yuan": "-258146446.49",
+    "increase_in_loss_yuan": "177233727.43",
+    "operating_cash_h1_yuan": "-964083828.97",
+    "operating_cash_prior_yuan": "274560979.75",
+    "revenue_q2_yuan": "2735369793.90",
+    "parent_profit_q2_yuan": "-196455235.16",
+    "operating_cash_q2_yuan": "228894054.66",
+    "contract_assets_growth_pct": "62.89447259992592983598067760",
+    "liabilities_assets_pct": "87.08794288274845643588834865"
+  },
+  "root_causes": [
+    {
+      "severity": "P1",
+      "finding": "通用主表标题识别没有覆盖常见编号前缀",
+      "evidence": "本例原文标题为1、合并资产负债表、2、合并利润表等；通用derive_values分支仅以紧缩后的整行在固定标题字典中完全匹配，因而未匹配编号标题，静默返回0值；备用季度、半年报路径再被其各自的额外硬条件拦住。",
+      "source": [
+        "financial_dimensions.py:549"
+      ],
+      "minimal_fix": "支持有证据坐标的规范编号前缀归一化，同时保留合并/母公司和报表名称边界；以多个公司的原件验证，不通过删掉单位、期间核验来放行。"
+    },
+    {
+      "severity": "P1",
+      "finding": "正常季度主表被额外依赖的变动说明表整批拦下",
+      "evidence": "Q1 10页文本和10个原生表格均可读取；第4页明确2026年3月31日、第2页本期/上年同期主要指标及未重述，主表原始值存在。derive_quarter_values要求唯一含5列且末两列为变动比例、变动说明的双期间财务变动表，本报告该项明确不适用。故0金额进入事实。",
+      "source": [
+        "financial_dimensions_quarter.py:140",
+        "financial_dimensions_quarter.py:151",
+        "financial_dimensions_quarter.py:421",
+        "financial_dimensions_quarter.py:431"
+      ],
+      "minimal_fix": "增加有原件日期和报告期支持的正常季度相对列证明路径，分别绑定余额表时点和收入现金流累计期间，不依赖可选变动说明。保留重述、合并范围、单位与原格回放验证。"
+    },
+    {
+      "severity": "P1",
+      "finding": "半年报上下文适配只认另一公司样本的逐字句式",
+      "evidence": "H1 197页已完整保存；第104页为公司采用人民币作为记账本位币、公司会计年度为公历1月1日至12月31日；主表84页明确2026年06月30日。现有路径只认元指人民币元、会计年度自公历1月1日起至12月31日止、特定金融负债注释日期句。三个字面条件均不匹配，context capture只选7/8/9页，未选择104页；40个捕获原生表格但0值。",
+      "source": [
+        "financial_dimensions_halfyear.py:31",
+        "financial_dimensions_halfyear.py:38",
+        "financial_dimensions_halfyear.py:56",
+        "financial_dimensions_halfyear.py:124",
+        "financial_dimensions_halfyear.py:252"
+      ],
+      "minimal_fix": "把人民币/会计期间/报表日证据改为多种明确披露语义的原文证据构建，主表自身日期可独立绑定时点；保留原句坐标、互相冲突拒绝，不能粗暴默认人民币或默认半年累计。"
+    },
+    {
+      "severity": "P1",
+      "finding": "取证实质失败仍被报告为分析完成",
+      "evidence": "两份准备均needs_source_binding、各0/17维度；财务层issues=[]、任务errors=[]，最终completed。适配refusals和0原格状态未传播到issues，最终状态只看errors。",
+      "source": [
+        "analysis_workflow.py:387",
+        "analysis_workflow.py:390",
+        "analysis_workflow.py:556",
+        "analysis_workflow.py:901",
+        "filing_intake.py:250"
+      ],
+      "minimal_fix": "分别发布取材/全文读取/数值绑定/分析产出的状态及覆盖；0原格或关键主表缺失必须显式部分完成/取证失败，并显示具体拒因，不能让下载成功等同分析成功。"
+    },
+    {
+      "severity": "P2",
+      "finding": "166条结论实际为待核卡和附注线索，34条重复印证含空证据",
+      "evidence": "report_rows共176行=34财报待核+34维度待核+98附注线索+10范围缺口。editorial将10范围收为底稿，剩166作为conclusion_count。98线索=70needs_context+28原文事项陈述，独立当前核心发现0。Q1/H1相同待核文本各17财报卡及17维度卡，空值/空证据仍按fallback identity合并为34重复印证，文案却称数值一致各份原始证据重复印证。",
+      "source": [
+        "analysis_workflow.py:507",
+        "report_exports.py:124",
+        "report_exports.py:152",
+        "report_exports.py:157",
+        "result_editorial.py:295",
+        "result_editorial.py:378",
+        "core_findings.py:235",
+        "core_findings.py:247",
+        "core_findings.py:255"
+      ],
+      "minimal_fix": "统一展示行来源，避免重复导出同一维度；把无原格指标合并到取证缺口，附注主题/片段留在附录；重复证据计数必须要求非空数值和独立有效证据，纯文本重复另列。"
+    },
+    {
+      "severity": "P2",
+      "finding": "财报模式没有语义研究或行业专用分析的接入",
+      "evidence": "任务model字段标gpt-6-astra但attempts表0行、model_new_attempts0、project_model_calls0；财报路径为确定性17维+8种原格关系，0原格导致0经营解读。调用大模型本身不会修好源值绑定；当前也未调用模型理解建筑施工的订单/合同资产/项目回款/PPP融资等。",
+      "source": [
+        "analysis_workflow.py:854",
+        "financial_dimensions.py:295",
+        "financial_interpretation.py:442",
+        "financial_interpretation.py:460",
+        "financial_interpretation.py:472"
+      ],
+      "minimal_fix": "先修数据绑定和质量门槛，再对可用事实构建有原文支撑的行业解读层；模型输出仍受来源核验和实际/预测分类约束。不得靠提高模型调用次数伪造确认结论。"
+    }
+  ],
+  "ruled_out": [
+    "联网原件下载失败：两个已选巨潮官方原件均ready，本任务复用了同日已下载的校验原件。",
+    "扫描OCR不可读或页数截断：H1 197页、Q1 10页均text，visible glyphs149407/8503全部assigned，unassigned0，ocr0。此仅证明读取保存，不能当作数字理解成功。",
+    "超时或调用额度耗尽：errors为空，0模型尝试，读取缓存任务执行2.985秒，早一任务132.234秒。",
+    "陈旧规则缓存：同日新准备，saved rules SHA与当前e50dc0883e2acbe1edd33e7833c564d5c6cb0f89cbe07b7550a759b4bba6ff89一致；当前纯函数复现同拒因。"
+  ],
+  "limits": [
+    "没有证明捕获的所有50个表格每格准确；这次适配器在核心语义资格前置拒绝，不能把表格数量说成核数准确率。",
+    "两份资料仅2026Q1与2026H1，确实不够独立证明多年季节性；该材料不足无法解释为什么单份原文中的基础收入利润余额也全部缺失。",
+    "本次未修改任何代码或旧结果，未调用真实模型，未重跑任务。"
+  ],
+  "sampled_original_cell_groups": 16,
+  "output_inventory": {
+    "all_rows": 176,
+    "range_rows": 10,
+    "displayed_workpaper_count": 166,
+    "financial_waiting_rows": 34,
+    "dimension_waiting_rows": 34,
+    "note_clues": 98,
+    "notes_needing_context": 70,
+    "reported_note_statements": 28,
+    "mislabelled_duplicate_corroborations": 34
+  }
+}

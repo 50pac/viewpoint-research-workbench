@@ -28,6 +28,11 @@ from .pdf_reading import load_reading_record
 LABELS = {
     "货币资金": "cash",
     "存货": "inventory",
+    "合同资产": "contract_assets",
+    "合同负债": "contract_liabilities",
+    "信用减值损失": "credit_impairment",
+    "资产减值损失": "asset_impairment",
+    "财务费用": "finance_costs",
     "预付款项": "prepayments",
     "流动资产合计": "current_assets",
     "资产总计": "total_assets",
@@ -75,6 +80,11 @@ _TITLES = {
 }
 _POINT = re.compile(r"^(20\d{2})年(\d{1,2})月(\d{1,2})日$")
 _BAD = re.compile(r"预测|模拟|示例|备考|特殊口径|仅适用|仅针对|另行编制")
+
+
+def _title_key(text):
+    """Normalize only a conventional statement number; preserve source evidence."""
+    return re.sub(r"^(?:[一二三四五六七八九十]+|\d+)[、.．]", "", _compact(text))
 
 
 def _label(text):
@@ -225,7 +235,7 @@ class DimensionValue(Record):
                 or len(scopes) != 1
                 or len(units) != 1
                 or len(periods) != 1
-                or _TITLES.get(_compact(scopes[0].exact_text)) != (self.statement, self.scope)
+                or _TITLES.get(_title_key(scopes[0].exact_text)) != (self.statement, self.scope)
             ):
                 raise ValueError("指标或报表范围与原文标签不一致")
             unit = _UNIT.fullmatch(_compact(units[0].exact_text))
@@ -546,8 +556,8 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
     for page in evidence.pages:
         regions = {r.id: r for r in page.regions}
         lines = [r for r in page.regions if r.kind == "line"]
-        for title in [r for r in lines if _compact(r.exact_text) in _TITLES]:
-            statement, scope = _TITLES[_compact(title.exact_text)]
+        for title in [r for r in lines if _title_key(r.exact_text) in _TITLES]:
+            statement, scope = _TITLES[_title_key(title.exact_text)]
             candidates = [t for t in page.tables if t.bbox[1] > title.bbox[3]]
             if not candidates:
                 refusals.append(f"第{page.physical_page}页：主表没有同页原生格槽")
@@ -1061,6 +1071,15 @@ def analyze_dimension_evidence(
     annual_values, annual_refusals = derive_annual_values(evidence, filing_id, relative_context)
     quarter_values = (*quarter_values, *halfyear_values, *annual_values)
     quarter_refusals = (*quarter_refusals, *halfyear_refusals, *annual_refusals)
+    # A generic explicit-period parser can legitimately hand a relative or
+    # named-half-year header to its stricter versioned adapter. Once that exact
+    # title has bound original cells, its first-parser "unsupported header"
+    # message is no longer a coverage gap. All cell, scope and seam refusals stay.
+    supported_headers = {
+        f"第{piece.physical_page}页 {_compact(piece.exact_text)}：主表缺少唯一明确的人民币单位或期间"
+        for value in quarter_values for piece in value.evidence if piece.role == "scope"
+    }
+    refusals = tuple(message for message in refusals if message not in supported_headers)
     values, refusals = (*values, *quarter_values), (*refusals, *quarter_refusals)
     quarter_summary, quarter_summary_refusals = derive_quarter_summary_values(
         evidence, filing_id, quarter_values, relative_context)

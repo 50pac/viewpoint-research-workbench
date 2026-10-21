@@ -1,8 +1,9 @@
 """Bind relative-column quarterly statements to original dated report evidence.
 
-This adapter is deliberately limited to Chinese A-share Q1/Q3 reports with an
-explicit dated changes table. It never interprets a growth column as an amount,
-never fills empty amounts and never treats a restated comparative as unchanged.
+The original dated-changes-table proof remains replayable. A separate v2 proof
+can use a same-report, explicitly dated consolidated balance sheet for Q1; Q3
+flows still require an explicit year-to-date caption. Growth columns never
+become amounts and empty cells never become zero.
 """
 
 from __future__ import annotations
@@ -16,11 +17,65 @@ from ._financial_pdf import Region, Table, _identity, _recipe, _validate_evidenc
 from ._financial_values import RowLocator
 from ._research_financial import _compact, _piece
 
-_TITLE = re.compile(r"^(?:\d+[、.])?(合并资产负债表|合并利润表|合并现金流量表)$")
+_TITLE = re.compile(r"^(?:(?:\d+|[一二三四五六七八九十]+)[、.．])?(合并资产负债表|合并利润表|合并现金流量表)$")
 _STATEMENT = {"合并资产负债表": "balance", "合并利润表": "income", "合并现金流量表": "cash_flow"}
 _FORBIDDEN = re.compile(r"预测|模拟|备考|特殊口径|美元|港元|欧元|外币报表|记账本位币|功能货币")
 _UNIT = re.compile(r"^单位[：:](元|千元|万元|亿元)(?:币种[：:]人民币)?$")
 _CURRENCY_LIMIT = "币种按A股中文季度报告的‘元’披露口径识别；原表未单列币种声明，未据此证明汇率或外币折算。"
+_NATIVE_VERSIONS = {"quarter-relative-native-v1", "quarter-relative-native-v2",
+                    "half-year-native-v1", "half-year-native-v2"}
+
+
+def _cumulative_caption(text, year, month):
+    return _compact(text) in {
+        f"{year}年1-{month}月", f"{year}年1—{month}月", f"{year}年1至{month}月",
+        f"{year}年1月1日至{year}年{month}月30日" if month == 9 else
+        f"{year}年1月1日至{year}年{month}月31日",
+    }
+
+
+def _native_periods(proof, sha, filing_id, lines):
+    """Replay an explicitly dated consolidated balance header, not a filing date."""
+    from .financial_dimensions import _filing
+
+    start, end = _filing(filing_id)
+    context = proof["balance_period_context"]
+    title, unit, point = (_source_region(context[key], sha) for key in ("title", "unit", "point"))
+    table, regions = _read_table(context["first_table"], sha)
+    match = _TITLE.fullmatch(_compact(title.exact_text))
+    if (match is None or match[1] != "合并资产负债表" or not _UNIT.fullmatch(_compact(unit.exact_text))
+            or _compact(point.exact_text) != f"{end.year}年{end.month}月{end.day}日"
+            or not title.physical_page == unit.physical_page == point.physical_page == table.physical_page
+            or not title.bbox[3] <= point.bbox[1] < point.bbox[3] <= table.bbox[1]
+            or not title.bbox[3] <= unit.bbox[1] < unit.bbox[3] <= table.bbox[1]):
+        raise ValueError("季度原生证明缺少合并资产负债表内的明确期末日期、单位或连续表头")
+    grid, _ = _projection(table, regions)
+    if tuple(_compact(regions[x].exact_text) if x else "" for x in grid[0]) != (
+            "项目", "期末余额", "期初余额"):
+        raise ValueError("季度明示日期未对应期末/期初原格列头")
+    between = [_source_region(raw, sha) for raw in context["between"]]
+    if not {point.id, unit.id} <= {region.id for region in between}:
+        raise ValueError("季度日期及单位未包含在完整标题上下文证明中")
+    for region in between:
+        if (region.physical_page != title.physical_page or region.bbox[1] < title.bbox[3]
+                or region.bbox[3] > table.bbox[1]
+                or not (region.id in {point.id, unit.id}
+                        or re.fullmatch(r"编制单位[：:].+公司", _compact(region.exact_text)))):
+            raise ValueError("季度明确报表日期上下文出现其他主体、日期、单位或未知正文")
+    # Q1 has one possible three-month duration once its actual 31 March balance
+    # date and cover period agree. Q3's relative flow headers alone cannot tell
+    # 7–9 months from 1–9 months, so a local cumulative caption is mandatory.
+    statement = _STATEMENT[_TITLE.fullmatch(_compact(lines["title"].exact_text))[1]]
+    period = point
+    if end.month == 9 and statement != "balance":
+        period = _source_region(proof["flow_period"], sha)
+        claimed = [*proof.get("title_context", []), *proof.get("leading_context", [])]
+        if (period.id not in {_source_region(raw, sha).id for raw in claimed}
+                or period.physical_page != lines["title"].physical_page
+                or not _cumulative_caption(period.exact_text, end.year, end.month)):
+            raise ValueError("第三季度本期/上期列缺少主表内明确1至9月累计期间，未当成单季或默认累计")
+    old = start.replace(year=start.year - 1), end.replace(year=end.year - 1)
+    return {"balance": (point, point), "duration": (period, period)}, ((start, end), old)
 
 
 def _restatement_state(text):
@@ -185,14 +240,16 @@ def _validate_leading_context(proof, sha, filing_id, unit, first):
                 or region.bbox[1] < unit.bbox[3] or region.bbox[3] > first.bbox[1]):
             raise ValueError("主表单位与首表之间的上下文位置不一致")
         text = _compact(region.exact_text)
-        if not (_furniture(region) or text in captions or re.fullmatch(r"编制单位[：:].+公司", text)):
+        if not (_furniture(region) or text in captions or re.fullmatch(r"编制单位[：:].+公司", text)
+                or proof.get("version") == "quarter-relative-native-v2"
+                and _cumulative_caption(text, end.year, end.month)):
             raise ValueError("主表单位与首表之间出现未知正文或新的范围、期间、单位")
 
 
 def _context(proof, sha, filing_id):
     from .financial_dimensions import _filing
 
-    if proof.get("version") != "quarter-relative-native-v1":
+    if proof.get("version") not in {"quarter-relative-native-v1", "quarter-relative-native-v2"}:
         raise ValueError("季度相对列证明版本不受支持")
     if proof.get("currency_basis") != "cn-a-share-quarter-yuan-presentation-cas19-15":
         raise ValueError("季度币种披露识别依据缺失")
@@ -213,7 +270,10 @@ def _context(proof, sha, filing_id):
     if any(_FORBIDDEN.search(r.exact_text) for r in lines.values()):
         raise ValueError("季度主表含外币、预测或特殊口径，未自动识别")
     statement = _STATEMENT[title_match[1]]
-    dates, intervals = _period_pairs(proof["dated_table"], sha, filing_id)
+    if proof["version"] == "quarter-relative-native-v1":
+        dates, intervals = _period_pairs(proof["dated_table"], sha, filing_id)
+    else:
+        dates, intervals = _native_periods(proof, sha, filing_id, lines)
     question = _source_region(proof["restatement_question"], sha)
     answer = _source_region(proof["restatement_answer"], sha)
     state = _restatement_state(answer.exact_text)
@@ -222,6 +282,8 @@ def _context(proof, sha, filing_id):
             or not 0 <= answer.bbox[1] - question.bbox[3] < 30):
         raise ValueError("季度重述声明缺少相邻问题与明确是/否原文")
     adjustment = answer if state == "yes" else None
+    if proof["version"] == "quarter-relative-native-v2" and state != "no":
+        raise ValueError("季度原生相对列新证明仅处理明确未重述的主表，调整口径需专门证明")
     if proof.get("restatement") != (answer.model_dump(mode="json") if adjustment else None):
         raise ValueError("季度重述标记与原文是/否声明不一致")
     tables = [_read_table(raw, sha) for raw in proof["tables"]]
@@ -240,6 +302,15 @@ def _context(proof, sha, filing_id):
         "项目", "本期发生额", "上期发生额")
     if header != expected_header:
         raise ValueError("季度主表相对期间列或项目列不明确")
+    if proof["version"] == "quarter-relative-native-v2":
+        for raw in proof["title_context"]:
+            region = _source_region(raw, sha)
+            if (region.physical_page != title.physical_page or region.bbox[1] < title.bbox[3]
+                    or region.bbox[3] > unit.bbox[1]
+                    or not (re.fullmatch(r"编制单位[：:].+公司", _compact(region.exact_text))
+                            or _compact(region.exact_text) == f"{end.year}年{end.month}月{end.day}日"
+                            or _cumulative_caption(region.exact_text, end.year, end.month))):
+                raise ValueError("季度主表标题至单位上下文存在新的主体、期间或单位")
     _validate_leading_context(proof, sha, filing_id, unit, first)
     logical = []
     for index, (table, rs) in enumerate(tables):
@@ -270,7 +341,7 @@ def _context(proof, sha, filing_id):
 @lru_cache(maxsize=24)
 def _checked_context(encoded, sha, filing_id):
     proof = json.loads(encoded)
-    if proof.get("version") == "half-year-native-v1":
+    if proof.get("version") in {"half-year-native-v1", "half-year-native-v2"}:
         from .financial_dimensions_halfyear import halfyear_context
 
         return halfyear_context(proof, sha, filing_id)
@@ -311,9 +382,15 @@ def _value_spec(proof, sha, filing_id, table_id, row_number, side):
               _piece(lines["report"], "continuation"), _piece(lines["security"], "continuation"))
     if restatement is not None:
         pieces += (_piece(restatement, "adjustment"),)
-    if proof.get("version") == "half-year-native-v1":
+    if proof.get("version") in {"half-year-native-v1", "half-year-native-v2"}:
         pieces += tuple(_piece(_source_region(proof[key], sha), "continuation")
                         for key in ("currency_definition", "calendar_year"))
+    if proof.get("version") == "quarter-relative-native-v2":
+        context = proof["balance_period_context"]
+        pieces += tuple(_piece(_source_region(context[key], sha), "continuation")
+                        for key in ("title", "unit"))
+        pieces += tuple(_piece(_source_region(proof[key], sha), "continuation")
+                        for key in ("restatement_question", "restatement_answer"))
     adjustment = "restated" if restatement is not None and side == 1 and statement != "balance" else "not_stated"
     row_ref = RowLocator(kind="native_grid", table_id=table.id,
                          row_id=f"{table.id}:row:{row_number}",
@@ -326,7 +403,7 @@ def validate_quarter_value(value):
     from .financial_dimensions import _scale
 
     proof = value.relative_proof
-    if proof.get("version") == "quarter-summary-native-v1":
+    if proof.get("version") in {"quarter-summary-native-v1", "quarter-summary-native-v2"}:
         _validate_quarter_summary(value)
         return
     metric, cell, amount, scale, statement, adjustment, interval, row, pieces = _value_spec(
@@ -340,7 +417,8 @@ def validate_quarter_value(value):
         raise ValueError("季度金额、证据、范围、期间或重述标记与原格不一致")
 
 
-def _build_proof(evidence, filing_id, title, report, security, dated_table, disclosure):
+def _build_proof(evidence, filing_id, title, report, security, dated_table, disclosure,
+                 native_context=None):
     pages = {p.physical_page: p for p in evidence.pages}
     page = pages[title.physical_page]
     units = [r for r in page.regions if r.kind == "line" and r.bbox[1] > title.bbox[3]
@@ -388,11 +466,13 @@ def _build_proof(evidence, filing_id, title, report, security, dated_table, disc
     for region in between:
         text = _compact(region.exact_text)
         if not (re.fullmatch(r"编制单位[：:].+公司", text)
-                or re.fullmatch(r"20\d{2}年\d{1,2}月\d{1,2}日", text)):
+                or re.fullmatch(r"20\d{2}年\d{1,2}月\d{1,2}日", text)
+                or native_context is not None and _cumulative_caption(
+                    text, int(filing_id[7:11]), 3 if filing_id.endswith("Q1") else 9)):
             raise ValueError("季度主表标题和单位之间有无法解释的正文")
     question, answer = disclosure
     restatement = answer if _restatement_state(answer.exact_text) == "yes" else None
-    return {"version": "quarter-relative-native-v1", "report": report.model_dump(mode="json"),
+    result = {"version": "quarter-relative-native-v1", "report": report.model_dump(mode="json"),
             "currency_basis": "cn-a-share-quarter-yuan-presentation-cas19-15",
             "security": security.model_dump(mode="json"), "title": title.model_dump(mode="json"),
             "unit": unit.model_dump(mode="json"), "dated_table": dated_table,
@@ -401,6 +481,53 @@ def _build_proof(evidence, filing_id, title, report, security, dated_table, disc
             "restatement_answer": answer.model_dump(mode="json"),
             "tables": tables, "seams": [r.model_dump(mode="json") for r in seams],
             "leading_context": [r.model_dump(mode="json") for r in leading]}
+    if native_context is not None:
+        result.update(version="quarter-relative-native-v2", balance_period_context=native_context,
+                      title_context=[r.model_dump(mode="json") for r in between])
+        result.pop("dated_table")
+        from .financial_dimensions import _filing
+
+        _, end = _filing(filing_id)
+        captions = [r for r in (*between, *leading)
+                    if _cumulative_caption(r.exact_text, end.year, end.month)]
+        if len(captions) == 1:
+            result["flow_period"] = captions[0].model_dump(mode="json")
+    return result
+
+
+def _native_balance_context(evidence, filing_id):
+    from .financial_dimensions import _filing
+
+    _, end = _filing(filing_id)
+    expected = f"{end.year}年{end.month}月{end.day}日"
+    candidates = []
+    for page in evidence.pages:
+        lines = [r for r in page.regions if r.kind == "line"]
+        for title in lines:
+            match = _TITLE.fullmatch(_compact(title.exact_text))
+            if match is None or match[1] != "合并资产负债表":
+                continue
+            units = [r for r in lines if r.bbox[1] >= title.bbox[3]
+                     and _UNIT.fullmatch(_compact(r.exact_text))]
+            if not units:
+                continue
+            unit = min(units, key=lambda r: r.bbox[1])
+            tables = [t for t in page.tables if t.bbox[1] >= unit.bbox[3]]
+            if not tables:
+                continue
+            first = min(tables, key=lambda t: t.bbox[1])
+            between = [r for r in lines if title.bbox[3] <= r.bbox[1] and r.bbox[3] <= first.bbox[1]]
+            points = [r for r in between if _compact(r.exact_text) == expected]
+            if len(points) == 1:
+                regions = {r.id: r for r in page.regions}
+                candidates.append({"title": title.model_dump(mode="json"),
+                                   "unit": unit.model_dump(mode="json"),
+                                   "point": points[0].model_dump(mode="json"),
+                                   "between": [r.model_dump(mode="json") for r in between],
+                                   "first_table": _table_proof(first, regions)})
+    if len(candidates) != 1:
+        raise ValueError("季度相对列缺少唯一明确日期的合并资产负债表原头，未推断期间")
+    return candidates[0]
 
 
 def derive_quarter_values(evidence, filing_id):
@@ -419,18 +546,29 @@ def derive_quarter_values(evidence, filing_id):
         return (), ()
     report = min(reports, key=lambda r: (r.physical_page, r.bbox[1]))
     security = min(securities, key=lambda r: (r.physical_page, r.bbox[1]))
-    dated = []
+    dated, dated_candidates = [], 0
     for page in evidence.pages:
         regions = {r.id: r for r in page.regions}
         for table in page.tables:
+            if any([_compact(regions[x].exact_text) for x in dict.fromkeys(x for x in row if x)][-2:]
+                   == ["变动比例", "变动说明"] for row in table.grid):
+                dated_candidates += 1
             try:
                 proof = _table_proof(table, regions)
                 _period_pairs(proof, evidence.pdf_sha256, filing_id)
                 dated.append(proof)
             except (ValueError, KeyError, IndexError):
                 continue
+    native_context = None
     if len(dated) != 1:
-        return (), ("季度相对列缺少唯一明确日期的财务变动对照表，未推断期间。",)
+        # An existing but conflicting dated table must not be bypassed by a
+        # fallback. Only its genuine absence opens the new native-header proof.
+        if dated_candidates:
+            return (), ("季度相对列的明确日期财务变动对照表存在冲突或不唯一，未绕过日期冲突。",)
+        try:
+            native_context = _native_balance_context(evidence, filing_id)
+        except ValueError as error:
+            return (), (str(error),)
     disclosures = [(question, answer) for question in lines
                    if "公司是否需追溯调整或重述以前年度会计数据" in _compact(question.exact_text)
                    for answer in lines if _restatement_state(answer.exact_text) is not None
@@ -441,7 +579,8 @@ def derive_quarter_values(evidence, filing_id):
     values, refusals = [], []
     for title in titles:
         try:
-            proof = _build_proof(evidence, filing_id, title, report, security, dated[0], disclosures[0])
+            proof = _build_proof(evidence, filing_id, title, report, security,
+                                 dated[0] if dated else None, disclosures[0], native_context)
             _, _, _, _, _, _, logical, _ = _check(proof, evidence.pdf_sha256, filing_id)
             for table, _, row_number, _, _, _ in logical:
                 for side in (0, 1):
@@ -450,7 +589,7 @@ def derive_quarter_values(evidence, filing_id):
                         metric, cell, amount, scale, statement, adjustment, interval, row, pieces = _value_spec(
                             side_proof, evidence.pdf_sha256, filing_id, table.id, row_number, side)
                         values.append(DimensionValue(filing_id=filing_id,
-                            observation_id="quarter-" + _digest({"pdf": evidence.pdf_sha256, "value": cell.id,
+                            observation_id=("quarter-v2-" if native_context else "quarter-") + _digest({"pdf": evidence.pdf_sha256, "value": cell.id,
                                                                "header": next(p.id for p in pieces if p.role == "header")}),
                             pdf_sha256=evidence.pdf_sha256, metric=metric, raw_value=cell.exact_text,
                             original_decimal=amount, amount_cny=_scale(amount, scale), scale=scale,
@@ -494,16 +633,16 @@ def _summary_context(proof, sha, filing_id):
     # an unbounded tree of more compressed summaries during validation.
     for raw in raw_anchors:
         native = decode_relative_proof(raw.get("relative_proof")) if isinstance(raw, dict) else None
-        if not isinstance(native, dict) or native.get("version") not in {
-                "quarter-relative-native-v1", "half-year-native-v1"}:
+        if not isinstance(native, dict) or native.get("version") not in _NATIVE_VERSIONS:
             raise ValueError("季度主要数据的六个原格锚点必须来自原生主表，不能嵌套摘要")
     anchors = [DimensionValue.model_validate(raw) for raw in raw_anchors]
+    if filing_id.endswith("Q3") and any(a.relative_proof["version"].endswith("v2") for a in anchors):
+        raise ValueError("第三季度摘要的本报告期与年初至报告期末须分列证明，未将单季扣非拼入累计主表")
     wanted = {"revenue", "parent_profit", "operating_cash_flow"}
     if len(anchors) != 6 or any(a.metric not in wanted or a.scope != "consolidated"
                               or a.filing_id != filing_id or a.pdf_sha256 != sha
                               or a.statement not in {"income", "cash_flow"}
-                              or not a.relative_proof or a.relative_proof.get("version") not in {
-                                  "quarter-relative-native-v1", "half-year-native-v1"}
+                              or not a.relative_proof or a.relative_proof.get("version") not in _NATIVE_VERSIONS
                               for a in anchors):
         raise ValueError("季度主要数据缺少同份原件三指标两期间的六个原格勾稽锚点")
     if adjusted != any(a.adjustment == "restated" for a in anchors):
@@ -600,8 +739,7 @@ def derive_quarter_summary_values(evidence, filing_id, native_values, relative_c
     if not any(v.relative_proof for v in native_values):
         return (), ()
     anchors = [v for v in native_values if v.metric in {"revenue", "parent_profit", "operating_cash_flow"}
-               and v.relative_proof and v.relative_proof.get("version") in {
-                   "quarter-relative-native-v1", "half-year-native-v1"}]
+               and v.relative_proof and v.relative_proof.get("version") in _NATIVE_VERSIONS]
     values, refusals = [], []
     pages = {page.physical_page: page for page in (*evidence.pages, *(relative_context.pages if relative_context else ()))}
     for number, page in sorted(pages.items()):
@@ -614,7 +752,9 @@ def derive_quarter_summary_values(evidence, filing_id, native_values, relative_c
             first = [_compact(regions[x].exact_text) for row in table.grid[:2] for x in row if x]
             if not {"本报告期", "上年同期"} <= set(first):
                 continue
-            proof = {"version": "quarter-summary-native-v1", "summary": _table_proof(table, regions),
+            proof = {"version": "quarter-summary-native-v2" if any(
+                         a.relative_proof["version"].endswith("v2") for a in anchors) else "quarter-summary-native-v1",
+                     "summary": _table_proof(table, regions),
                      "anchors": [a.model_dump(mode="json") for a in anchors]}
             if filing_id.endswith("H1"):
                 proof["currency_basis"] = "explicit-report-cny-definition"

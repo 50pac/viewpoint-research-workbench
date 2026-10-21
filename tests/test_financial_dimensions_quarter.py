@@ -16,14 +16,15 @@ from viewpoint_archive.financial_dimensions import DimensionValue, analyze_dimen
 
 
 def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", unit="单位：元",
-                foreign=False, seam="", blank_inventory=False, split_header=False, inset=False):
+                foreign=False, seam="", blank_inventory=False, split_header=False, inset=False,
+                changes_table=True, native_date=None, report_quarter=1, flow_caption=""):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
     page = 1
 
     def header():
         pdf.setFont("STSong-Light", 8)
-        pdf.drawString(40, 780, "样本股份有限公司2025年第一季度报告")
+        pdf.drawString(40, 780, f"样本股份有限公司2025年第{'一' if report_quarter == 1 else '三'}季度报告")
         pdf.drawString(280, 20, str(page))
 
     def next_page():
@@ -75,15 +76,18 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
         ("经营活动产生的现金流量净额（元）", "120", "100", "20.00%"),
         ], xs=(40, 285, 370, 455, 590), top=670, font_size=6)
     next_page()
-    grid([
-        ("资产负债表项目", f"{dated_year}年3月31日", f"{dated_year - 1}年12月31日", "变动比例", "变动说明"),
-        ("货币资金", "100", "90", "11.11%", "经营收款"),
-        ("利润表及现金流量表项目", f"{dated_year}年1-3月", f"{dated_year - 1}年1-3月", "变动比例", "变动说明"),
-        ("营业收入", "1000", "900", "11.11%", "销售增加"),
-    ], xs=(40, 240, 330, 420, 485, 595), top=700)
+    if changes_table:
+        grid([
+            ("资产负债表项目", f"{dated_year}年3月31日", f"{dated_year - 1}年12月31日", "变动比例", "变动说明"),
+            ("货币资金", "100", "90", "11.11%", "经营收款"),
+            ("利润表及现金流量表项目", f"{dated_year}年1-3月", f"{dated_year - 1}年1-3月", "变动比例", "变动说明"),
+            ("营业收入", "1000", "900", "11.11%", "销售增加"),
+        ], xs=(40, 240, 330, 420, 485, 595), top=700)
     next_page()
     pdf.drawString(40, 740, "1、合并资产负债表")
     pdf.drawString(40, 720, "编制单位：样本股份有限公司")
+    if native_date:
+        pdf.drawString(300, 710, native_date)
     pdf.drawString(40, 700, unit)
     grid([
         ("项目", "期末余额", "期初余额"),
@@ -113,6 +117,8 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
             pdf.drawString(40, 735, seam)
     else:
         pdf.drawString(40, 740, "2、合并利润表")
+        if flow_caption:
+            pdf.drawString(40, 720, flow_caption)
         pdf.drawString(40, 700, unit)
     grid([
         ("项目", "本期发生额", "上期发生额"),
@@ -125,6 +131,8 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
     ])
     next_page()
     pdf.drawString(40, 740, "3、合并现金流量表")
+    if flow_caption:
+        pdf.drawString(40, 720, flow_caption)
     pdf.drawString(40, 700, unit)
     grid([
         ("项目", "本期发生额", "上期发生额"),
@@ -277,3 +285,90 @@ def test_quarter_matching_date_caption_between_unit_and_first_grid_remains_valid
     result = analyze_dimension_evidence(context_boundary_pdf(tmp_path / "valid-gap.pdf", "2025年3月31日", placement="gap"),
                                        "600001-2025Q1")
     assert next(value for value in result.values if value.metric == "consolidated_net_profit" and value.end.year == 2025).amount_cny == 100
+
+
+# v2 proves Q1 from the original balance date rather than an optional changes table.
+def test_q1_native_balance_date_without_optional_changes_table(tmp_path):
+    evidence = quarter_pdf(tmp_path / "native-q1.pdf", changes_table=False,
+                           native_date="2025年3月31日", inset=True)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    by = {(v.metric, v.end): v for v in result.values}
+    assert by["revenue", date(2025, 3, 31)].amount_cny == 1000
+    assert by["parent_profit", date(2025, 3, 31)].amount_cny == 90
+    assert by["operating_cash_flow", date(2025, 3, 31)].amount_cny == 120
+    assert by["parent_profit_ex_nonrecurring", date(2025, 3, 31)].amount_cny == 80
+    assert by["cash", date(2024, 12, 31)].temporal == "instant"
+    assert {v.relative_proof["version"] for v in result.values} == {
+        "quarter-relative-native-v2", "quarter-summary-native-v2"}
+    assert next(d for d in result.dimensions if d.key == "current_ratio").result == 2
+    assert not any("缺少唯一明确的人民币单位或期间" in x for x in result.refusals)
+    for value in result.values:
+        assert DimensionValue.model_validate_json(value.model_dump_json()).model_dump(mode="json") == value.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("options", [
+    {"native_date": None}, {"native_date": "2024年3月31日"},
+    {"native_date": "2025年6月30日"}, {"native_date": "2025年3月31日", "security": "600002"},
+    {"native_date": "2025年3月31日", "foreign": True},
+    {"native_date": "2025年3月31日", "unit": "单位：美元"},
+    {"native_date": "2025年3月31日", "restated": True},
+])
+def test_q1_native_unknown_date_currency_identity_or_adjustment_stays_unbound(tmp_path, options):
+    evidence = quarter_pdf(tmp_path / "unsafe-q1.pdf", changes_table=False, **options)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    assert not result.values
+
+
+def test_existing_conflicting_dated_table_cannot_be_bypassed_with_native_date(tmp_path):
+    evidence = quarter_pdf(tmp_path / "date-conflict.pdf", native_date="2025年3月31日", dated_year=2024)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    assert not result.values
+    assert any("冲突" in x for x in result.refusals)
+
+
+@pytest.mark.parametrize("caption", ["", "2025年7-9月"])
+def test_q3_relative_flow_never_defaults_to_cumulative_or_single_quarter(tmp_path, caption):
+    evidence = quarter_pdf(tmp_path / "ambiguous-q3.pdf", changes_table=False,
+                           native_date="2025年9月30日", report_quarter=3, flow_caption=caption)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q3")
+    assert any(v.statement == "balance" for v in result.values)
+    assert not any(v.statement in {"income", "cash_flow", "key_accounting"} for v in result.values)
+
+
+def test_q3_explicit_cumulative_caption_binds_nine_months_but_not_single_quarter_summary(tmp_path):
+    evidence = quarter_pdf(tmp_path / "cumulative-q3.pdf", changes_table=False,
+                           native_date="2025年9月30日", report_quarter=3, flow_caption="2025年1-9月")
+    result = analyze_dimension_evidence(evidence, "600001-2025Q3")
+    flows = [v for v in result.values if v.statement in {"income", "cash_flow"}]
+    assert flows and all(v.start.month == 1 and v.start.day == 1 and v.end.month == 9 for v in flows)
+    assert next(v for v in flows if v.metric == "revenue" and v.end.year == 2025).amount_cny == 1000
+    assert not any(v.metric == "parent_profit_ex_nonrecurring" for v in result.values)
+    assert any("单季扣非" in x for x in result.refusals)
+
+
+@pytest.mark.parametrize("mutator", [
+    lambda raw: raw["relative_proof"]["balance_period_context"]["point"].update(exact_text="2024年3月31日"),
+    lambda raw: raw["relative_proof"]["balance_period_context"]["between"].clear(),
+    lambda raw: raw["relative_proof"].pop("restatement_answer"),
+    lambda raw: raw.update(start="2025-02-01"),
+    lambda raw: raw.update(scope="parent"),
+])
+def test_q1_native_proof_mutation_cannot_change_source_date_scope_or_interval(tmp_path, mutator):
+    result = analyze_dimension_evidence(quarter_pdf(tmp_path / "proof-q1.pdf", changes_table=False,
+                                        native_date="2025年3月31日"), "600001-2025Q1")
+    raw = next(v.model_dump(mode="python") for v in result.values if v.metric == "revenue")
+    mutator(raw)
+    with pytest.raises(ValueError):
+        DimensionValue.model_validate(raw)
+
+
+def test_native_income_scope_switch_and_missing_continuation_are_not_ignored(tmp_path):
+    evidence = quarter_pdf(tmp_path / "native-seam.pdf", changes_table=False,
+                           native_date="2025年3月31日", split_header=True, seam="母公司专用报表")
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    assert not any(v.statement == "income" for v in result.values)
+    evidence = quarter_pdf(tmp_path / "missing-page.pdf", changes_table=False,
+                           native_date="2025年3月31日", split_header=True)
+    evidence = evidence.model_copy(update={"pages": tuple(p for p in evidence.pages if p.physical_page != 6)})
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    assert not any(v.statement == "income" for v in result.values)

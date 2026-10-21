@@ -31,6 +31,7 @@ def statement_pdf(
     capex="30",
     header_padding=False,
     header_conflict=False,
+    title_number="",
 ):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
@@ -55,7 +56,7 @@ def statement_pdf(
     def heading(title, caption):
         pdf.setFont("STSong-Light", 8)
         pdf.drawString(40, 790, "样本股份有限公司2025年年度报告")
-        pdf.drawString(40, 760, scope + title)
+        pdf.drawString(40, 760, title_number + scope + title)
         pdf.drawString(40, 740, caption)
         pdf.drawString(40, 720, unit)
 
@@ -235,3 +236,20 @@ def test_explicit_deduction_cost_normalizes_only_calculation_and_keeps_original_
     by = {d.key: d for d in r.dimensions}
     assert by["inventory_days"].status == "not_comparable"
     assert by["cash_after_capex"].status == "not_comparable"
+
+
+@pytest.mark.parametrize("number", ["1、", "2.", "三、", "3．"])
+def test_conventional_statement_numbers_preserve_original_scope_evidence(tmp_path, number):
+    result = report(tmp_path, title_number=number)
+    assert next(d for d in result.dimensions if d.key == "current_ratio").result == 2
+    assert next(d for d in result.dimensions if d.key == "cash_after_capex").result == 90
+    assert result.values
+    for value in result.values:
+        assert next(p.exact_text for p in value.evidence if p.role == "scope").startswith(number)
+        assert DimensionValue.model_validate_json(value.model_dump_json()).model_dump(mode="json") == value.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("number", ["预计1、", "注1、", "1、预测"])
+def test_numbered_title_normalization_does_not_strip_qualifying_or_forecast_words(tmp_path, number):
+    result = report(tmp_path, title_number=number)
+    assert not result.values

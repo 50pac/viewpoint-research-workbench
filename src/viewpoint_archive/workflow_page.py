@@ -890,6 +890,11 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
             "financial_document_ids": [identifier for identifier in financial_ids if not by_id[identifier]["online"]],
             "report_document_ids": [identifier for identifier in report_ids if not by_id[identifier]["online"]],
             "supporting_document_ids": extra, **_material_preferences(draft)}
+        if mode == "comprehensive":
+            from .evidence_gap import confirmations_for
+            confirmed = confirmations_for(draft.get("evidence_gap_decisions"), financial_ids)
+            if confirmed:
+                spec["evidence_gap_confirmations"] = confirmed
         if any(selected_candidates.values()):
             from .online_analysis import get_online_analysis_manager
             spec["selected_candidates"] = selected_candidates
@@ -1312,8 +1317,18 @@ def _claim_reasons(archive, snapshot, documents):
     except Exception:
         library = []
     merged = {document.id: document for document in [*library, *documents.values()]}
-    claims = decompose_claims(snapshot["cross_validation"], documents, company.get("name", ""))
-    return summarize(claims, filing_versions(merged.values(), selected_ids=selected))
+    identity = (snapshot.get("id"), snapshot.get("result_version"), tuple(sorted(merged)), tuple(sorted(selected)))
+    return _memo("evidence-gap-result", identity, lambda: summarize(
+        decompose_claims(snapshot["cross_validation"], documents, company.get("name", "")),
+        filing_versions(merged.values(), selected_ids=selected)))
+
+
+def _memo(name, identity, build):
+    """One cached value per view across Streamlit reruns; inputs are immutable ids and metadata."""
+    slot = st.session_state.setdefault(name, {})
+    if slot.get("identity") != identity:
+        slot.update(identity=identity, value=build())
+    return slot["value"]
 
 
 def _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, widget):
@@ -1335,9 +1350,12 @@ def _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report
     claims, origin, verified = first_pass_claims(archive, company, report_ids, reports)
     if not claims:
         return
-    candidates = [{"id": identifier, "kind": "disclosure", "title": row["title"], "published_at": row["published_at"]}
+    candidates = [{"id": identifier, "kind": "disclosure", "title": row["title"], "published_at": row["published_at"],
+                   **{field: (row.get("candidate") or {}).get(field) for field in ("first_announced_at", "corrected_at")
+                      if (row.get("candidate") or {}).get(field)}}
                   for identifier, row in by_id.items() if row["kind"] == "disclosure" and identifier in eligible_ids]
-    summary = summarize(claims, filing_versions(candidates, selected_ids=financial_ids, verified_ids=verified))
+    summary = _memo("evidence-gap-selection", (origin, repr(claims), repr(candidates), tuple(financial_ids), tuple(verified)),
+                    lambda: summarize(claims, filing_versions(candidates, selected_ids=financial_ids, verified_ids=verified)))
     show_gap_fill(summary, key=key, widget=widget, maximum=14, origin=origin, store=store)
 
 

@@ -56,7 +56,13 @@ def test_gap_step_suggests_point_in_time_filing_and_adds_only_on_confirm(archive
     saved = DraftStore(archive).read(key)
     assert saved["financial_ids"] == [ids["fy24"], ids["q3"]]
     assert saved["evidence_gap_decisions"][0]["source"] == "补齐建议（用户确认）"
-    assert any("已按你的确认补入 1 份财报" in item.value for item in at.success)
+    assert any("已按你的确认补入 1 份财报" in item.value for item in at.markdown)
+    assert any("可补的财报已全部补入" in item.value for item in at.success)
+    at.button(key=key + "-gap-undo").click().run()
+    assert not at.exception, at.exception
+    assert list(at.session_state[key + "-financial_ids"]) == [ids["fy24"]]
+    assert DraftStore(archive).read(key)["evidence_gap_decisions"][-1]["action"] == "undo"
+    assert at.checkbox(key=f"{key}-gap-gap-2025Q3")
 
 
 class _Runs:
@@ -114,3 +120,36 @@ _cross_results(result, {}, reasons=reasons)
     at = Test.from_string(script).run()
     assert not at.exception
     assert any("依据不足原因：缺材料（可补） · 缺三季报" in item.value for item in at.caption)
+
+
+def test_confirmation_record_reaches_the_new_task_specification(archive):
+    ids = archive.test_ids
+    store = DraftStore(archive)
+    key = scope_key("comprehensive", COMPANY)
+    store.save("global", company=COMPANY, mode="comprehensive", company_confirmed=True)
+    store.save(key, financial_ids=[ids["fy24"]], report_ids=[ids["report"]], material_end="2026-10-21")
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    at.button(key=key + "-gap-all").click().run()
+    start = at.button(key=key + "-start")
+    assert not start.disabled
+    start.click().run()
+    assert not at.exception, at.exception
+    run = DraftStore(archive).read(key)["selected_run"]
+    (record,) = archive.read(run)["analysis_spec"]["evidence_gap_confirmations"]
+    assert record["title"] == "铜陵有色2025年第三季度报告" and record["available_at"] < record["report_published_at"]
+
+
+def test_submit_keeps_confirmations_and_rejects_forged_ones(archive):
+    ids = archive.test_ids
+    record = {"title": "铜陵有色2025年第三季度报告", "period": "2025Q3", "first_announced_at": "2025-10-28",
+              "available_at": "2025-10-28", "report_published_at": "2025-11-05", "unlock_count": 1,
+              "decided_at": "t", "source": "补齐建议（用户确认）"}
+    spec = {"mode": "comprehensive", "company": COMPANY, "request_id": "gap-spec", "cutoff": "2026-10-21",
+            "financial_document_ids": [ids["fy24"], ids["q3"]], "report_document_ids": [ids["report"]],
+            "supporting_document_ids": [], "financial_comparison_type": "range_analysis",
+            "evidence_gap_confirmations": [record]}
+    run = archive.submit_analysis(spec)
+    assert archive.read(run)["analysis_spec"]["evidence_gap_confirmations"] == [record]
+    with pytest.raises(ValueError):
+        archive.submit_analysis({**spec, "request_id": "gap-forged",
+                                 "evidence_gap_confirmations": [{**record, "available_at": "2025-12-01"}]})

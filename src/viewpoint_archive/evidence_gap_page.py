@@ -69,20 +69,61 @@ def _accept(key, widget, gaps, accepted, maximum, store):
     st.session_state[key + "-gap-done"] = len(decisions)
 
 
+def _undo(key, widget, filing_ids, store):
+    """Remove confirmed additions again; the decision history keeps an undo entry."""
+    selected = [identifier for identifier in st.session_state.get(widget, []) if identifier not in filing_ids]
+    st.session_state[widget] = selected
+    stamp = datetime.now().isoformat(timespec="seconds")
+    history = [*store.read(key).get("evidence_gap_decisions", []),
+               *({"filing_id": identifier, "action": "undo", "decided_at": stamp} for identifier in filing_ids)]
+    store.save(key, financial_ids=selected, evidence_gap_decisions=history)
+    st.session_state[key + "-gap-undone"] = len(filing_ids)
+
+
+def _confirmed_now(store, key, widget):
+    """Additions confirmed through this step that are still in the selection (latest decision wins)."""
+    latest = {}
+    for decision in store.read(key).get("evidence_gap_decisions", []):
+        latest[decision.get("filing_id")] = decision
+    selected = set(st.session_state.get(widget, []))
+    return [row for identifier, row in latest.items() if row.get("action") == "add" and identifier in selected]
+
+
 def show_gap_fill(summary, *, key, widget, maximum, origin, store):
     """The 补齐建议 step shown between material selection and the start button."""
     gaps = summary["gaps"]
+    confirmed = _confirmed_now(store, key, widget)
     with st.container(border=True):
         st.markdown("#### 补齐建议 · 依据不足从哪里来")
-        st.caption(origin + "　系统只提示，不会自动加入任何材料；勾选并点击确认后才计入本次选材。")
+        st.caption(origin + "　系统只提示，不会自动加入任何材料；只有你点击确认，财报才会计入本次选材。")
         show_before_after(summary)
         if error := st.session_state.pop(key + "-gap-error", None):
             st.error(error)
         if done := st.session_state.pop(key + "-gap-done", None):
-            st.success(f"已按你的确认补入 {done} 份财报，可在上方财报清单中看到并取消。开始分析后将重新核验。")
+            st.toast(f"已补入 {done} 份财报")
+        if undone := st.session_state.pop(key + "-gap-undone", None):
+            st.toast(f"已撤销 {undone} 份补入")
+        if confirmed:
+            with st.container(border=True):
+                st.markdown(f"**✓ 已按你的确认补入 {len(confirmed)} 份财报**")
+                for row in confirmed:
+                    st.caption(f"{row.get('title', '')} · 报告期 {row.get('period', '')} · "
+                               f"本版本公开 {row.get('available_at') or row.get('first_announced_at', '')} · "
+                               f"预计多验证 {row.get('unlock_count', 0)} 条 · 确认于 {row.get('decided_at', '')}")
+                st.caption("开始分析后，这些财报会重新核验，确认记录会写入报告。也可以在上方财报清单中逐份取消。")
+                st.button("撤销这些补入", key=key + "-gap-undo", on_click=_undo,
+                          args=(key, widget, [row["filing_id"] for row in confirmed], store))
         if not gaps:
-            st.info("当前没有可补的财报：剩余依据不足属于“材料本身无此数据”或“研报表述过模糊”，或所需财报不在候选与日期范围内。")
+            remaining = summary["after_projection"]["insufficient"]
+            if confirmed:
+                st.success("可补的财报已全部补入。" + (f"剩余 {remaining} 条依据不足属于“材料本身无此数据”或“研报表述过模糊”，补材料也解决不了。"
+                                                 if remaining else ""))
+            elif summary["before"]["reasons"]["missing_filing"]:
+                st.info("缺的财报不在当前候选或日期范围内：可放宽“材料发布日期”或先联网搜索，再回到这里补齐。")
+            else:
+                st.info("没有需要补的财报：剩余依据不足属于“材料本身无此数据”或“研报表述过模糊”。")
             return
+        st.markdown(f"**可补 {len(gaps)} 份财报，预计共多验证 {sum(item['unlock_count'] for item in gaps)} 条**")
         chosen = []
         for item in gaps:
             with st.container(border=True):
@@ -90,18 +131,21 @@ def show_gap_fill(summary, *, key, widget, maximum, origin, store):
                 checked = head.checkbox(f"**{item['label']}** · {item['title']}", key=f"{key}-gap-{item['gap_id']}")
                 tail.markdown(f"<div style='text-align:right;font-size:1.05rem;color:#b45309'>"
                               f"预计多验证 <b>{item['unlock_count']}</b> 条</div>", unsafe_allow_html=True)
-                correction = f" · 更正 {item['corrected_at']}" if item.get("corrected_at") else ""
-                st.caption(f"报告期 {item['period']} · 首次公告 {item['first_announced_at']}{correction}"
-                           f" ＜ 研报发布 {item['earliest_report_published_at']} ✓ 时点合规（只用研报发布前已公告的版本）")
+                version = (f" · 本版本公开 {item['available_at']}"
+                           if item.get("available_at") and item["available_at"] != item["first_announced_at"] else "")
+                st.caption(f"报告期 {item['period']} · 首次公告 {item['first_announced_at']}{version}"
+                           f" ＜ 研报发布 {item['earliest_report_published_at']} ✓ 时点合规（只用研报发布前已公开的文本）")
+                if item.get("note"):
+                    st.caption("版本说明：" + item["note"])
                 if checked:
                     chosen.append(item["gap_id"])
         everything = [item["gap_id"] for item in gaps]
-        first, second, third = st.columns(3)
+        first, second, third = st.columns([2, 2, 3])
         first.button(f"全部补齐（{len(gaps)} 份）", type="primary", key=key + "-gap-all",
                      on_click=_accept, args=(key, widget, gaps, everything, maximum, store))
-        second.button(f"补入勾选的 {len(chosen)} 份", key=key + "-gap-some", disabled=not chosen,
+        second.button(f"只补勾选的 {len(chosen)} 份", key=key + "-gap-some", disabled=not chosen,
                       on_click=_accept, args=(key, widget, gaps, chosen, maximum, store))
-        third.caption("不补也可以直接开始：剩余条目仍标为依据不足并注明原因。")
+        third.caption("也可以不补，直接点下方「开始」：剩余条目仍标为依据不足，并注明原因。")
 
 
 def show_claim_reasons(summary):

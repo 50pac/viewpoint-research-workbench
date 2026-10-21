@@ -265,6 +265,8 @@ def build_report_model(snapshot):
     # occupies the opening brief. Pure working notes are grouped separately;
     # every original row/classification remains in the detailed sections.
     editorial = build_result_editorial(snapshot, editorial_rows)
+    if editorial.get("research_overview"):
+        counts = editorial["research_overview"]
     summary = [{key: item.get(key, "") for key in ("ref", "title", "text", "category")}
                for item in editorial["highlights"][:4]]
 
@@ -275,7 +277,7 @@ def build_report_model(snapshot):
                 notices.append(text)
     if legacy_overview:
         notices.insert(0, "历史记录按原状态只读展示；列示观察、已计算维度与待补条目分别统计，可能相互引用，不相加为独立发现。未补造新版已确认变化。")
-    elif not core_rows:
+    elif not core_rows and not any(row.get("_kind") == "institution_synthesis" for row in editorial_rows):
         notices.insert(0, "本记录尚无可导出的分类结论；只展示已经保存的分析、来源与缺口。")
     partial = snapshot.get("status") not in {"complete", "completed"}
     binding = financial_binding_quality(snapshot)

@@ -203,6 +203,44 @@ def _complete_items(values):
     return [value for value in values if isinstance(value, Mapping)] if isinstance(values, list) else []
 
 
+def institution_comparison_priority(item):
+    """Prefer saved substantive disagreements, keeping each target period."""
+    order = {"机构分歧": 0, "机构共同认识": 1, "独家关注": 2, "口径或时点待对齐": 3}
+    period = re.search(r"20\d{2}", str(item.get("period") or ""))
+    return (order.get(item.get("category"), 4), int(period[0]) if period else 9999)
+
+
+def research_comparison_overview(snapshot):
+    """Count located saved comparisons, never convert them into actual facts."""
+    synthesis = snapshot.get("research_synthesis") or {}
+    mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
+    if mode != "research" or synthesis.get("mode") != "cross_institution":
+        return []
+    overview = []
+    for key, label in (("consensus", "机构共识"), ("disagreements", "原文列示分歧"),
+                       ("not_comparable", "口径待对齐"), ("unique_views", "独家关注")):
+        identities = set()
+        for row in _complete_items(synthesis.get(key)):
+            located = []
+            for observation in _complete_items(row.get("observations") or row.get("sources")):
+                quote = observation.get("quote") or {}
+                if isinstance(quote, Mapping) and quote.get("document_id") and quote.get("text") and observation.get("institution"):
+                    located.append((observation["institution"], str(quote.get("document_id")),
+                        str(quote.get("page", quote.get("physical_page", ""))), str(quote.get("start", "")),
+                        str(quote.get("end", "")), str(quote["text"])))
+            if not row.get("conclusion") or len({item[0] for item in located}) < (1 if key == "unique_views" else 2):
+                continue
+            identities.add((str(row.get("metric") or row.get("title") or ""), str(row.get("period") or ""),
+                str(row.get("nature") or ""), str(row.get("conclusion")), tuple(sorted(set(located)))))
+        overview.append({"label": label, "count": len(identities)})
+    return overview
+
+
+RESEARCH_COMPARISON_SCOPE = ("统计所选研报中有原文定位的机构观点对照；共识仅表示材料表述一致，"
+    "原文列示分歧不代表某家预测正确或实际业绩已实现。不同目标期间分别列示，同文重复不重复计数；"
+    "评级体系、币种、期限或量度未对齐的条目另列，缺少原文的必检项保留在缺口与附录。")
+
+
 def financial_binding_quality(snapshot):
     """Project explicit preparation gaps without changing a saved task status."""
     reports = (snapshot.get("financial_result") or {}).get("reports") or []
@@ -219,6 +257,11 @@ def financial_binding_quality(snapshot):
 def _evidence_working_note(row, view):
     """Distinguish an unavailable input or note lead from an economic finding."""
     meta = row.get("_fact") or {}
+    if view["module"] == "机构观点综合" and not view["evidence"]:
+        return True
+    if view["module"] == "重要主题":
+        return (meta.get("status") in {"not_mentioned", "identified_unpaired"}
+                or view["category"] in {"未见明确原文", "已识别未配对"})
     if view["module"] == "附注分析":
         return view["category"] not in {"原文披露不利事项", "原文事项陈述"}
     return (view["module"] in {"财报分析", "财务维度"}
@@ -314,7 +357,9 @@ def build_result_editorial(snapshot, rows=None):
             full_text = str(row.get("conclusion") or row.get("结论与原文") or "").strip()
             view["hide_in_reading"] = evidence_note or (full_text == str(row.get("_primary_text") or full_text).strip() and not re.search(r"\d", full_text))
             working.append(view)
-            label = ("附注线索（完整附录保留）" if view["module"] == "附注分析" else
+            label = ("重要主题必检：" + view["title"] if view["module"] == "重要主题" else
+                     "附注线索（完整附录保留）" if view["module"] == "附注分析" else
+                     "机构观点出处待补" if view["module"] == "机构观点综合" and evidence_note else
                      "财务原格取证缺口" if evidence_note else
                      view["title"] if view["title"] != "分析结论" else view["module"])
             gap_groups.setdefault(label, []).append(view)
@@ -358,6 +403,9 @@ def build_result_editorial(snapshot, rows=None):
     for label, values in gap_groups.items():
         first = (f"保留{len(values)}条附注原文或主题线索，未列为独立经营结论；金额及完整引文可在附录复核。"
                  if label == "附注线索（完整附录保留）" else
+                 (f"所选原件中尚未定位{values[0]['title']}的明确披露，不等于公司未发生该事项。" if not any(value["evidence"] for value in values) else
+                  f"{values[0]['title']}已定位原文，但尚未形成严格可比结论；原文及限定条件保留在完整附录。")
+                 if label.startswith("重要主题必检：") else
                  f"{len(values)}项指标未绑定足够的原格，不能计算；需处理资料解析与期间、单位、主体证明，不能据此认定原文没有披露。"
                  if label == "财务原格取证缺口" else
                  next((value["text"] for value in values if value["text"]), "尚未形成可核验的结论。"))
@@ -381,8 +429,11 @@ def build_result_editorial(snapshot, rows=None):
     # reading edition, so one amount cannot occupy two cards with apparently
     # contradictory statuses. Complete rows below keep every original state.
     core_by_ref = {ref: item for item in core["items"] for ref in item.get("related_refs") or []}
+    research_overview = research_comparison_overview(snapshot)
+    research_first = sorted((row for row in candidates if row["module"] == "机构观点综合" and row["evidence"]),
+                            key=institution_comparison_priority) if research_overview else []
     projected, seen_refs, seen_highlights = [], set(), set()
-    for candidate in [*selected, *candidates]:
+    for candidate in [*research_first, *selected, *candidates]:
         if candidate["category"] == "研报原文披露" and candidate["ref"] not in disclosure_refs:
             continue
         item = core_by_ref.get(candidate.get("ref"), candidate)
@@ -412,9 +463,10 @@ def build_result_editorial(snapshot, rows=None):
             "conclusion_count": len(candidates), "working_note_count": len(working),
             "record_counts": {"analytical_rows": len(candidates), "working_rows": len(working),
                               "note_rows": sum(_row_view(row)["module"] == "附注分析" for row in rows),
-                              "evidence_gaps": sum(_evidence_working_note(row, _row_view(row)) and _row_view(row)["module"] != "附注分析" for row in rows)},
+                              "evidence_gaps": sum(_evidence_working_note(row, _row_view(row)) and _row_view(row)["module"] in {"财报分析", "财务维度"} for row in rows)},
             "core_findings": core["items"], "finding_counts": core["counts"], "duplicate_corroborations": core["duplicates"],
-            "status_overview": status_overview,
+            "status_overview": status_overview, "research_overview": research_overview,
+            "research_scope": RESEARCH_COMPARISON_SCOPE if research_overview else "",
             "financial_meaning": meaning, "research_groups": research_groups,
             "scope": "摘要摘取本次已保存的完整结论，不改变核验状态。所有分类、原文、证据和复核记录仍保留在完整分析底稿及导出文件中。"}
 

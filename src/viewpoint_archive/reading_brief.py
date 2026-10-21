@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter, OrderedDict
 
-from .result_editorial import natural_text, select_disclosure_highlights
+from .result_editorial import institution_comparison_priority, natural_text, select_disclosure_highlights
 
 _IMPORTANT = re.compile(r"分红|回购|评级|估值|目标价|扣非|非经常|盈利质量|持续经营|违约|诉讼|担保|减值|受限|冲突|分歧")
 _MATERIAL = re.compile(r"失败|超时|中断|未完成|不足|未取得|尚未|缺少|缺失|无法|未能|不能|待核|未核|未覆盖|不利|错|扫描|无缓存")
@@ -26,6 +26,8 @@ def reading_metrics(brief):
     """Use legacy saved states instead of empty modern classification totals."""
     if brief.get("status_overview"):
         return brief["status_overview"]
+    if brief.get("research_overview"):
+        return brief["research_overview"]
     counts = brief.get("counts") or {}
     if brief.get("mode") == "financial":
         return [{"label": label, "count": counts.get(key, 0)} for key, label in (
@@ -97,7 +99,8 @@ def _card(item, row_by_ref, model):
             "text": item.get("text") or natural_text(row.get("display_conclusion") or row.get("conclusion")),
             "category": item.get("category") or row.get("category") or "待核",
             "period": natural_text(item.get("period") or row.get("period") or "期间未记录"),
-            "bucket": _BUCKET_LABELS.get(item.get("target_scope"), "研究结论"),
+            "bucket": ("机构观点原文对照" if item.get("module") == "机构观点综合"
+                       else _BUCKET_LABELS.get(item.get("target_scope"), "研究结论")),
             "scope": _reading_scope(item.get("scope") or row.get("scope") or ""),
             "related_refs": related,
             "evidence_refs": list(refs), "locators": _locators(model, refs)}
@@ -118,8 +121,16 @@ def build_reading_brief(model):
     # A dozen full conclusions is enough for a normal decision brief.  Actual
     # conflicts and adverse disclosures are retained separately without a cap.
     eligible = [item for _, item in ordered if item.get("module") not in {"附注分析", "重要主题原文"}
-                and (item.get("target_scope") != "unresolved" or not item.get("is_historical") and _IMPORTANT.search(item.get("title", "")))]
+                and (item.get("target_scope") != "unresolved" or not item.get("is_historical")
+                     and (item.get("module") == "机构观点综合" or _IMPORTANT.search(item.get("title", ""))))]
     financial_mode = model.get("mode") == "financial"
+    research_overview = editorial.get("research_overview") or []
+    if research_overview:
+        comparisons = sorted((item for item in eligible if item.get("module") == "机构观点综合" and item.get("evidence")),
+                             key=institution_comparison_priority)
+        for item in comparisons[:6]:
+            selected.append(_card(item, row_by_ref, model))
+            selected_refs.add(item.get("ref"))
     # Preserve the analysis chain in a combined brief: a dense collection of
     # balance-sheet amounts must not crowd out profitability quality, a broker
     # disagreement, or the boundary of the comprehensive judgment.
@@ -133,7 +144,7 @@ def build_reading_brief(model):
                 if angle in item.get("title", "")), len(_FINANCIAL_ANGLES)))
         if bucket == "reported_disclosure":
             bucket_items = select_disclosure_highlights(bucket_items, limit=limit)
-        for item in bucket_items[:limit]:
+        for item in [item for item in bucket_items if item.get("ref") not in selected_refs][:limit]:
             if len(selected) >= 10:
                 break
             selected.append(_card(item, row_by_ref, model))
@@ -244,10 +255,15 @@ def build_reading_brief(model):
         for location in card["locators"]:
             evidence.setdefault(location, []).append(card["ref"])
     counts = editorial.get("finding_counts") or {}
+    if research_overview:
+        counts = {**counts, "scope": editorial["research_scope"]}
     selected_refs = {ref for card in selected for ref in card["related_refs"] if ref}
     scope = (f"阅读版选列 {len(selected)} 项研究结论（关联 {len(selected_refs)} 条底稿），本次完整底稿共 {editorial.get('original_count', len(all_rows))} 条；"
              f"另保留 {len(compact_risks)} 类重要分歧或缺口、图表覆盖与来源。选择顺序为当期事实、预测修订、派生关系和其他判断；不是完整结论清单。"
              "工作台的完整附录版保留全部分类、附注线索、精确引文和证据索引；CSV／Excel保留全部结论行，JSON保留完整原始结果。")
+    if research_overview:
+        scope = scope.replace("选择顺序为当期事实、预测修订、派生关系和其他判断",
+                              "优先选列有原文支持的机构分歧、共识与独家关注，再列其他判断")
     records = editorial.get("record_counts") or {}
     if records:
         scope += (f"其中附注线索 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条，"
@@ -263,6 +279,7 @@ def build_reading_brief(model):
     return {"findings": selected, "risks": compact_risks, "coverage": coverage,
             "financial_disclosures": {**disclosures, "items": disclosure_cards},
             "counts": counts, "mode": model.get("mode"), "status_overview": editorial.get("status_overview") or [],
+            "research_overview": research_overview,
             "scope": scope, "sources": model.get("sources") or [],
             "evidence": [{"text": text, "refs": list(dict.fromkeys(refs))} for text, refs in evidence.items()],
             "selected_count": len(selected), "total_count": editorial.get("original_count", len(all_rows)),

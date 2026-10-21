@@ -146,3 +146,16 @@ def test_single_second_quarter_needs_both_half_year_and_first_quarter():
     assert {g["period"] for g in summarize(built, versions)["gaps"]} == {"2026H1", "2026Q1"}
     assert summarize(built, versions, accepted_gap_ids=["gap-2026H1"])["after_projection"]["insufficient"] == 1
     assert summarize(built, versions)["after_projection"]["pending"] == 1
+
+
+def test_demo_fixture_numbers_are_reproducible():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from demo_evidence_gap import demo_summary
+    result = demo_summary()
+    assert (result["before"]["insufficient"], result["before"]["total"]) == (14, 18)
+    assert result["before"]["reasons"] == {"missing_filing": 9, "not_in_filing": 3, "too_vague": 2}
+    assert result["after_projection"]["insufficient"] == 5 and result["after_projection"]["pending"] == 9
+    assert [g["label"] for g in result["gaps"]] == ["2025年第三季度报告", "2025年年度报告", "2026年第一季度报告"]
+    assert all(g["first_announced_at"] < g["earliest_report_published_at"] for g in result["gaps"])

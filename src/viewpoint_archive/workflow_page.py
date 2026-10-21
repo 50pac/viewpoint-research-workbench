@@ -1480,6 +1480,8 @@ def workflow_page(archive, callbacks):
         key = scope_key(mode, company)
         if snapshot.get("status") not in TERMINAL:
             store.save(key, selected_run=pending, panel="新建分析", progress_kind="analysis", progress_run=pending)
+            if snapshot.get("status") in {"queued", "running"}:
+                st.session_state["workflow-focus-progress"] = key
         else:
             store.save(key, selected_run=pending, panel="结果与复核")
         for suffix in ("-panel", "-selected-run"):

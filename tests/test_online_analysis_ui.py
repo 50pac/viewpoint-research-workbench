@@ -462,6 +462,42 @@ def test_acquisition_progress_uses_ready_items_and_start_focus_is_not_replayed(o
     assert len(manager.submissions) == 1
 
 
+@pytest.mark.parametrize("status", ["queued", "running", "completed", "partial"])
+def test_pending_revision_focuses_active_progress_once_but_history_does_not(online_ui, monkeypatch, status):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    ui = app(owner)
+    snapshot = {"id": "review-revision", "status": status, "company": COMPANY, "mode": "financial",
+        "stage": "本次复核正在读取财报", "created_at": "2026-10-21T10:00:00+08:00",
+        "analysis_spec": {"mode": "financial", "financial_document_ids": [], "report_document_ids": []},
+        "source_ids": [], "parent": "original-task", "result_version": 2}
+    monkeypatch.setattr("viewpoint_archive.workflow_page._progress_snapshot", lambda *args: snapshot)
+    result_views = []
+    monkeypatch.setattr("viewpoint_archive.workflow_page._result_panel",
+        lambda *args: result_views.append(args[4]))
+    ui.session_state["workflow-next-run"] = snapshot["id"]
+    ui.run()
+    assert_clean(ui)
+    active = status in {"queued", "running"}
+    assert ui.radio(key=key + "-panel").value == ("新建分析" if active else "结果与复核")
+    draft = store.read(key)
+    assert draft["selected_run"] == snapshot["id"]
+    scripts = [item.proto.body for item in ui.get("html") if item.proto.unsafe_allow_javascript]
+    assert len(scripts) == int(active)
+    if active:
+        assert draft["progress_run"] == snapshot["id"]
+        assert "scrollIntoView" in scripts[0]
+        assert any(item.value == "3 · 本次分析进度" for item in ui.subheader)
+        assert not result_views
+    else:
+        assert result_views == [key]
+    ui.run()
+    assert_clean(ui)
+    assert not [item for item in ui.get("html") if item.proto.unsafe_allow_javascript]
+    assert not manager.submissions
+    assert store.read(key)["selected_run"] == snapshot["id"]
+
+
 def test_legacy_acquisition_with_unknown_denominator_has_stage_without_zero_bar(online_ui):
     owner, manager, store, _ = online_ui
     key = scope_key("financial", COMPANY)

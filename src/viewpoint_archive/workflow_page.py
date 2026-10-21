@@ -643,9 +643,25 @@ def _online(archive, company, mode, key):
         st.warning(warning)
 
 
+def _sync_material_polling(jobs, key):
+    # Only the queue polls. A completed/failed item refreshes the sibling
+    # checklist once; ordinary parsing ticks never rebuild its widgets.
+    active = {job["id"] for job in jobs
+              if job.get("status") in {"saving", "saved", "queued", "running", "parsing"}}
+    pending_key = key + "-material-pending"
+    polling_key = key + "-material-polling"
+    previous = set(st.session_state.get(pending_key, []))
+    previous_polling = st.session_state.get(polling_key, False)
+    st.session_state[pending_key] = sorted(active)
+    st.session_state[polling_key] = bool(active)
+    if previous_polling != bool(active) or previous - active:
+        st.rerun()
+
+
 def _queue(archive, company, key):
     jobs = [_dict(j) for j in _library(archive).jobs()]
     jobs = [j for j in jobs if _matches((j.get("metadata") or {}).get("company", j.get("company", "")), company)]
+    _sync_material_polling(jobs, key)
     if not jobs:
         return
     st.markdown("**资料保存与解析状态**")
@@ -1591,6 +1607,7 @@ def workflow_page(archive, callbacks):
         _uploads(archive, company, key)
     with online_tab:
         _online(archive, company, mode, key)
-    _queue(archive, company, key)
+    interval = "3s" if st.session_state.get(key + "-material-polling", False) else None
+    st.fragment(run_every=interval)(_queue)(archive, company, key)
     st.subheader("选定资料并开始分析")
     _select_documents(archive, company, mode, store, key, cutoff=cutoff)

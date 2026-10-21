@@ -98,7 +98,7 @@ def rules_digest() -> str:
     digest = hashlib.sha256(Path(__file__).read_bytes())
     for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
                  "financial_dimensions_halfyear.py", "financial_dimensions_annual.py",
-                 "financial_dimensions_annual_summary.py", "financial_proof_codec.py"):
+                 "financial_dimensions_annual_summary.py", "financial_dimensions_reconciled_summary.py", "financial_proof_codec.py"):
         extra_rules = directory / name
         if extra_rules.is_file():
             digest.update(extra_rules.read_bytes())
@@ -198,7 +198,11 @@ class DimensionValue(Record):
             if self.summary_proof is None or self.word_proof is not None:
                 raise ValueError("主要会计数据缺少主表勾稽及原格证明")
             try:
-                validate_summary_value(self)
+                if self.summary_proof.get("version") == "reconciled-summary-native-v2":
+                    from .financial_dimensions_reconciled_summary import validate_value
+                    validate_value(self)
+                else:
+                    validate_summary_value(self)
             except (KeyError, IndexError, TypeError) as exc:
                 raise ValueError("主要会计数据证明结构不完整") from exc
             return self
@@ -474,6 +478,15 @@ def _chain(evidence, page, table, regions, statement, title, column_bounds=None)
         if len(target.grid[0]) != len(original.grid[0]):
             raise ValueError("续页列数变化")
         bounds = column_bounds or tuple(regions[x].bbox[::2] for x in original.grid[0])
+        # PDF pagination may slightly rescale the whole grid. Align only when
+        # both outer edges remain within the existing one-point tolerance; the
+        # original cells and original coordinates stay in every evidence piece.
+        # Interior columns must still match within one point after alignment.
+        if all(abs(a - b) <= 1 for a, b in zip(original.bbox[::2], target.bbox[::2])):
+            old_left, old_right = original.bbox[::2]
+            new_left, new_right = target.bbox[::2]
+            scale = (new_right - new_left) / (old_right - old_left)
+            bounds = tuple(tuple(new_left + (x - old_left) * scale for x in lane) for lane in bounds)
         for row_number, row in enumerate(target.grid):
             if repeated and row_number == 0:
                 if any(abs(a - b) > 1 for x, y in zip(next_bounds, bounds) for a, b in zip(x, y)):
@@ -617,6 +630,13 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                         chain = chain[:1]
                 boundary = _continuation_witnesses(chain) if len(chain) > 1 else ()
                 for table_index, (t, rs) in enumerate(chain):
+                    value_bounds = column_bounds
+                    if table_index and all(abs(a - b) <= 1 for a, b in zip(table.bbox[::2], t.bbox[::2])):
+                        left, right = table.bbox[::2]
+                        new_left, new_right = t.bbox[::2]
+                        factor = (new_right - new_left) / (right - left)
+                        value_bounds = tuple(tuple(new_left + (x - left) * factor for x in lane)
+                                             for lane in column_bounds)
                     for row_number, row in enumerate(t.grid):
                         if not row[0]:
                             continue
@@ -638,7 +658,7 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                                     f"第{t.physical_page}页 {label.exact_text} {header.exact_text}为{state}，未补零"
                                 )
                                 continue
-                            if any(abs(a - b) > 1 for a, b in zip(cell.bbox[::2], column_bounds[col])):
+                            if any(abs(a - b) > 1 for a, b in zip(cell.bbox[::2], value_bounds[col])):
                                 refusals.append(f"第{t.physical_page}页 {label.exact_text}数值格跨列，未绑定")
                                 continue
                             pieces = (
@@ -1092,6 +1112,12 @@ def analyze_dimension_evidence(
 
     annual_summary, annual_summary_refusals = derive_annual_summary_values(evidence, filing_id, values)
     values, refusals = (*values, *annual_summary), (*refusals, *annual_summary_refusals)
+    from .financial_dimensions_reconciled_summary import derive_values as derive_reconciled_summary
+    reconciled, reconciled_refusals = derive_reconciled_summary(evidence, filing_id, values, relative_context)
+    resolved_summary_pages = {v.evidence[0].physical_page for v in reconciled}
+    refusals = tuple(reason for reason in refusals if not any(
+        reason.startswith(f"第{number}页主要会计数据：") for number in resolved_summary_pages))
+    values, refusals = (*values, *reconciled), (*refusals, *reconciled_refusals)
     additions = []
     for v in bound_values:
         # Keep unresolved observations unresolved; convert only fully bound frozen proof values.
@@ -1151,26 +1177,27 @@ def prepare_dimensions(
             starts.append(page.number)
     # Consolidated statements first, complete four-page windows, explicit omitted candidates.
     starts.sort(key=lambda n: ("合并" not in document.pages[n - 1].text, n))
+    quarter_context = {p.number for p in document.pages if p.number <= 4} if starts and filing_id.endswith(("Q1", "Q3")) else set()
     selected = set()
+    # First-four-page identity/summary context has its own bounded allowance;
+    # it must not be displaced by optional parent-company statement windows.
+    page_limit = 16
     candidates = {n for p in starts for n in range(p, min(p + 4, len(document.pages) + 1))}
     for p in starts:
         window = set(range(p, min(p + 4, len(document.pages) + 1)))
-        if len(selected | window) <= 16:
+        if len(selected | window) <= page_limit:
             selected.update(window)
     if starts and filing_id.endswith(("Q1", "Q3")):
-        quarter_context = {p.number for p in document.pages if p.number <= 4}
         candidates.update(quarter_context)
-        if len(selected | quarter_context) <= 16:
-            selected.update(quarter_context)
     summary_pages = {p.number for p in document.pages
                      if "主要会计数据" in _compact(p.text) and "上年同期" in _compact(p.text)
                      and "本报告期" in _compact(p.text) and "单位" in _compact(p.text)}
     if filing_id.endswith("FY"):
         summary_pages.update(p.number for p in document.pages if "主要会计数据" in _compact(p.text)
-                             and "调整后" in _compact(p.text) and "扣除非经常性损益" in _compact(p.text))
+                             and "扣除非经常性损益" in _compact(p.text))
     candidates.update(summary_pages)
     for number in sorted(summary_pages):
-        if selected and len(selected) < 16:
+        if selected and len(selected) < page_limit:
             selected.add(number)
     if not selected:
         if any(
@@ -1222,12 +1249,15 @@ def prepare_dimensions(
         context_pages = annual_context_pages(document, filing_id)
         if context_pages:
             relative_context = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=context_pages)
+    elif quarter_context:
+        context_pages = tuple(sorted(quarter_context))
+        relative_context = capture_pdf(pdf_path, expected_sha256=expected_sha256, pages=context_pages)
     return analyze_dimension_evidence(
         evidence,
         filing_id,
         bound_values=bound_values,
         document=document,
         attempted_pages=tuple(sorted(selected | set(context_pages))),
-        omitted_candidate_pages=tuple(sorted(candidates - selected)),
+        omitted_candidate_pages=tuple(sorted(candidates - selected - set(context_pages))),
         relative_context=relative_context,
     )

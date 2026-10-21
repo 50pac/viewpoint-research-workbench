@@ -34,12 +34,16 @@ def statement_pdf(
     title_number="",
     contract_row=None,
     impairment_row=None,
+    continuation_drift=None,
+    accounting_summary=None,
+    summary_unit="单位：元 币种：人民币",
+    quarter_summary=False,
+    summary_next_other_table=False,
 ):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
 
-    def grid(rows, top=680):
-        xs = (40, 310, 430, 560)
+    def grid(rows, top=680, xs=(40, 310, 430, 560)):
         for i in range(len(rows) + 1):
             pdf.line(xs[0], top - i * 16, xs[-1], top - i * 16)
         for x in xs:
@@ -57,7 +61,7 @@ def statement_pdf(
 
     def heading(title, caption):
         pdf.setFont("STSong-Light", 8)
-        pdf.drawString(40, 790, "样本股份有限公司2025年年度报告")
+        pdf.drawString(40, 790, "样本股份有限公司2025年第一季度报告" if quarter_summary else "样本股份有限公司2025年年度报告")
         pdf.drawString(40, 760, title_number + scope + title)
         pdf.drawString(40, 740, caption)
         pdf.drawString(40, 720, unit)
@@ -87,7 +91,7 @@ def statement_pdf(
     ]
     if contract_row:
         balance.insert(4, contract_row)
-    heading("资产负债表", "2025年12月31日")
+    heading("资产负债表", balance_header if quarter_summary else "2025年12月31日")
     if split:
         grid(balance[:9])
         pdf.drawString(280, 30, "1/4")
@@ -96,14 +100,14 @@ def statement_pdf(
         pdf.drawString(40, 790, "样本股份有限公司2025年年度报告")
         if seam:
             pdf.drawString(40, 770, seam)
-        grid(balance[9:], top=740)
+        grid(balance[9:], top=740, xs=continuation_drift or (40, 310, 430, 560))
     else:
         grid(balance)
     pdf.showPage()
-    heading("利润表", "2025年1—12月")
+    heading("利润表", "2025年1—3月" if quarter_summary else "2025年1—12月")
     grid(
         [
-            ("项目", flow_header, "2024年度"),
+            ("项目", flow_header, "2024年1—3月" if quarter_summary else "2024年度"),
             ("营业收入", "1000", "900"),
             cost_row,
             *([impairment_row] if impairment_row else []),
@@ -112,22 +116,121 @@ def statement_pdf(
         ]
     )
     pdf.showPage()
-    heading("现金流量表", "2025年1—12月")
+    heading("现金流量表", "2025年1—3月" if quarter_summary else "2025年1—12月")
     grid(
         [
-            ("项目", flow_header, "2024年度"),
+            ("项目", flow_header, "2024年1—3月" if quarter_summary else "2024年度"),
             ("经营活动产生的现金流量净额", "120", "100"),
             ("购建固定资产、无形资产和其他长期资产支付的现金", capex, "25"),
             ("六、期末现金及现金等价物余额", "100", "90"),
         ]
     )
+    if accounting_summary is not None:
+        pdf.showPage()
+        pdf.setFont("STSong-Light", 8)
+        pdf.drawString(40,720,summary_unit)
+        pdf.setFont("STSong-Light", 3.3)
+        summary_rows=[
+            ("主要会计数据","2025年","2024年","本期比上年同期增减(%)","2023年"),
+            ("营业收入",str(accounting_summary),"900","11.11","800"),
+            ("归属于上市公司股东的净利润","90","75","20","70"),
+            ("归属于上市公司股东的扣除非经常性损益的净利润","85","72","18","68"),
+            ("经营活动产生的现金流量净额","120","100","20","90"),
+        ]
+        if quarter_summary:
+            summary_rows=[("项目","本报告期","上年同期","本报告期比上年同期增减(%)"),
+                          *(row[:4] for row in summary_rows[1:])]
+        grid(summary_rows,xs=(40,310,390,470,560) if quarter_summary else (40,310,370,430,500,560))
+        if summary_next_other_table:
+            pdf.showPage()
+            pdf.setFont("STSong-Light", 8)
+            pdf.drawString(40,740,"股本变动情况")
+            grid([("项目","期末股本","期初股本"),("股份总数","100","90")])
     pdf.save()
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    return capture_pdf(path, expected_sha256=sha, pages=tuple(range(1, 5 if split else 4)))
+    return capture_pdf(path, expected_sha256=sha, pages=tuple(range(1, (5 if split else 4)+(accounting_summary is not None)+summary_next_other_table)))
 
 
 def report(tmp_path, **kwargs):
     return analyze_dimension_evidence(statement_pdf(tmp_path / "statements.pdf", **kwargs), "600001-2025FY")
+
+
+def test_subpoint_outer_rescaling_preserves_original_continuation_values(tmp_path):
+    result = report(tmp_path, split=True, continuation_drift=(40, 310.2, 431.04, 560.4))
+    assert any(v.metric == "total_liabilities" and v.amount_cny == 200 for v in result.values), result.refusals
+    assert not any("续页格槽边界" in refusal for refusal in result.refusals)
+    for value in result.values:
+        assert DimensionValue.model_validate(value.model_dump()) == value
+
+
+def test_interior_competing_column_still_refuses_despite_small_outer_drift(tmp_path):
+    result = report(tmp_path, split=True, continuation_drift=(40, 310, 435, 560.4))
+    assert any("续页格槽边界" in refusal for refusal in result.refusals)
+    assert not any(v.metric == "total_liabilities" for v in result.values)
+
+
+def test_ordinary_summary_requires_all_six_native_amounts_and_replays(tmp_path):
+    from copy import deepcopy
+    result=report(tmp_path,accounting_summary=1000)
+    values=[v for v in result.values if v.metric=="parent_profit_ex_nonrecurring"]
+    assert sorted(v.amount_cny for v in values)==[72,85],result.refusals
+    assert not any(reason.startswith("第4页主要会计数据：") for reason in result.refusals)
+    for value in values:
+        assert value.summary_proof["version"]=="reconciled-summary-native-v2"
+        assert len(value.summary_proof["anchors"])==6
+        assert DimensionValue.model_validate(value.model_dump())==value
+        damaged=deepcopy(value.model_dump())
+        damaged["summary_proof"]["anchors"][0]["scope"]="parent"
+        with pytest.raises(ValueError):
+            DimensionValue.model_validate(damaged)
+        damaged=deepcopy(value.model_dump())
+        damaged["row"]["slot"]=3
+        with pytest.raises(ValueError):
+            DimensionValue.model_validate(damaged)
+
+
+def test_complete_q1_summary_does_not_absorb_following_stock_table(tmp_path):
+    evidence=statement_pdf(tmp_path/"q1-complete.pdf",scope="合并",balance_header="2025年3月31日",
+        flow_header="2025年1—3月",accounting_summary=1000,quarter_summary=True,summary_next_other_table=True)
+    result=analyze_dimension_evidence(evidence,"600001-2025Q1")
+    values=[v for v in result.values if (v.summary_proof or {}).get("version")=="reconciled-summary-native-v2"]
+    assert sorted(v.amount_cny for v in values)==[72,85],result.refusals
+    assert all(len(v.summary_proof["tables"])==1 for v in values)
+    assert all(v.evidence[0].physical_page==4 for v in values)
+    assert all(v.end==date(2025 if v.amount_cny==85 else 2024,3,31) for v in values)
+    for value in values:
+        assert DimensionValue.model_validate(value.model_dump())==value
+
+
+@pytest.mark.parametrize("settings",[{"accounting_summary":999},
+    {"accounting_summary":1000,"scope":"母公司"},
+    {"accounting_summary":1000,"summary_unit":"单位：万元 币种：人民币"},
+    {"accounting_summary":1000,"summary_unit":"单位：元 币种：美元"}])
+def test_ordinary_summary_rejects_mismatch_parent_only_and_conflicting_units(tmp_path,settings):
+    result=report(tmp_path,**settings)
+    assert not any(v.metric=="parent_profit_ex_nonrecurring" for v in result.values)
+
+
+def test_quarter_front_matter_has_separate_bounded_capture_without_false_omission(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from viewpoint_archive import financial_dimensions as module
+    sha="a"*64
+    pages=[SimpleNamespace(number=n,text="合并利润表2026年1-3月 单位：元" if n in {5,9,13,17} else "普通正文")
+           for n in range(1,21)]
+    document=SimpleNamespace(sha256=sha,pages=pages)
+    monkeypatch.setattr(module,"load_reading_record",lambda path:(document,SimpleNamespace(source_sha256=sha)))
+    captures=[]
+    def capture(path,**kwargs):
+        captures.append(kwargs)
+        return SimpleNamespace(pages=())
+    monkeypatch.setattr(module,"capture_pdf",capture)
+    monkeypatch.setattr(module,"analyze_dimension_evidence",lambda evidence,filing_id,**kwargs:kwargs)
+    result=module.prepare_dimensions(tmp_path/"not-read.pdf",tmp_path,filing_id="600001-2026Q1",expected_sha256=sha)
+    assert [len(row["pages"]) for row in captures]==[16,4]
+    assert captures[1]["pages"]==(1,2,3,4)
+    assert all(row["expected_sha256"]==sha for row in captures)
+    assert result["omitted_candidate_pages"]==()
+    assert result["attempted_pages"]==tuple(range(1,21))
 
 
 def test_source_bound_liquidity_average_turnover_and_cash_matching(tmp_path):

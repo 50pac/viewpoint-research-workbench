@@ -269,6 +269,64 @@ def test_explicit_report_owner_wins_over_another_firms_production_credit(tmp_pat
         sources._verify_pdf(path, _layered_candidate(institution="国信证券"))
 
 
+@pytest.mark.parametrize("prefix", ["本报告由", "本研究报告由"])
+def test_analyst_preparation_footer_proves_legal_publisher_without_short_brand_alias(tmp_path, prefix):
+    path = tmp_path / "legal-publisher-footer.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "公司研究", "报告日期：2025-12-02",
+                             prefix + "浦银国际证券有限公司分析师编制，请阅读免责声明。"])
+    assert sources._verify_pdf(path, _layered_candidate(institution="浦银国际证券"))["institution_matched"]
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="华安证券"))
+
+
+def test_cited_analyst_declaration_does_not_prove_the_citing_report_publisher(tmp_path):
+    path = tmp_path / "quoted-declaration.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "报告日期：2025-12-02",
+                             "引用第三方研报：本研究报告由浦银国际证券有限公司分析师编制。"])
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="浦银国际证券"))
+
+
+def test_another_cover_publisher_is_not_overridden_by_analyst_preparation_footer(tmp_path):
+    path = tmp_path / "conflicting-declaration.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "华安证券研究所", "报告日期：2025-12-02",
+                             "本研究报告由浦银国际证券有限公司分析师编制。"])
+    for institution in ["华安证券", "浦银国际证券"]:
+        with pytest.raises(SourceLookupError, match="券商"):
+            sources._verify_pdf(path, _layered_candidate(institution=institution))
+
+
+@pytest.mark.parametrize("context", [None, "市场数据", "数据截至", "相关研究", "期末余额",
+                                    "临床试验数据公布日期", "产品上市日期", "缺少分析师", "缺少联系信息"])
+def test_isolated_multifont_sidebar_date_is_not_lost_or_confused_with_market_period(tmp_path, context):
+    path = tmp_path / "sidebar-publication-date.pdf"
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    output = io.BytesIO()
+    canvas = Canvas(output)
+    canvas.setFont("STSong-Light", 12)
+    canvas.drawString(40, 795, "中芯国际（688981）")
+    canvas.drawString(40, 770, "华安证券研究所")
+    for index in range(21):
+        canvas.drawString(40, 745 - index * 13, "公司经营分析正文与业务说明。")
+    if context != "缺少分析师":
+        canvas.drawString(410, 670, "医药分析师")
+    if context != "缺少联系信息":
+        canvas.drawString(410, 620, "(852) 2808 6434")
+    if context and not context.startswith("缺少"):
+        canvas.drawString(410, 598, context)
+    x = 410
+    for text, font in [("2025", "Helvetica"), ("年", "STSong-Light"), ("12", "Helvetica"),
+                       ("月", "STSong-Light"), ("02", "Helvetica"), ("日", "STSong-Light")]:
+        canvas.setFont(font, 10)
+        canvas.drawString(x, 580, text)
+        x += pdfmetrics.stringWidth(text, font, 10)
+    canvas.save()
+    path.write_bytes(output.getvalue())
+    result = sources._verify_pdf(path, _layered_candidate(published_at="2025-12-02"))
+    assert result["printed_dates"] == (["2025-12-02"] if context is None else [])
+    assert result["date_conflict"] is (context is not None)
+
+
 def test_a_share_discovery_excludes_foreign_listing_and_english_filing_scope(tmp_path):
     company = Company("688981", "中芯国际集成电路制造有限公司", "中芯国际", "上交所", "gshk0000981")
     stamp = int(datetime(2026, 4, 9, tzinfo=timezone.utc).timestamp() * 1000)

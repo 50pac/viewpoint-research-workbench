@@ -583,8 +583,14 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
             final_credit = re.split(r"[，,、：:;；]", line)[-1]
             if re.fullmatch(r"[\u4e00-\u9fff]{2,12}证券(?:经济研究所|研究所|研究院|研究中心|研究部)(?:整理)?", final_credit):
                 credits.append(final_credit)
-    strong.extend(re.findall(r"本报告由([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?|"
-                             r"中金公司|申万宏源研究)(?:在|向|提供|发布|出具|编制|制作)", plain))
+    publisher_name = (r"([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?|"
+                      r"中金公司|申万宏源研究)")
+    strong.extend(re.findall(r"本报告由" + publisher_name + r"(?:在|向|提供|发布|出具|编制|制作)", plain))
+    # A legal preparation footer is a publisher declaration even when the
+    # cover's short brand omits “证券”. Keep this new form line-anchored so a
+    # quoted third-party declaration does not establish report ownership.
+    strong.extend(re.findall(r"^本(?:研究)?报告由" + publisher_name
+                             + r"分析师(?:编制|制作|出具|发布)", joined, re.M))
     for label in ("发布机构", "出品机构", "版权归属"):
         strong.extend(re.findall(label + r"[:：]([^\n，。；;]{2,40})", joined))
     # English broker cover labels need not be Chinese standalone mastheads.
@@ -601,6 +607,39 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
     if credits and all(expected(value) for value in credits):
         return {"matched": True, "basis": "报告内研究所制表来源署名一致；未发现冲突发布机构"}
     return {"matched": False, "basis": "缺少可归属于所选机构的发布署名，普通引用不能作为发布依据"}
+
+
+def _isolated_cover_dates(page):
+    """Read native isolated sidebar dates when full-width text interleaves columns.
+
+    This is a bounded fallback, not a scan for every date in the report. Prior
+    market-data, financial-period and related-research labels in that column
+    disqualify a date; multiple remaining dates still require confirmation.
+    """
+    words = page.extract_words()
+    result = []
+    excluded = r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|期末|期初|资产负债表|as\s+of"
+    for word in words:
+        if (word["top"] > page.height * .40 or word["x0"] < page.width * .50
+                or not _DATE.fullmatch(word["text"].strip())):
+            continue
+        neighbors = [other for other in words if other is not word and abs(other["top"] - word["top"]) <= 3
+                     and other["x1"] >= word["x0"] - 10 and other["x0"] <= word["x1"] + 10]
+        if neighbors:
+            continue  # An embedded body date is not an isolated publication field.
+        context = [char for char in page.chars if word["top"] - 48 <= char["top"] <= word["bottom"]
+                   and char["x1"] >= word["x0"] - 20 and char["x0"] <= word["x1"] + 20]
+        preceding = pdfplumber.utils.extract_text(context) or ""
+        metadata = [char for char in page.chars if word["top"] - 120 <= char["top"] < word["top"] - 3
+                    and char["x1"] >= word["x0"] - 4 and char["x0"] <= word["x1"] + 20]
+        metadata_text = pdfplumber.utils.extract_text(metadata) or ""
+        lines = [line.strip() for line in metadata_text.splitlines() if line.strip()]
+        contact = lines[-1] if lines else ""
+        if (not re.search(excluded, preceding, re.I)
+                and re.search(r"分析师|研究员", metadata_text)
+                and re.search(r"@|\+?\(?\d[\d ()（）+-]{6,}\d", contact)):
+            result.append((word["top"], word["text"].strip()))
+    return result
 
 
 def _verify_pdf(path: Path, candidate: Candidate) -> dict:
@@ -652,6 +691,8 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
         if positioned_dates:
             first_date_top = min(top for top, _text in positioned_dates)
             date_texts.extend(text for top, text in positioned_dates if abs(top - first_date_top) <= 3)
+        if not date_texts and pdf.pages and candidate.kind == "report":
+            date_texts.extend(text for _top, text in _isolated_cover_dates(pdf.pages[0]))
     identity_text = cover[:700] if candidate.kind == "report" else cover
     cover_normalized = re.sub(r"\s+", "", identity_text)
     names = [candidate.short_name, candidate.company_name]

@@ -18,12 +18,21 @@ from typing import Literal
 
 from pydantic import Field, field_serializer, field_validator, model_validator
 
-from ._financial_context import _numeric, _scale
+from ._financial_context import _numeric, _scale as _legacy_scale
 from ._financial_pdf import PdfEvidence, _validate_evidence, capture_pdf
 from ._financial_values import EvidencePiece, RowLocator
 from ._research_financial import _MONTH, _UNIT, _compact, _furniture, _interval, _lanes, _piece
 from .domain import Document, Record
 from .pdf_reading import load_reading_record
+
+
+def _scale(number, scale):
+    # Preserve every previous scale operation byte-for-byte in value meaning.
+    # DimensionValue separately requires a bank-native unit proof for 百万元.
+    if scale == "百万元":
+        sign, digits, exponent = number.as_tuple()
+        return Decimal((sign, digits, exponent + 6))
+    return _legacy_scale(number, scale)
 
 LABELS = {
     "货币资金": "cash",
@@ -103,7 +112,8 @@ def rules_digest() -> str:
     for name in ("financial_dimensions_words.py", "financial_dimensions_summary.py", "financial_dimensions_quarter.py",
                  "financial_dimensions_halfyear.py", "financial_dimensions_annual.py",
                  "financial_dimensions_annual_summary.py", "financial_dimensions_reconciled_summary.py", "financial_proof_codec.py",
-                 "financial_income_components.py"):
+                 "financial_income_components.py", "financial_bank_statements.py",
+                 "_financial_context.py", "_financial_values.py"):
         extra_rules = directory / name
         if extra_rules.is_file():
             digest.update(extra_rules.read_bytes())
@@ -134,7 +144,7 @@ class DimensionValue(Record):
     raw_value: str
     original_decimal: Decimal
     amount_cny: Decimal
-    scale: Literal["元", "千元", "万元", "亿元"]
+    scale: Literal["元", "千元", "万元", "百万元", "亿元"]
     currency: Literal["CNY"] = "CNY"
     scope: Literal["consolidated", "parent"]
     statement: Literal["balance", "income", "cash_flow", "bound_bundle", "word_statement", "key_accounting"]
@@ -166,7 +176,17 @@ class DimensionValue(Record):
         state, number = _dimension_numeric(self.raw_value)
         if state != "numeric" or number != self.original_decimal or not self.amount_cny.is_finite():
             raise ValueError("财务维度金额不是有限原格数值")
-        if _scale(number, self.scale) != self.amount_cny or self.start > self.end:
+        if self.scale == "百万元":
+            # This newly supported unit is admitted only by the bank adapter's
+            # explicit original-unit/column witness, never by a generic guess.
+            if (self.statement != "word_statement"
+                    or (self.word_proof or {}).get("schema_version") != "bank-primary-word-dimensions-v2"):
+                raise ValueError("百万元需银行主表明确原词单位及列证明")
+            from .financial_bank_statements import _scaled as bank_scaled
+            scaled = bank_scaled(number, self.scale)
+        else:
+            scaled = _scale(number, self.scale)
+        if scaled != self.amount_cny or self.start > self.end:
             raise ValueError("金额尺度或起止期间不一致")
         pieces = {p.id: p for p in self.evidence}
         if (
@@ -214,11 +234,14 @@ class DimensionValue(Record):
         if self.summary_proof is not None:
             raise ValueError("主要会计数据证明不能附于其他来源")
         if self.statement == "word_statement":
-            from .financial_dimensions_words import validate_word_dimension_value
-
             if self.word_proof is None:
                 raise ValueError("无框线金额缺少完整原词证明")
-            validate_word_dimension_value(self)
+            if self.word_proof.get("schema_version") == "bank-primary-word-dimensions-v2":
+                from .financial_bank_statements import validate_bank_value
+                validate_bank_value(self)
+            else:
+                from .financial_dimensions_words import validate_word_dimension_value
+                validate_word_dimension_value(self)
             return self
         if self.word_proof is not None:
             raise ValueError("原词证明不能附在原生格槽或冻结金额上")
@@ -1181,6 +1204,15 @@ def prepare_dimensions(
         raise ValueError("完整阅读包与财报来源不一致")
     from .financial_income_components import prepare_income_components
     income_components = prepare_income_components(pdf_path, document, filing_id, expected_sha256)
+    from .financial_bank_statements import prepare_bank_dimensions
+    bank_values, bank_refusals, bank_pages = prepare_bank_dimensions(
+        pdf_path, document, filing_id, expected_sha256)
+    if bank_values:
+        values = tuple(DimensionValue.model_validate(value) for value in bank_values)
+        return FinancialDimensions(filing_id=filing_id, pdf_sha256=expected_sha256,
+            rules_sha256=rules_digest(), values=values, income_components=income_components,
+            dimensions=dimension_results(values, filing_id), notes=note_coverage(document),
+            attempted_pages=tuple(bank_pages), refusals=tuple(bank_refusals))
     starts = []
     for page in document.pages:
         text = _compact(page.text)

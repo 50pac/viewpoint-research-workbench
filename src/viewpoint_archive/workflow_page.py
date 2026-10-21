@@ -174,6 +174,27 @@ def _set_progress_polling(key, active):
         st.rerun()
 
 
+def _focus_current_progress(key):
+    """One user-requested scroll; timer fragments never call this helper."""
+    if st.session_state.get("workflow-focus-progress") != key:
+        return
+    st.session_state.pop("workflow-focus-progress", None)
+    # This is fixed local navigation code. No company, document, URL or other
+    # user-provided content enters executable HTML. The server nonce makes a
+    # second deliberate submission trigger a fresh effect at the same location.
+    nonce = uuid.uuid4().hex
+    st.html("""<script>
+    // user-navigation-request-""" + nonce + """
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const target = document.getElementById('wb-current-analysis-progress');
+      if (target) {
+        target.scrollIntoView({behavior: 'instant', block: 'start'});
+        target.focus({preventScroll: true});
+      }
+    }));
+    </script>""", unsafe_allow_javascript=True)
+
+
 def _validate_progress_scope(snapshot, company, mode):
     if snapshot.get("mode", mode) != mode or (snapshot.get("company") and
             company_key(snapshot["company"]) != company_key(company)):
@@ -301,7 +322,13 @@ def _automatic_material_progress(archive, company, mode, store, key):
     stage = str(job.get("stage") or "等待联网取材")
     if intake_active:
         st.info(stage + "。可切换页面或公司，任务在后台继续；刷新后仍可恢复。")
-        st.progress(0, text="正在准备原文 · 下载与解析完成后进入分析")
+        from .workflow_progress import build_acquisition_progress
+        preparation = build_acquisition_progress(job)
+        if preparation["fraction"] is not None:
+            st.progress(preparation["fraction"], text=preparation["label"])
+        else:
+            st.caption(preparation["label"])
+        st.caption(preparation["scope"])
     elif job.get("status") == "completed":
         st.success("原文取材与解析已完成，已转入" + MODES[mode] + "。这表示分析任务已创建，结论以该任务结果为准。")
     elif job.get("status") == "cancelled":
@@ -358,6 +385,7 @@ def _automatic_material_progress(archive, company, mode, store, key):
             new_id = manager.retry(selected)
             store.save(key, selected_online_job=new_id, auto_open_online_job=new_id,
                        progress_kind="online", progress_run=None)
+            st.session_state["workflow-focus-progress"] = key
             st.session_state.pop(widget, None)
             st.rerun()
         except Exception as exc:
@@ -390,6 +418,7 @@ def _online_date_confirmation(manager, job, store, key):
             identifier = confirm_method(job["id"])
             store.save(key, selected_online_job=identifier, auto_open_online_job=identifier,
                        progress_kind="online", progress_run=None, panel="新建分析")
+            st.session_state["workflow-focus-progress"] = key
             st.session_state.pop(key + "-online-job", None)
             st.rerun()
         except Exception as exc:
@@ -826,6 +855,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
                 job_id = manager.submit({"request_id": request, **spec})
                 store.save(key, selected_online_job=job_id, auto_open_online_job=job_id, pending_online_request=None,
                            progress_kind="online", progress_run=None, panel="新建分析")
+                st.session_state["workflow-focus-progress"] = key
                 st.session_state.pop(key + "-online-job", None)
                 st.session_state.pop(key + "-panel", None)
                 st.rerun()
@@ -838,6 +868,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
                 run_id = archive.submit_analysis({"request_id": request, **spec})
                 store.save(key, selected_run=run_id, progress_kind="analysis", progress_run=run_id,
                            panel="新建分析", pending_request=None)
+                st.session_state["workflow-focus-progress"] = key
                 st.session_state.pop(key + "-panel", None)
                 st.rerun()
             except Exception as exc:
@@ -1481,9 +1512,11 @@ def workflow_page(archive, callbacks):
     has_task = bool(draft.get("progress_kind") or draft.get("selected_run") or draft.get("selected_online_job"))
     render_steps(2 if has_task else 1)
     with st.container(border=True, key=key + "-current-analysis"):
+        st.html('<div id="wb-current-analysis-progress" tabindex="-1" aria-label="本次分析进度"></div>')
         st.subheader("3 · 本次分析进度")
         interval = "3s" if st.session_state.get(key + "-progress-polling", False) else None
         st.fragment(run_every=interval)(_current_analysis_progress)(archive, company, mode, store, key)
+    _focus_current_progress(key)
     st.subheader("资料准备")
     st.caption("上传资料与网上原文共用资料库；每次分析只使用本次选定的材料与版本。")
     cutoff = _analysis_preferences(mode, store, key)

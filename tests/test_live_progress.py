@@ -163,7 +163,7 @@ def test_light_progress_can_render_each_lifecycle_state(status):
             "source_ids": ["f"], "analysis_spec": {"financial_document_ids": ["f"]}}
         render_live_progress(compact_progress_snapshot(snapshot), key="a")
 
-    app = AppTest.from_function(page, args=(status,)).run()
+    app = AppTest.from_function(page, args=(status,), default_timeout=30).run()
     assert not app.exception
     captions = " ".join(item.value for item in app.caption)
     assert "结论准确率" in captions

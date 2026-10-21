@@ -84,7 +84,7 @@ def build_workflow_progress(snapshot):
         status = "partial" if issues or recorded == "partial" else "completed" if recorded in {"complete", "completed"} else _missing(snapshot, active="财报" in current or "财务" in current)
         if reports and not recorded:
             status = "partial" if terminal else "running"
-        detail = f"已保留 {len(reports)} 份财报结果、{len(result.get('conclusions') or [])} 条结论。"
+        detail = f"已保留 {len(reports)} 份财报结果、{len(result.get('conclusions') or [])} 条分析底稿记录。"
         relations = (snapshot.get("financial_interpretation") or {}).get("conclusions") or []
         if relations:
             detail += f"形成 {len(relations)} 条收入、利润、现金流等关系研判。"
@@ -355,6 +355,37 @@ def compact_progress_snapshot(snapshot):
         "parent", "legacy", "old_document_id", "new_document_id") if key in snapshot}
     value.update(progress_schema="workflow-progress-v1", progress_projection=build_live_progress(snapshot))
     return value
+
+
+def build_acquisition_progress(job):
+    """Count explicitly selected, demonstrably ready material requirements.
+
+    This is source preparation, not analysis or byte-transfer progress. One
+    immutable original can fulfil a local and remote selection simultaneously;
+    consequently selection items are deliberately not called distinct files.
+    Old automatic jobs have no frozen user checklist and get no percentage.
+    """
+    spec = job.get("spec") or {}
+    selected = spec.get("selected_candidates")
+    if not isinstance(selected, dict):
+        return {"fraction": None, "ready": None, "total": None,
+            "label": "按实际取材阶段更新，暂无可靠的材料完成百分比。",
+            "scope": "未估算剩余时间；阶段文字和逐份资料状态以已保存记录为准。"}
+    remote_ids = {row.get("id") for rows in selected.values() if isinstance(rows, list)
+                  for row in rows if isinstance(row, dict) and row.get("id")}
+    local_ids = {identifier for key in ("financial_document_ids", "report_document_ids", "supporting_document_ids")
+                 for identifier in (spec.get(key) or []) if isinstance(identifier, str)}
+    total = len(remote_ids) + len(local_ids)
+    failed = {row.get("candidate_id") for row in job.get("explicit_selection_failures") or []
+              if isinstance(row, dict)}
+    remote_ready = {(row.get("candidate") or {}).get("id") for row in job.get("materials") or []
+                    if isinstance(row, dict) and row.get("status") == "ready" and row.get("document_id")}
+    local_ready = {row.get("document_id") for row in job.get("selected_local_materials") or []
+                   if isinstance(row, dict)}
+    ready = len((remote_ready & remote_ids) - failed) + len(local_ready & local_ids)
+    return {"fraction": ready / total if total else None, "ready": ready, "total": total,
+        "label": f"所选材料就绪 · {ready}/{total} 项" if total else "当前没有可计数的所选材料。",
+        "scope": "按本次勾选项计算，同一原件可覆盖多个选择项；不代表独立文件数、分析完成度或全文识别准确率。"}
 
 
 def render_live_progress(snapshot, key=None):

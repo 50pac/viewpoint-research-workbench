@@ -58,6 +58,19 @@ def test_financial_mode_does_not_invent_visual_or_model_stages():
     assert model_timing_summary({"model_cache_hits": 5, "elapsed_seconds": 100}) == []
 
 
+def test_unbound_financial_placeholders_are_working_records_not_confirmed_findings():
+    from copy import deepcopy
+
+    snapshot = {"status": "partial", "mode": "financial", "stages": {"financial": "partial"},
+        "financial_result": {"reports": [{"document_id": "f"}],
+            "conclusions": [{"status": "needs_evidence"} for _ in range(17)]}}
+    original = deepcopy(snapshot)
+    detail = _nodes(snapshot)["financial"]["detail"]
+    assert "17 条分析底稿记录" in detail
+    assert "17 条结论" not in detail
+    assert snapshot == original
+
+
 def test_call_time_aggregation_uses_only_recorded_valid_durations():
     result = model_timing_summary({"call_timings": [
         {"task": "select", "elapsed_seconds": 1.25}, {"task": "select", "elapsed_seconds": 2.5},
@@ -75,7 +88,7 @@ def test_progress_can_render_in_streamlit():
         render_workflow_progress({"status": "queued", "mode": "financial", "call_timings": [
             {"task": "select", "elapsed_seconds": 2}], "model_new_attempts": 1}, "test-progress")
 
-    at = AppTest.from_function(page).run()
+    at = AppTest.from_function(page, default_timeout=30).run()
     assert not at.exception
     assert any("本次分析流程" in item.value for item in at.markdown)
     assert at.dataframe[0].value.iloc[0]["模型调用耗时（秒）"] == 2

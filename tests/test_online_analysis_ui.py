@@ -436,6 +436,47 @@ def test_task_creation_failure_reuses_pending_request(online_ui):
     assert len(manager.records) == 1
 
 
+def test_acquisition_progress_uses_ready_items_and_start_focus_is_not_replayed(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    ui = app(owner)
+    select_online(ui, store, key)
+    candidates = store.read(key)["online_candidates"]
+    identifiers = ["online:" + row["id"] for row in candidates if row["kind"] == "disclosure"]
+    set_materials(ui, key, identifiers)
+    ui.button(key=key + "-start").click().run()
+    assert_clean(ui)
+    scripts = [item.proto.body for item in ui.get("html") if item.proto.unsafe_allow_javascript]
+    assert len(scripts) == 1 and "scrollIntoView" in scripts[0]
+    identifier = next(iter(manager.records))
+    record = manager.records[identifier]
+    selected = record["spec"]["selected_candidates"]["disclosure"]
+    record["materials"] = [
+        {"candidate": selected[0], "status": "ready", "document_id": "verified-first"},
+        {"candidate": selected[1], "status": "parsing"}]
+    ui.run()
+    assert_clean(ui)
+    bars = [item.proto for item in ui.get("progress") if "所选材料就绪" in item.proto.text]
+    assert len(bars) == 1 and bars[0].value == 50 and "1/2 项" in bars[0].text
+    assert not [item for item in ui.get("html") if item.proto.unsafe_allow_javascript]
+    assert len(manager.submissions) == 1
+
+
+def test_legacy_acquisition_with_unknown_denominator_has_stage_without_zero_bar(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    ui = app(owner)
+    start_online(ui, store, key)
+    identifier = next(iter(manager.records))
+    manager.records[identifier]["spec"].pop("selected_candidates")
+    manager.records[identifier].update(status="running", stage="解析入库")
+    ui.run()
+    assert_clean(ui)
+    assert any("解析入库" in item.value for item in ui.info)
+    assert any("暂无可靠的材料完成百分比" in item.value for item in ui.caption)
+    assert not ui.get("progress")
+
+
 def test_completed_intake_tracks_analysis_then_opens_result_without_repeating_downloads(online_ui):
     owner, manager, store, tmp_path = online_ui
     source = tmp_path / "financial.txt"

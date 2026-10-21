@@ -296,6 +296,88 @@ def test_another_cover_publisher_is_not_overridden_by_analyst_preparation_footer
             sources._verify_pdf(path, _layered_candidate(institution=institution))
 
 
+def _vertical_masthead_pdf(path, text, *, x=17, other_publisher="", page=1,
+                           break_after=None):
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    output = io.BytesIO()
+    canvas = Canvas(output)
+    canvas.setFont("STSong-Light", 12)
+    canvas.drawString(70, 795, "中芯国际（688981）")
+    canvas.drawString(70, 770, "报告日期：2025-12-02")
+    if other_publisher:
+        canvas.drawString(70, 745, other_publisher)
+    if page != 1:
+        canvas.showPage()
+    canvas.setFont("STSong-Light", 16)
+    for index, glyph in enumerate(text):
+        extra = 60 if break_after is not None and index >= break_after else 0
+        canvas.drawString(x, 650 - index * 16 - extra, glyph)
+    # Body lines at the same heights force ordinary full-width extraction to
+    # interleave the vertical masthead with unrelated report content.
+    canvas.setFont("STSong-Light", 10)
+    for index in range(25):
+        canvas.drawString(70, 650 - index * 13, "营业收入与公司经营分析正文。")
+    canvas.save()
+    path.write_bytes(output.getvalue())
+
+
+@pytest.mark.parametrize("name, institution", [("太平洋证券股份有限公司", "太平洋"),
+                                              ("长江证券股份有限公司", "长江证券"),
+                                              ("星河证券有限责任公司", "星河"),
+                                              ("某某证券", "某某证券")])
+@pytest.mark.parametrize("x", [17, 565])
+def test_native_vertical_cover_masthead_proves_publisher_with_exact_broker_core(tmp_path, name, institution, x):
+    path = tmp_path / "native-vertical-masthead.pdf"
+    _vertical_masthead_pdf(path, name + "证券研究报告", x=x)
+    result = sources._verify_pdf(path, _layered_candidate(institution=institution))
+    assert result["institution_matched"]
+    assert result["institution_witnesses"][0]["text"] == name + "证券研究报告"
+    assert result["institution_witnesses"][0]["page"] == 1
+    assert result["printed_dates"] == ["2025-12-02"]
+    assert result["platform_date_differs"] and not result["date_conflict"]
+    for wrong in ["太平", "太平洋国际", "其他证券"]:
+        with pytest.raises(SourceLookupError, match="券商"):
+            sources._verify_pdf(path, _layered_candidate(institution=wrong))
+
+
+@pytest.mark.parametrize("text", [
+    "资料来源：太平洋证券股份有限公司证券研究报告",
+    "引用太平洋证券股份有限公司证券研究报告",
+    "曾任职太平洋证券股份有限公司证券研究报告",
+    "太平洋证券股份有限公司",
+    "太平洋证券股份有限公司公司经营分析",
+])
+def test_vertical_citation_or_biography_is_not_a_report_masthead(tmp_path, text):
+    path = tmp_path / "vertical-citation.pdf"
+    _vertical_masthead_pdf(path, text)
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="太平洋"))
+
+
+@pytest.mark.parametrize("kwargs", [{"x": 170}, {"page": 2}, {"break_after": 11}])
+def test_vertical_signature_requires_cover_margin_and_contiguous_report_context(tmp_path, kwargs):
+    path = tmp_path / "non-masthead-position.pdf"
+    _vertical_masthead_pdf(path, "太平洋证券股份有限公司证券研究报告", **kwargs)
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="太平洋"))
+
+
+def test_vertical_publisher_does_not_override_a_conflicting_cover_publisher(tmp_path):
+    path = tmp_path / "conflicting-vertical-masthead.pdf"
+    _vertical_masthead_pdf(path, "太平洋证券股份有限公司证券研究报告", other_publisher="华安证券研究所")
+    for institution in ["太平洋", "华安证券"]:
+        with pytest.raises(SourceLookupError, match="券商"):
+            sources._verify_pdf(path, _layered_candidate(institution=institution))
+
+
+@pytest.mark.parametrize("reference", ["普通引用：太平洋证券", "分析师曾就职太平洋证券", "太平洋的盈利预测"])
+def test_short_directory_brand_does_not_turn_prose_into_publisher(tmp_path, reference):
+    path = tmp_path / "short-brand-reference.pdf"
+    _plain_chinese_pdf(path, ["中芯国际（688981）", "报告日期：2025-12-02", reference])
+    with pytest.raises(SourceLookupError, match="券商"):
+        sources._verify_pdf(path, _layered_candidate(institution="太平洋"))
+
+
 @pytest.mark.parametrize("context", [None, "市场数据", "数据截至", "相关研究", "期末余额",
                                     "临床试验数据公布日期", "产品上市日期", "缺少分析师", "缺少联系信息"])
 def test_isolated_multifont_sidebar_date_is_not_lost_or_confused_with_market_period(tmp_path, context):

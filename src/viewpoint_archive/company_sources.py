@@ -552,7 +552,61 @@ def _cover_without_template_tags(page) -> str:
     return pdfplumber.utils.extract_text([char for char in page.chars if id(char) not in excluded]) or ""
 
 
-def _publisher_verification(texts: list[str], institution: str) -> dict:
+def _vertical_cover_publishers(page) -> list[dict]:
+    """Recover complete native-glyph mastheads in the cover's outer margins.
+
+    Upright CJK glyphs are often placed one below another rather than rotated.
+    Full-width extraction then interleaves their publisher name with body text.
+    Only a standalone, contiguous margin column ending in 证券研究报告 qualifies;
+    never search for an institution substring in prose or source credits.
+    """
+    columns: list[list] = []
+    for char in page.chars:
+        if not char.get("text", "").strip():
+            continue
+        if not (char["x1"] <= page.width * .08 or char["x0"] >= page.width * .92):
+            continue
+        column = next((items for items in columns
+                       if abs(char["x0"] - items[0]["x0"]) <= 2), None)
+        if column is None:
+            columns.append([char])
+        else:
+            column.append(char)
+    result = []
+    signature = re.compile(r"([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?)证券研究报告")
+    for column in columns:
+        runs: list[list] = []
+        seen = set()
+        for char in sorted(column, key=lambda value: (value["top"], value["x0"])):
+            key = (char["text"], round(char["x0"], 1), round(char["top"], 1))
+            if key in seen:
+                continue  # Identically positioned duplicate text layers are one glyph.
+            seen.add(key)
+            if not runs:
+                runs.append([char])
+                continue
+            previous = runs[-1][-1]
+            height = max(char["bottom"] - char["top"], previous["bottom"] - previous["top"])
+            step = char["top"] - previous["top"]
+            if height > 0 and height * .65 <= step <= height * 1.65:
+                runs[-1].append(char)
+            else:
+                runs.append([char])
+        for run in runs:
+            text = "".join(char["text"] for char in run)
+            match = signature.fullmatch(text)
+            if not match or any(len(char["text"]) != 1 for char in run):
+                continue
+            result.append({"publisher": match[1], "text": text, "page": 1,
+                           "bbox": [round(min(char["x0"] for char in run), 3),
+                                    round(min(char["top"] for char in run), 3),
+                                    round(max(char["x1"] for char in run), 3),
+                                    round(max(char["bottom"] for char in run), 3)],
+                           "basis": "封面外侧连续原生字形竖排机构与证券研究报告完整署名"})
+    return result
+
+
+def _publisher_verification(texts: list[str], institution: str, *, cover_publishers=()) -> dict:
     """Prefer publisher signatures/declarations; a broker quotation is not ownership.
 
     Broker logos can be images. Consistent ``资料来源：...，某证券研究所``
@@ -568,9 +622,13 @@ def _publisher_verification(texts: list[str], institution: str) -> dict:
         return re.sub(r"(?:(?:股份有限公司|有限责任公司|有限公司|经济研究所|研究所|研究院|研究中心|研究部))+(?:整理)?$", "", value)
 
     def expected(value):
-        return canonical(value) == issuer
+        name = canonical(value)
+        # Directories sometimes omit only the legal broker suffix “证券”. This
+        # alias is available solely after an explicit securities publisher has
+        # been identified; no institution core characters are removed.
+        return name == issuer or name.endswith("证券") and name[:-2] == issuer
 
-    strong, credits = [], []
+    strong, credits = [item["publisher"] for item in cover_publishers], []
     for line in lines:
         # A standalone masthead is evidence; prose mentioning another firm's
         # prediction or source, analyst biographies and references are not.
@@ -648,6 +706,7 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             raise SourceLookupError(f"原文共 {len(pdf.pages)} 页，超过 {MAX_PDF_PAGES} 页上限；没有截取前部代替全文")
         first_texts = [(_cover_without_template_tags(page) if index == 0 else page.extract_text() or "")
                        for index, page in enumerate(pdf.pages[:3])]
+        cover_publishers = _vertical_cover_publishers(pdf.pages[0]) if pdf.pages and candidate.kind == "report" else []
         header = "\n".join(first_texts)
         cover = first_texts[0] if first_texts else ""
         # Header dates may be drawn twice with different font layers. Preserve both
@@ -715,7 +774,8 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             raise SourceLookupError("下载原文首页未能确认目标 A 股股票代码；同名公司或仅有港股代码的研报不能自动匹配")
     if not name_match and not code_match:
         raise SourceLookupError("下载原文首页未核实目标公司名称或股票代码（可能为扫描件或错配文件），请补充核验")
-    publisher = (_publisher_verification(first_texts, candidate.institution) if candidate.kind == "report" else
+    publisher = (_publisher_verification(first_texts, candidate.institution, cover_publishers=cover_publishers)
+                 if candidate.kind == "report" else
                  {"matched": name_match or code_match, "basis": "财报首页公司名称或股票代码匹配"})
     institution_match = publisher["matched"]
     if candidate.kind == "report" and not institution_match:
@@ -750,6 +810,7 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             "effective_published_at": str(dates[0]) if candidate.kind == "report" and len(dates) == 1 else str(proposed),
             "platform_date_differs": candidate.kind == "report" and bool(dates) and not date_match,
             "checked_pages": min(3, len(first_texts)), "warnings": warnings,
+            **({"institution_witnesses": cover_publishers} if cover_publishers else {}),
             "scope": "仅校验来源元数据，不代表全文内容和图表已核实"}
 
 

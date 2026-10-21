@@ -1389,8 +1389,9 @@ class RunArchive:
             from .research_financial_bridge import verify_financial_bundle
             verify_financial_bundle(self.root, snapshot["financial_analysis"], docs)
         if snapshot.get("financial_result"):
-            from .analysis_workflow import verify_preparation_proofs
+            from .analysis_workflow import verify_preparation_proofs, verify_business_segment_proofs
             verify_preparation_proofs(self.financial_config, snapshot)
+            verify_business_segment_proofs(self, snapshot, docs)
         if (snapshot.get("financial_result") or {}).get("period_analysis"):
             from .analysis_integrity import validate_operating_period_analysis
             validate_operating_period_analysis(snapshot, docs)

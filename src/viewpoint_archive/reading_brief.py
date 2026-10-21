@@ -18,7 +18,7 @@ _BUCKET_LABELS = {"current_actual": "当期实际事实", "current_forecast": "�
                   "historical": "历史对照", "unresolved": "可能判断／待核",
                   "reconciliation": "会计勾稽对照", "legacy_observation": "历史记录列示观察",
                   "reported_disclosure": "研报原文披露"}
-_FINANCIAL_ANGLES = ("最新单季盈利与现金流的同比对照", "扣非利润与归母利润", "应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
+_FINANCIAL_ANGLES = ("最新单季盈利与现金流的同比对照", "扣非利润与归母利润", "产品业务毛利", "应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
                      "利润的经营现金支持", "流动性与资产构成", "收入与利润的联动")
 
 
@@ -189,11 +189,13 @@ def build_reading_brief(model):
         risk(question.get("title") or "待补资料", text, question.get("refs") or [])
     # Collapse dimension gaps sharing the same missing inputs and period.
     dimension_gaps = Counter()
+    grouped_dimension_texts = set()
     for row in all_rows:
         if row.get("module") == "财务维度" and _MATERIAL.search(row.get("conclusion") or ""):
             text = natural_text(row.get("display_conclusion") or row.get("conclusion"))
             missing = re.split(r"暂不能计算[：:]", text, maxsplit=1)
             if len(missing) == 2:
+                grouped_dimension_texts.add(text)
                 reason = "；".join(sorted(set(part.strip("。； ") for part in missing[1].split("；") if part.strip("。； "))))
                 dimension_gaps[reason] += 1
     for reason, count in dimension_gaps.items():
@@ -204,8 +206,7 @@ def build_reading_brief(model):
     seen_text = set()
     image_gaps = OrderedDict()
     for item in risks.values():
-        if any(item["text"] == natural_text(row.get("display_conclusion") or row.get("conclusion"))
-               for row in all_rows if row.get("module") == "财务维度"):
+        if item["text"] in grouped_dimension_texts:
             continue
         text = re.sub(r"^财报分析：", "", item["text"])
         image = re.fullmatch(r"(S\d+) 原件解析缺口：物理页 (\d+)：(.*)", text)

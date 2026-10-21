@@ -85,6 +85,15 @@ def test_policy_impairment_language_is_not_displayed_as_an_actual_adverse_event(
     assert len(risks) == 1 and "变动原因说明" in risks[0]["text"]
 
 
+def test_legacy_dimension_warning_survives_when_no_replacement_gap_group_was_built():
+    warning = "无法计算：债务到期日存在冲突，尚需复核。"
+    model = {"editorial": {"questions": [{"title": "债务到期", "text": warning, "refs": ["D1"]}]},
+             "sections": [{"rows": [{"ref": "D1", "module": "财务维度", "category": "待补证据",
+                                      "conclusion": warning}]}]}
+    risks = build_reading_brief(model)["risks"]
+    assert any(item["text"] == warning for item in risks)
+
+
 def test_financial_reading_prefers_distinct_operating_angles_to_repeated_cumulative_cards():
     core = [{"ref": f"C{i}", "title": title, "text": title, "target_scope": "current_actual"}
             for i, title in enumerate(("收入同比", "归母同比", "扣非同比", "经营现金同比"))]

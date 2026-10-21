@@ -990,6 +990,19 @@ def _financial_results(result, key, documents=None, *, snapshot=None):
                 from .financial_analysis_page import _notes_panel
                 _notes_panel(report["notes"], key=key + "-" + report.get("document_id", "") + "-notes",
                              document=(documents or {}).get(report.get("document_id")))
+            business = report.get("business_segments") or {}
+            if business:
+                st.markdown("**业务分类收入、成本与毛利**")
+                st.caption(business.get("scope", ""))
+                for item in business.get("rows", []):
+                    st.write(item.get("classification_label", "业务") + " · " + item.get("label", ""))
+                    st.write(item.get("conclusion", ""))
+                    st.caption("出处：" + format_evidence(context, {"document_id": report.get("document_id"),
+                        "source_sha256": report.get("source_sha256"), "proof": item.get("proof", [])}))
+                for gap in business.get("gaps", []):
+                    st.caption("本表未核范围：" + gap.get("reason", ""))
+            if report.get("business_segment_gap"):
+                st.warning(report["business_segment_gap"])
             for issue in report.get("issues", []):
                 st.warning(str(issue))
             _reading_receipt_summary(report)

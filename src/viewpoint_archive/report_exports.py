@@ -171,6 +171,23 @@ def report_rows(snapshot, *, presentation=False):
             if presentation and row.get("topic") in {"shareholder_return", "operating_explanation"}:
                 displayed["_financial_disclosure"] = {**row, "filing_id": report.get("filing_id", ""),
                     "document_id": report.get("document_id", "")}
+        business = report.get("business_segments") or {}
+        for row in business.get("rows", []):
+            period = row.get("period") or {}
+            proof = {**row, "document_id": report.get("document_id"),
+                     "current_period": period.get("start", "") + " 至 " + period.get("end", ""),
+                     "source_sha256": report.get("source_sha256")}
+            category = {"calculated": "已核实财务关系", "conflict": "有冲突",
+                        "needs_evidence": "可能判断／待核"}.get(row.get("status"), "原文事项陈述")
+            add("业务分类分析", category, row.get("classification_label", "业务") + "业务毛利：" + row.get("label", ""),
+                row.get("conclusion", ""), period.get("start", "") + " 至 " + period.get("end", ""), proof,
+                business.get("scope", ""), kind="financial_interpretation", primary=row.get("conclusion", ""))
+        for gap in business.get("gaps", []):
+            pages = gap.get("physical_pages") or ([gap["physical_page"]] if gap.get("physical_page") else [])
+            add("范围与未完成事项", "待补充", "业务分类原格缺口", gap.get("reason", ""),
+                report.get("filing_id", ""), {"document_id": report.get("document_id"), "physical_pages": pages})
+        if report.get("business_segment_gap"):
+            add("范围与未完成事项", "待补充", "业务分类分析未完成", report["business_segment_gap"])
     for row in (snapshot.get("financial_interpretation") or {}).get("conclusions", []):
         calculations = [format_formula(item.get("formula")) + " = " + str(item.get("display_value") or item.get("result", ""))
                         for item in row.get("calculations", [])]

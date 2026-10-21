@@ -81,6 +81,30 @@ def test_old_snapshot_without_new_disclosure_metadata_is_not_rewritten():
     assert sample == before
 
 
+def test_current_half_year_drivers_outrank_q1_and_repeated_dividends_do_not_fill_the_brief():
+    sample = disclosure_snapshot()
+    notes = sample["financial_result"]["reports"][0]["notes"]["findings"]
+    half = deepcopy(notes[2])
+    half.update(disclosure_kind="operating_driver", disclosure_kinds=["operating_driver"],
+                reported_statement="报告期内公司完成乙烷原料改造，成本下降。")
+    half["quote"]["text"] = half["reported_statement"]
+    notes.append(half)
+    repeated = deepcopy(notes[0])
+    repeated["reported_statement"] = repeated["reported_statement"].replace("公司", "公 司")
+    repeated["quote"]["text"] = repeated["reported_statement"]
+    notes.append(repeated)
+    old = deepcopy(half)
+    old["reported_statement"] = "公司一季度销量增长，经营有所改善。"
+    old["quote"]["text"] = old["reported_statement"]
+    sample["financial_result"]["reports"].append({"document_id": "d1", "filing_id": "600001-2026Q1",
+        "notes": {"findings": [old]}})
+    items = build_reading_brief(build_report_model(sample))["financial_disclosures"]["items"]
+    first_driver = next(item for item in items if "operating_driver" in item["kinds"])
+    assert "乙烷" in first_driver["text"] and first_driver["period"] == "2026年上半年"
+    assert sum("dividend" in item["kinds"] for item in items) == 1
+    assert len(items) == 5
+
+
 def test_workbench_brief_shows_the_qualified_source_section_without_expanding_workpapers():
     from streamlit.testing.v1 import AppTest
     encoded = json.dumps(disclosure_snapshot(), ensure_ascii=True)

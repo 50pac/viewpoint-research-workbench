@@ -434,35 +434,40 @@ def financial_disclosure_highlights(rows, *, limit=6):
         kinds = [key for key in raw.get("disclosure_kinds") or [raw.get("disclosure_kind")] if key in labels]
         if not kinds:
             continue
-        identity = (raw.get("document_id"), statement)
+        identity = (quote.get("source_sha256"), re.sub(r"\s+", "", statement))
         if identity in seen:
             continue
         seen.add(identity)
         values.append({"ref": row.get("ref", ""), "title": "、".join(labels[key] for key in kinds),
             "text": statement, "category": {"proposal": "拟议安排（原文披露）",
                 "implemented": "已实施事项（原文披露）", "management_explanation": "公司经营解释（原文披露）"}[modality],
-            "period": natural_text(raw.get("filing_id") or raw.get("period") or "期间见原文"),
+            "period": natural_text(str(raw.get("filing_id") or raw.get("period") or "期间见原文").split("-", 1)[-1]),
             "scope": "仅确认公司在该份财报中如此披露；拟议安排不等于已实施，公司给出的经营原因尚未经独立验证。",
             "evidence": list(dict.fromkeys(line for line in row.get("证据定位", "").splitlines() if line)),
             "kinds": kinds, "filing_id": raw.get("filing_id", ""), "modality": modality,
             "completed": raw.get("implementation_status") == "completed"})
-    values.sort(key=lambda item: (item["filing_id"], item["completed"], len(item["text"])), reverse=True)
+    def period_end(item):
+        match = re.search(r"(20\d{2})(FY|H1|Q1|Q3)$", item["filing_id"])
+        return match[1] + {"FY": "-12-31", "H1": "-06-30", "Q1": "-03-31", "Q3": "-09-30"}[match[2]] if match else ""
+    values.sort(key=lambda item: (period_end(item), item["completed"], len(item["text"])), reverse=True)
     selected = []
     for kind in labels:
         choices = [item for item in values if kind in item["kinds"]]
         if kind == "dividend":
-            choices.sort(key=lambda item: (item["filing_id"], item["modality"] == "proposal"), reverse=True)
+            choices.sort(key=lambda item: (period_end(item), item["modality"] == "proposal"), reverse=True)
         elif kind in {"share_repurchase", "share_cancellation"}:
-            choices.sort(key=lambda item: (item["completed"], item["modality"] == "implemented", item["filing_id"]), reverse=True)
+            choices.sort(key=lambda item: (item["completed"], item["modality"] == "implemented", period_end(item)), reverse=True)
         if choices and choices[0] not in selected:
             selected.append(choices[0])
     for item in values:
         if len(selected) >= limit:
             break
-        if item not in selected:
+        # Remaining slots add distinct operating explanations. Repeated plans
+        # from the cover, dividend section and notes stay in the full appendix.
+        if item not in selected and any(kind in {"operating_driver", "expense_driver"} for kind in item["kinds"]):
             selected.append(item)
-    return {"items": selected[:limit], "total": len(values), "omitted": max(0, len(values)-limit),
-            "scope": "经营解释与股东回报单独列示，不计作独立已核实核心发现；其余原文陈述及完整证据保留在附录。"}
+    return {"items": selected[:limit], "total": len(values), "omitted": max(0, len(values)-len(selected[:limit])),
+            "scope": "经营解释与股东回报单独列示，不计作独立已核实核心发现；公司给出的经营原因尚未经独立验证，拟议安排不等于已实施。其余原文陈述及完整证据保留在附录。"}
 
 
 def reading_result_rows(model, rows):

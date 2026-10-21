@@ -362,6 +362,14 @@ def _financial_document(archive, document, spec, checkpoint):
         and m.source.pdf_sha256 == document.sha256]
     filing_id = candidates[0].source.filing_id if len(candidates) == 1 else _infer_filing_id(document, spec["company"])
     result["filing_id"] = filing_id
+    if reading is not None and filing_id:
+        from .financial_segment_analysis import analyze_financial_segments
+        try:
+            result["business_segments"] = analyze_financial_segments(document, archive.root / "readings", reading,
+                                                                     filing_id=filing_id)
+        except (OSError, ValueError, KeyError) as error:
+            result["business_segment_gap"] = "业务分类表原格分析尚未完成：" + str(error)
+        checkpoint()
     from .filing_intake import list_intakes, prepare_intake, register_filing
     from .prepared_ledger import PreparationRulesChanged, load_latest_preparation
     matches = [r for r in list_intakes(archive.financial_config) if r.source_sha256 == document.sha256
@@ -489,6 +497,34 @@ def verify_preparation_proofs(config, snapshot):
                 raise ValueError("本次主表原格与固定准备文件不一致")
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise ValueError("本次原格准备证明核验失败，未替换历史结果：" + str(error)) from error
+        count += 1
+    return count
+
+
+def verify_business_segment_proofs(archive, snapshot, docs):
+    """Verify only the fixed packet selected by each stored task."""
+    from .financial_segment_analysis import verify_financial_segments
+    from .pdf_reading import ReadingReceipt
+    count = 0
+    financial = snapshot.get("financial_result") or {}
+    reports = [*financial.get("reports", []), *financial.get("supporting_reports", [])]
+    originals = {document.id: document for document in archive.documents(ids=[row["document_id"]
+        for row in reports if row.get("business_segments") is not None])}
+    for report in reports:
+        segments = report.get("business_segments")
+        if segments is None:
+            continue  # Historical tasks predate business-classification analysis.
+        identifier = report.get("document_id")
+        if identifier not in docs or report.get("source_sha256") != docs[identifier].sha256:
+            raise ValueError("业务分类分析引用的原件不属于本次财报")
+        original = originals.get(identifier)
+        if original is None or (original.sha256, original.text_sha256) != (docs[identifier].sha256, docs[identifier].text_sha256):
+            raise ValueError("业务分类分析的冻结原文版本与所选资料不一致")
+        reading = ReadingReceipt.model_validate(report["reading"])
+        # Replay uses original imported metadata; task-level full-name aliases
+        # are a lookup view, not a reason to rewrite the stored source identity.
+        verify_financial_segments(segments, original, archive.root / "readings", reading,
+                                  filing_id=report["filing_id"])
         count += 1
     return count
 

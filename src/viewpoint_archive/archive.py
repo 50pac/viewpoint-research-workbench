@@ -237,7 +237,7 @@ class RunArchive:
             db.execute("INSERT INTO events(run_id,kind,value,created_at) VALUES(?,?,?,?)",
                        (run_id, kind, _json(value), _now()))
 
-    def ingest(self, path: Path, metadata: DocumentMeta, *, deadline=None, cancelled=None) -> Document:
+    def ingest(self, path: Path, metadata: DocumentMeta, *, deadline=None, cancelled=None, progress=None) -> Document:
         from .corpus import ParsingStopped, _parsing_checkpoint, parse_pdf
         from .materials import NATIVE_RECIPE, parse_native, save_original
         from .pdf_reading import ReadingReceipt, ReadingWriter, recipe_identity
@@ -277,7 +277,8 @@ class RunArchive:
                 if document is None:
                     if extension == "pdf":
                         with ReadingWriter(self.root / "readings", source_sha256=digest) as writer:
-                            document = parse_pdf(location, metadata, reading_sink=writer.add_page, **options)
+                            document = parse_pdf(location, metadata, reading_sink=writer.add_page,
+                                                 **({"progress": progress} if progress is not None else {}), **options)
                             reading = writer.finish(document)
                     else:
                         document = parse_native(location, metadata, **options)

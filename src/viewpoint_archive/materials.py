@@ -427,9 +427,23 @@ class MaterialLibrary:
             return
         job.update(status="parsing", error="")
         self._save(job)
+        last_progress = 0.0
+
+        def parsing_progress(done, total):
+            nonlocal last_progress
+            now = time.monotonic()
+            # A physical-page receipt is observable work, not a claim that its
+            # financial facts have already been understood or verified.
+            if done not in (0, total) and now - last_progress < 1:
+                return
+            job["parsing_progress"] = {"completed_pages": done, "total_pages": total,
+                                       "scope": "physical_pages_read"}
+            self._save(job)
+            last_progress = now
+
         try:
             document = self.archive.ingest(Path(job["path"]), DocumentMeta.model_validate(job["metadata"]),
-                                           cancelled=lambda: self._cancelled(identifier))
+                                           cancelled=lambda: self._cancelled(identifier), progress=parsing_progress)
             job.update(document_id=document.id, gaps=document.gaps)
             if document.meta.kind == "disclosure" and document.format == "pdf" and self.archive.financial_config:
                 from .filing_intake import register_filing

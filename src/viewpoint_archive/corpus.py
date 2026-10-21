@@ -55,6 +55,7 @@ def parse_pdf(
     path: Path, metadata: DocumentMeta, *, deadline: float | None = None,
     cancelled: Callable[[], bool] | None = None,
     reading_sink: Callable[[dict], None] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Document:
     """Freeze every physical page, checking cancellation before and after extraction."""
     from viewpoint_archive.pdf_reading import recipe_identity
@@ -83,6 +84,8 @@ def parse_pdf(
             _parsing_checkpoint(deadline, cancelled)
             if not 1 <= len(pdf.pages) <= MAX_PDF_PAGES:
                 raise ValueError(f"PDF 页数须在 1 至 {MAX_PDF_PAGES} 之间")
+            if progress is not None:
+                progress(0, len(pdf.pages))
             character_count = 0
             for number, source_page in enumerate(pdf.pages, start=1):
                 _parsing_checkpoint(deadline, cancelled)
@@ -99,6 +102,8 @@ def parse_pdf(
                 pages.append(Page(number=number, text=text, status="text" if text else "needs_ocr"))
                 if reading_sink is not None:
                     reading_sink(reading)
+                if progress is not None:
+                    progress(number, len(pdf.pages))
                 source_page.close()
     except (ParsingStopped, ValueError):
         raise

@@ -692,6 +692,12 @@ class OnlineAnalysisManager:
                 parser_job = self.library.get(parser_job["id"])
                 if not parser_job:
                     raise ValueError("资料解析任务丢失；原件保留，请重试")
+                reading_progress = parser_job.get("parsing_progress")
+                if reading_progress and reading_progress != material.get("parsing_progress"):
+                    material["parsing_progress"] = dict(reading_progress)
+                    material["message"] = (f"已读取 {reading_progress['completed_pages']} / "
+                        f"{reading_progress['total_pages']} 个物理页；财务原格与结论将在后续核验")
+                    self._save(job)
             self._checkpoint(job["id"], deadline)
             if parser_job["status"] != "completed" or not parser_job.get("document_id"):
                 raise ValueError(parser_job.get("error") or "全文解析未完成")

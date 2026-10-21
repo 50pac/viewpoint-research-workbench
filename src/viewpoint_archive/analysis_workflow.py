@@ -222,6 +222,10 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    if "evidence_gap_confirmations" in spec:
+        from .evidence_gap import normalize_confirmations
+        # Display-only audit of user-confirmed gap-fill additions; never selects material.
+        normalized["evidence_gap_confirmations"] = normalize_confirmations(spec["evidence_gap_confirmations"])
     if compatibility and (policy == "range_analysis" or len(supporting) > 12):
         freeze_marker(compatibility, normalized, financial_limit=legacy_financial_limit,
             migrated=policy == "range_analysis")

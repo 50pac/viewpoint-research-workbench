@@ -67,9 +67,15 @@ def result_sections(snapshot):
                     row = entry.get("row") or {}
                     rows.append(row.get("conclusion", row.get("title", "")) + "\n" + row.get("scope", ""))
             sections.append(("研报对比 · " + label, rows))
+    from .evidence_gap import confirmation_text, reason_text, snapshot_reasons
+    gap_tags = snapshot_reasons(snapshot)
     for label, status in (("一致", "consistent"), ("有冲突", "conflict"), ("证据不足", "insufficient")):
-        sections.append(("交叉验证 · " + label, [r.get("conclusion", "") + "\n" + r.get("business_meaning", "")
+        sections.append(("交叉验证 · " + label, ["\n".join(filter(None, (
+            r.get("conclusion", ""), r.get("business_meaning", ""),
+            reason_text(gap_tags.get(f"{r.get('finding_id', '')}:{r.get('side', '')}")))))
             for r in (snapshot.get("cross_validation") or {}).get("rows", []) if r.get("status") == status]))
+    sections.append(("依据不足补齐 · 用户确认记录", [confirmation_text(row) for row in
+                     (snapshot.get("analysis_spec") or {}).get("evidence_gap_confirmations", [])]))
     sections.append(("范围与未完成事项", [str(e) for e in snapshot.get("errors", [])]
                      + [str(e) for e in snapshot.get("limitations", [])] + [str(e) for e in financial.get("issues", [])]))
     sections.append(("原格复核修订", [r.get("reason", "") + "\n" + json.dumps(r.get("outcome", {}), ensure_ascii=False)

@@ -291,11 +291,17 @@ def report_rows(snapshot, *, presentation=False):
                 highlight_identity="institution-source:" + row["id"] if row.get("id") else "")
     finding_topics = {item.get("id"): (item.get("new") or item.get("old") or item.get("viewpoint") or {}).get("topic") or item.get("title")
                       for item in [*snapshot.get("findings", []), *single.get("findings", [])]}
+    from .evidence_gap import confirmation_text, reason_text, snapshot_reasons
+    gap_tags = snapshot_reasons(snapshot)
     for row in (snapshot.get("cross_validation") or {}).get("rows", []):
         topic = row.get("topic") or finding_topics.get(row.get("finding_id")) or "研报观点核验"
+        reason = reason_text(gap_tags.get(f"{row.get('finding_id', '')}:{row.get('side', '')}"))
         add("综合交叉验证", row.get("status", "insufficient"), topic,
             row.get("conclusion", "") + "\n" + row.get("business_meaning", ""), row.get("report_cutoff"), row,
-            _text(row.get("remaining", [])))
+            "\n".join(filter(None, (_text(row.get("remaining", [])), reason))))
+    for row in (snapshot.get("analysis_spec") or {}).get("evidence_gap_confirmations", []):
+        add("依据不足补齐", "用户确认补入", row["title"], confirmation_text(row), row["period"], {},
+            "补齐建议只提示，由用户确认后加入；本次分析对补入财报重新核验，预计条数不是核验结果。")
     for row in (snapshot.get("comprehensive_interpretation") or {}).get("conclusions", []):
         add("综合证据研判", row.get("category_label") or row.get("category") or "综合研判",
             row.get("title", "综合结论"), row.get("conclusion", ""), row.get("period"), row,

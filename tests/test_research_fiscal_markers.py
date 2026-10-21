@@ -15,6 +15,9 @@ from viewpoint_archive.analysis_planning import SelectedExtraction, selected_ext
     ("26Q2", "2026H2", None),
     ("Q2", "2026Q2", None),
     ("26Q2", "2026", None),
+    ("2026Q2", "2026", None),
+    ("2026H1", "2026", None),
+    ("2026年全年及26Q2", "2026", "2026"),
     ("126Q2", "2026Q2", None),
 ])
 def test_selected_fact_keeps_explicit_fiscal_marker_without_backfilling_annual_base(marker, period, expected):

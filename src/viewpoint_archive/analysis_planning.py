@@ -132,6 +132,11 @@ def _period_supported(period, text, kind, contexts):
     explicit_fiscal = token is not None and (year[0], token) in fiscal
     if not (direct or ranged or context or explicit_fiscal):
         return False
+    if token is None and any(value == year[0] for value, _part in fiscal):
+        annual = re.search(re.escape(year[0]) + r"(?:年)?(?:全年|年度|FY)|FY(?:" +
+                           re.escape(year[0]) + "|" + re.escape(year[0][-2:]) + r")(?!\d)", compact)
+        if not annual:
+            return False  # A visible quarter/half-year is not an annual base.
     return token is None or explicit_fiscal or any(t in compact for t in qualifiers[token])
 
 

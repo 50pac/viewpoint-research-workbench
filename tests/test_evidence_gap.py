@@ -1,0 +1,148 @@
+"""Evidence-gap fill: decomposition, point-in-time suggestions, reasons, confirmation."""
+import pytest
+
+from viewpoint_archive.evidence_gap import (
+    apply_confirmation,
+    decompose_claims,
+    filing_versions,
+    parse_claim_period,
+    suggest_gaps,
+    summarize,
+    tag_claim,
+)
+
+
+def row(finding, status, metric="营业收入", period="2026Q3", cutoff="2026-11-05", kind="fact"):
+    return {"finding_id": finding, "side": "new", "status": status, "report_document_id": "r1",
+            "claim_metric": metric, "claim_period": period, "claim_measure": "amount", "claim_kind": kind,
+            "statement": f"{metric}{period}", "report_cutoff": cutoff}
+
+
+FILINGS = [
+    {"id": "fy25", "kind": "disclosure", "title": "铜陵有色2025年年度报告", "published_at": "2026-03-28"},
+    {"id": "q3", "kind": "disclosure", "title": "铜陵有色2026年第三季度报告", "published_at": "2026-10-28"},
+    {"id": "h1", "kind": "disclosure", "title": "铜陵有色2026年半年度报告", "published_at": "2026-08-20"},
+    {"id": "q1-late", "kind": "disclosure", "title": "铜陵有色2026年第一季度报告", "published_at": "2026-12-01"},
+]
+
+
+def claims(*rows):
+    return decompose_claims({"rows": list(rows)}, company="铜陵有色")
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("2026Q3", ((2026, "Q3"),)), ("20269M", ((2026, "Q3"),)), ("2026H1", ((2026, "H1"),)),
+    ("2026", ((2026, "FY"),)), ("2026Q2", ((2026, "H1"), (2026, "Q1"))), ("2026年前三季度", ((2026, "Q3"),)),
+    ("", ()), ("近期", ()),
+])
+def test_claim_periods_keep_single_quarter_and_cumulative_requirements(value, expected):
+    assert parse_claim_period(value) == expected
+
+
+def test_decomposition_carries_company_metric_period_caliber_and_cutoff():
+    (claim,) = claims(row("f1", "insufficient"))
+    assert (claim.company, claim.metric, claim.period, claim.caliber) == ("铜陵有色", "营业收入", "2026Q3", "amount")
+    assert claim.report_published_at == "2026-11-05" and claim.required == ((2026, "Q3"),)
+
+
+def test_missing_filing_is_suggested_with_unlock_count_and_never_selected():
+    versions = filing_versions(FILINGS, selected_ids=["fy25"])
+    found = suggest_gaps(claims(row("f1", "insufficient"), row("f2", "insufficient", "毛利率")), versions)
+    assert [(g.filing_id, g.unlock_count) for g in found] == [("q3", 2)]
+    assert found[0].first_announced_at < found[0].earliest_report_published_at
+
+
+def test_point_in_time_never_suggests_filing_announced_on_or_after_report_date():
+    versions = filing_versions(FILINGS, selected_ids=[])
+    # Q3 report published 2026-10-28; a report dated the same day must not use it.
+    assert suggest_gaps(claims(row("f1", "insufficient", cutoff="2026-10-28")), versions) == []
+    tags = tag_claim(claims(row("f1", "insufficient", cutoff="2026-10-28"))[0], versions)
+    assert tags["insufficient_reason"] == "missing_filing" and not tags["needs_retrieval"]
+    assert suggest_gaps(claims(row("f2", "insufficient", period="2026Q1", cutoff="2026-11-05")), versions) == []
+
+
+def test_correction_after_cutoff_falls_back_to_original_and_correction_before_is_used():
+    rows = [{**FILINGS[1], "corrected_at": "2026-12-30"}]
+    (version,) = filing_versions(rows)
+    from datetime import date
+    assert version.effective_at(date(2026, 11, 5)) == date(2026, 10, 28)
+    assert version.effective_at(date(2027, 1, 5)) == date(2026, 12, 30)
+
+
+def test_nearest_same_type_version_and_ranking_by_unlocks():
+    rows = FILINGS + [{"id": "q3-old", "kind": "disclosure", "title": "铜陵有色2025年第三季度报告", "published_at": "2025-10-27"}]
+    versions = filing_versions(rows, selected_ids=["fy25"])
+    found = suggest_gaps(claims(row("a", "insufficient"), row("b", "insufficient", "净利润"),
+                                row("c", "insufficient", period="2026H1")), versions)
+    assert [g.period for g in found] == ["2026Q3", "2026H1"]
+    assert found[0].filing_id == "q3"
+
+
+def test_self_rag_tags_and_three_way_reasons():
+    versions = filing_versions(FILINGS, selected_ids=["fy25", "h1"])
+    built = claims(row("ok", "consistent"), row("bad", "conflict"), row("gap", "insufficient"),
+                   row("vague", "insufficient", metric="", period=""),
+                   row("absent", "insufficient", period="2026H1"),
+                   row("future", "insufficient", period="2027", kind="forecast"))
+    tags = {t["claim_id"].split(":")[0]: t for t in (tag_claim(c, versions) for c in built)}
+    assert tags["ok"]["evidence_support"] == "supported" and tags["ok"]["insufficient_reason"] is None
+    assert tags["bad"]["evidence_support"] == "contradicted"
+    assert tags["gap"]["insufficient_reason"] == "missing_filing" and tags["gap"]["needs_retrieval"]
+    assert tags["vague"]["insufficient_reason"] == "too_vague"
+    assert tags["absent"]["insufficient_reason"] == "not_in_filing"
+    assert tags["future"]["insufficient_reason"] == "not_in_filing" and not tags["future"]["needs_retrieval"]
+
+
+def test_summary_projection_is_labelled_upper_bound_and_respects_partial_acceptance():
+    versions = filing_versions(FILINGS, selected_ids=["fy25"])
+    built = claims(row("a", "consistent"), row("b", "insufficient"), row("c", "insufficient", period="2026H1"),
+                   row("d", "insufficient", metric=""))
+    full = summarize(built, versions)
+    assert full["before"]["insufficient"] == 3 and full["before"]["insufficient_ratio"] == 0.75
+    assert full["after_projection"]["pending"] == 2 and full["after_projection"]["insufficient"] == 1
+    partial = summarize(built, versions, accepted_gap_ids=["gap-2026Q3"])
+    assert partial["after_projection"]["insufficient"] == 2
+    assert "上限" in full["scope"]
+
+
+def test_confirmation_adds_only_accepted_items_and_rejects_unknown():
+    versions = filing_versions(FILINGS, selected_ids=["fy25"])
+    gaps = summarize(claims(row("b", "insufficient"), row("c", "insufficient", period="2026H1")), versions)["gaps"]
+    assert apply_confirmation(["fy25"], gaps, []) == (["fy25"], [])
+    selected, audit = apply_confirmation(["fy25"], gaps, ["gap-2026H1"], decided_at="t")
+    assert selected == ["fy25", "h1"] and audit[0]["source"] == "补齐建议（用户确认）"
+    with pytest.raises(ValueError):
+        apply_confirmation(["fy25"], gaps, ["gap-2030FY"])
+    tampered = [{**gaps[0], "pit_ok": False}]
+    with pytest.raises(ValueError):
+        apply_confirmation(["fy25"], tampered, [tampered[0]["gap_id"]])
+
+
+def test_filing_added_after_the_verdict_is_pending_not_absent():
+    """Confirmed additions must not be reported as 材料本身无此数据 before re-verification."""
+    built = claims(row("b", "insufficient"))
+    versions = filing_versions(FILINGS, selected_ids=["fy25", "q3"], verified_ids=["fy25"])
+    (tags,) = summarize(built, versions)["tags"]
+    assert tags["evidence_support"] == "pending" and tags["insufficient_reason"] is None
+    versions = filing_versions(FILINGS, selected_ids=["fy25", "q3"], verified_ids=["fy25", "q3"])
+    assert tag_claim(built[0], versions)["insufficient_reason"] == "not_in_filing"
+
+
+def test_precheck_claims_count_as_unverified_until_covered():
+    from viewpoint_archive.evidence_gap import AtomicClaim
+    claim = AtomicClaim("r:2026Q3", "r", "2026-11-05", "铜陵有色", "研报引用的财务数据", "2026Q3", "待核",
+                        "fact", "", "unverified", ((2026, "Q3"),))
+    open_summary = summarize([claim], filing_versions(FILINGS, selected_ids=[], verified_ids=[]))
+    assert open_summary["precheck"] and open_summary["before"]["reasons"]["missing_filing"] == 1
+    assert open_summary["before"]["insufficient"] == 0 and open_summary["after_projection"]["pending"] == 1
+    covered = summarize([claim], filing_versions(FILINGS, selected_ids=["q3"], verified_ids=[]))
+    assert covered["tags"][0]["evidence_support"] == "pending" and covered["gaps"] == []
+
+
+def test_single_second_quarter_needs_both_half_year_and_first_quarter():
+    rows = FILINGS + [{"id": "q1", "kind": "disclosure", "title": "铜陵有色2026年第一季度报告", "published_at": "2026-04-28"}]
+    versions = filing_versions(rows, selected_ids=["fy25"])
+    built = claims(row("q2", "insufficient", period="2026Q2"))
+    assert {g["period"] for g in summarize(built, versions)["gaps"]} == {"2026H1", "2026Q1"}
+    assert summarize(built, versions, accepted_gap_ids=["gap-2026H1"])["after_projection"]["insufficient"] == 1
+    assert summarize(built, versions)["after_projection"]["pending"] == 1

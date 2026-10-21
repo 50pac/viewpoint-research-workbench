@@ -36,13 +36,20 @@
 
 持续追踪样例：[海尔、美的三期主题复核](docs/two-year-tracking.md)。该工具从两年材料目录中选择有来源依据的有界批次，保留同机构前后观察、跨机构原文和后续披露候选，生成离线复核页；主题归属与判断仍需人工确认。它是单独的验收入口，尚未并入主导航。
 
-协作开发与问题检查应先同步 GitHub 最新集成版本并保留协作者提交。当前分支的具体同步命令见下一段；本轮不合入 `main`。通用操作与边界见[协作说明](docs/collaboration.md)。
+协作开发与问题检查应先同步 GitHub 最新集成版本并保留协作者提交。**当前共同开发版本为 `main`**，已包含本轮材料筛选、结果瘦身、兼容修复、分析进度和页面性能优化。通用操作与边界见[协作说明](docs/collaboration.md)。
 
-当前用户指定的开发分支为 `feature/material-period-analysis`，本轮暂不发布到 `main`。在此分支使用 `.venv\Scripts\python.exe scripts\sync_project.py --branch feature/material-period-analysis` 将最新主分支更新同步进来；每步仅推送开发分支。材料公开日期范围、同类推荐及年度季度经营分析的方法依据见[方法与实施范围](docs/financial-methods-reference_20261020.json)，外部数据工具的覆盖与接入评估见[MCP评估](docs/financial-data-tools-evaluation_20261020.json)。
+2026-10-21 按用户要求，将已验收的开发版本（`6dc40dc2029016311866e2f8c4a18144522bddc2`）集成至主分支，保留原主支的全部历史和协作者修改。日常在干净的 `main` 上执行 `.venv\Scripts\python.exe scripts\sync_project.py`，每步验证后推送共同主支。
+
+| 分支 | 用途与约定 |
+| --- | --- |
+| [`main`](https://github.com/50pac/viewpoint-research-workbench/tree/main) | 当前共同开发版本；后续开发和检查先同步此分支 |
+| [`archive/pre-slim-20261021`](https://github.com/50pac/viewpoint-research-workbench/tree/archive/pre-slim-20261021) | **减量前（原主分支归档）**，冻结于 `715a7dc5473ccb38739147a3e0873d0032802e54`；未经用户明确授权不再修改、同步更新或删除 |
+
+归档精确保留原主支提交和 Git 历史，未在其上增加说明提交；中文名称与冻结约定记录于当前主支，当前主支的同步工具也会拒绝更新该归档，归档自身保留原版脚本，只供查阅。材料公开日期范围及期间分析的方法依据见[方法与实施范围](docs/financial-methods-reference_20261020.json)，外部数据工具的覆盖与接入评估见[MCP评估](docs/financial-data-tools-evaluation_20261020.json)。
 
 报告期与发布日期分别显示，系统根据原格期间组织可比对照、季度及经营关系；不将全年与半年累计金额直接计算同比。综合分析同时选择财报和研报，纯多份财报在财报分析完成；旧任务兼容读取。
 
-本轮结果瘦身保留铜陵有色2份、海尔智家3份、美的集团3份代表结果，必要父修订保留用于追溯。已验证清单、保留规则与后续代码整理见[瘦身计划](docs/cleanup-plan_20261020.txt)。开发分支的清理后运行资料使用[瘦身验收预发布](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)恢复；独立运行的另一台设备不会自动合并或覆盖其SQLite。
+本轮结果瘦身保留铜陵有色2份、海尔智家3份、美的集团3份代表结果，必要父修订保留用于追溯。已验证清单、保留规则与后续代码整理见[瘦身计划](docs/cleanup-plan_20261020.txt)。当前版本的清理后运行资料使用[瘦身验收预发布](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)恢复；该快照内的旧源码副本不覆盖当前 Git 源码。减量前归档保存的是 Git 版本，运行资料和数据库仍需对应的私有 Release 快照；独立运行的另一台设备不会自动合并或覆盖其 SQLite。
 
 ## 取得完整项目
 

@@ -42,6 +42,81 @@ def test_development_check_is_read_only_and_reports_missing_main(devices):
     assert snapshot_tree(second) == before
 
 
+@pytest.mark.parametrize("check", [False, True])
+def test_frozen_archive_refuses_before_any_git_operation(devices, capsys, monkeypatch, check):
+    remote, first, second = devices
+    archive = "archive/pre-slim-20261021"
+    original = git(first, "rev-parse", "HEAD")
+    git(first, "branch", archive, original)
+    git(first, "push", "origin", archive)
+    git(second, "switch", "-c", archive, original)
+    commit(first, "new-main.txt", "main after slimming\n", "New main")
+    git(first, "push", "origin", "main")
+    before_local = snapshot_tree(second)
+    before_remote = snapshot_tree(remote)
+    calls = []
+    actual_git = sync._git
+
+    def record_git(*args, **kwargs):
+        calls.append(args[1:])
+        return actual_git(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "_git", record_git)
+    arguments = ["--project", str(second), "--branch", archive]
+    if check:
+        arguments.append("--check")
+    assert sync.main(arguments) == 2
+    assert "减量前冻结归档分支不得更新" in capsys.readouterr().out
+    assert calls == []
+    assert snapshot_tree(second) == before_local
+    assert snapshot_tree(remote) == before_remote
+
+
+@pytest.mark.parametrize("branch", ["main", "feature/current"])
+def test_frozen_archive_is_not_a_pending_integration_target(devices, capsys, branch):
+    remote, first, second = devices
+    archive = "archive/pre-slim-20261021"
+    # A non-ancestor deliberately exercises the explicit exclusion, independently of ancestry.
+    git(first, "switch", "-c", archive)
+    frozen = commit(first, "archive-only.txt", "frozen archive\n", "Frozen snapshot")
+    git(first, "push", "origin", archive)
+    git(first, "switch", "main")
+    target = commit(first, "new-main.txt", "active main\n", "Main update")
+    git(first, "push", "origin", "main")
+    if branch != "main":
+        git(second, "switch", "-c", branch)
+    assert sync.main(["--project", str(second), "--branch", branch]) == 0
+    output = capsys.readouterr().out
+    assert archive not in output
+    assert "需审查合并" not in output and "待审查的开发分支" not in output
+    assert git(second, "rev-parse", "HEAD") == target
+    assert not (second / "archive-only.txt").exists()
+    assert git(remote, "rev-parse", "refs/heads/" + archive) == frozen
+
+
+@pytest.mark.parametrize("other", ["feature/other-developer", "archive/pre-slim-20261022"])
+@pytest.mark.parametrize("branch", ["main", "feature/current"])
+def test_frozen_archive_exclusion_does_not_hide_other_branches(devices, capsys, branch, other):
+    _, first, second = devices
+    git(first, "switch", "-c", "archive/pre-slim-20261021")
+    commit(first, "archive-only.txt", "frozen archive\n", "Frozen snapshot")
+    git(first, "push", "origin", "archive/pre-slim-20261021")
+    git(first, "switch", "main")
+    git(first, "switch", "-c", other)
+    commit(first, "other-only.txt", "needs review\n", "Other work")
+    git(first, "push", "origin", other)
+    if branch != "main":
+        git(second, "switch", "-c", branch)
+    before_head = git(second, "rev-parse", "HEAD")
+    assert sync.main(["--project", str(second), "--branch", branch]) == 1
+    output = capsys.readouterr().out
+    assert other in output
+    assert "archive/pre-slim-20261021" not in output
+    assert git(second, "rev-parse", "HEAD") == before_head
+    assert not (second / "other-only.txt").exists()
+    assert not (second / "archive-only.txt").exists()
+
+
 def test_development_dirty_work_is_retained(devices):
     _, _, second = devices
     git(second, "switch", "-c", "feature/period-analysis")

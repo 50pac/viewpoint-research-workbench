@@ -12,6 +12,8 @@ import os
 import subprocess
 from pathlib import Path, PurePosixPath
 
+FROZEN_ARCHIVE_BRANCHES = frozenset({"archive/pre-slim-20261021"})
+
 
 class ProjectSyncError(ValueError):
     """Synchronization cannot proceed without preserving the current state."""
@@ -111,7 +113,8 @@ def _development_baseline(root, local, heads, remote, branch, check):
         if not _ancestor(root, target, local):
             raise ProjectSyncError("开发分支尚未包含目标主分支，请保留双方提交并检查合并。")
         print("已将最新 main 合入当前开发分支，保留开发提交；没有更新或推送 main。")
-    pending = [name for name, revision in heads.items() if name not in {"main", branch}
+    pending = [name for name, revision in heads.items()
+               if name not in {"main", branch} and name not in FROZEN_ARCHIVE_BRANCHES
                and (not _known(root, revision) or not _ancestor(root, revision, local))]
     if _require_clean_main(root, branch) != local:
         raise ProjectSyncError("检查期间当前开发分支已变化，请重新检查。")
@@ -124,6 +127,8 @@ def _development_baseline(root, local, heads, remote, branch, check):
 
 def synchronize(project: Path, *, remote: str = "origin", check: bool = False, branch: str = "main") -> int:
     """Print a concise readiness report; never switch branches, reset or push."""
+    if branch in FROZEN_ARCHIVE_BRANCHES:
+        raise ProjectSyncError("减量前冻结归档分支不得更新或作为同步目标；请切回 main 或开发分支。")
     project = project.resolve()
     root = Path(_git(project, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
     local = _require_clean_main(root, branch)
@@ -138,7 +143,7 @@ def synchronize(project: Path, *, remote: str = "origin", check: bool = False, b
     target_known = _known(root, target)
     pending = []
     for branch, revision in sorted(heads.items()):
-        if branch == "main" or revision == target:
+        if branch == "main" or branch in FROZEN_ARCHIVE_BRANCHES or revision == target:
             continue
         if not target_known or not _known(root, revision):
             pending.append(f"{remote}/{branch}（只读检查尚无完整对象，需同步后核实）")

@@ -31,6 +31,7 @@ METHOD_SOURCES = (
 )
 _FLOW = ("revenue", "parent_profit", "parent_profit_ex_nonrecurring", "operating_cash_flow")
 _BALANCE = ("cash", "total_assets", "total_liabilities", "trade_receivables", "inventory")
+_QUARTER_BALANCES = frozenset((*_BALANCE, "cash_equivalents"))
 _BOUNDARY = "仅确认匹配合并范围、币种、期间及调整标记后的列示算术；并购、会计政策、汇率及经营原因需结合附注核实。"
 
 
@@ -56,7 +57,8 @@ def _amount(value):
 
 
 def _label(metric):
-    return LABELS.get(metric, {"cash": "货币资金", "total_liabilities": "负债合计"}.get(metric, "财务金额"))
+    return LABELS.get(metric, {"cash": "货币资金", "total_liabilities": "负债合计",
+                              "cash_equivalents": "期末现金及现金等价物余额"}.get(metric, "财务金额"))
 
 
 def _period(start, end):
@@ -228,13 +230,18 @@ class _Series:
     def _quarters(self):
         for key, point in self.points.items():
             metric, start, end, temporal = key
+            if metric in _QUARTER_BALANCES:
+                if temporal == "duration":
+                    self.gap("单季口径", _label(metric) + "属于期末余额；期末余额不按累计流量相减，也不将季度末余额作为直接单季流量。原值与原格保留，期间口径须核对。")
+                continue
             quarter = (end.month + 2) // 3
             if temporal != "duration" or end.month not in {3, 6, 9, 12} or end != _end(end.year, end.month):
                 continue
             qstart = date(end.year, quarter * 3 - 2, 1)
             if start == qstart:
                 self.quarters[(metric, end.year, quarter)] = point
-        for metric, year in sorted({(m, e.year) for m, _, e, t in self.points if t == "duration"}):
+        for metric, year in sorted({(m, e.year) for m, _, e, t in self.points
+                                   if t == "duration" and m not in _QUARTER_BALANCES}):
             for quarter in range(2, 5):
                 ytd = self.get(metric, date(year, 1, 1), _end(year, quarter * 3))
                 prior = self.get(metric, date(year, 1, 1), _end(year, (quarter - 1) * 3))

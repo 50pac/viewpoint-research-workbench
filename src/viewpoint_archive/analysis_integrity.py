@@ -7,6 +7,8 @@ The caller supplies already source-checked, task-canonicalized Documents.
 from __future__ import annotations
 
 import json
+import hashlib
+import re
 from decimal import Decimal, localcontext
 
 from .domain import Document, Quote, VerifiedQuote, text_digest, verify_quote
@@ -266,6 +268,86 @@ def validate_analysis_interpretations(snapshot, docs) -> dict:
         checked_quotes.add(identity)
         receipt["quotes_verified"] += 1
 
+    bank_preparations = {}
+
+    def internal_bank_reading_profile(value, source, identifier, path):
+        """Bind an intake reading ID inside a complete typed bank proof only.
+
+        The archive ID remains the owner of the financial input. A reading ID
+        is derived from the same PDF, and its original profile quotes are
+        checked against that owner's frozen pages without rewriting either.
+        """
+        proof = value.get("word_proof")
+        if not (path == "financial_interpretation.conclusions[].inputs[]" and isinstance(proof, dict)
+                and str(proof.get("schema_version", "")).startswith("bank-primary-word-dimensions-")):
+            return False
+        from .financial_bank_statements import VERSION
+        from .financial_applicability import resolve_financial_profile
+        from .filing_intake import _encode
+
+        if proof.get("schema_version") != VERSION:
+            raise ValueError("银行原格内部阅读编号的证明版本不受支持")
+        try:
+            checked = DimensionValue.model_validate(value)
+        except (ValueError, TypeError, KeyError, IndexError) as error:
+            raise ValueError("银行内部阅读编号缺少完整原格重验") from error
+        if source is None or checked.pdf_sha256 != source.sha256 or _canonical(value) not in raw_by_document.get(identifier, set()):
+            raise ValueError("银行内部阅读原格不属于本次原件及固定输入")
+        if identifier not in bank_preparations:
+            owners = [r for r in (snapshot.get("financial_result") or {}).get("reports", [])
+                      if r.get("document_id") == identifier]
+            if len(owners) != 1:
+                raise ValueError("银行内部阅读编号缺少唯一原件准备记录")
+            owner = owners[0]
+            pin, preparation = owner.get("preparation_proof"), owner.get("preparation")
+            if not isinstance(pin, dict) or not isinstance(preparation, dict):
+                raise ValueError("银行内部阅读编号缺少固定准备证明")
+            digest = hashlib.sha256(_encode(preparation)).hexdigest()
+            expected = f"outputs/filing-intake-v1/preparations/{owner.get('intake_id')}-{digest}.json"
+            dimensions = owner.get("dimensions") or {}
+            if (owner.get("source_sha256") != source.sha256 or preparation.get("source_sha256") != source.sha256
+                    or preparation.get("intake_id") != owner.get("intake_id")
+                    or preparation.get("dimension_report") != dimensions
+                    or pin.get("sha256") != digest or pin.get("path") != expected
+                    or pin.get("reading_packet_sha256") != preparation.get("reading_packet_sha256")
+                    or pin.get("rules_sha256") != dimensions.get("rules_sha256")):
+                raise ValueError("银行内部阅读编号与固定准备路径、原件或内容不一致")
+            bank_preparations[identifier] = source.sha256[:24]
+        reading_id = bank_preparations[identifier]
+        profile = proof.get("analysis_profile") or {}
+        if (profile.get("document_id") != reading_id or profile.get("scanned_pages") != len(source.pages)
+                or resolve_financial_profile({"document_id": reading_id, "source_sha256": source.sha256,
+                    "analysis_profile": profile}).get("kind") != "bank"):
+            raise ValueError("银行内部阅读编号或适用性原件对照不一致")
+        aliases = {re.sub(r"\s+", "", source.meta.company)}
+        pages = {page.number: page for page in source.pages}
+        for item in profile["evidence"]:
+            page = pages.get(item.get("physical_page"))
+            start, end = item.get("start_offset"), item.get("end_offset")
+            if (item.get("document_id") != reading_id or item.get("source_sha256") != source.sha256 or page is None
+                    or item.get("page_text_sha256") != hashlib.sha256(page.text.encode()).hexdigest()
+                    or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(page.text)
+                    or page.text[start:end] != item.get("exact_text")):
+                raise ValueError("银行内部阅读适用性原文、原ID或原件出处被改变")
+            if item.get("role") == "bank_issuer":
+                issuer = re.sub(r"\s+", "", item["exact_text"])
+                if issuer not in aliases:
+                    # Match the same explicit legal-name/short-name original
+                    # definition used by intake component identity rebinding.
+                    from .financial_income_components import _bound_quote
+                    legal = (r"(?:法定中文名称|公司中文名称|中文全称)[：:]?([^（(]{2,60})"
+                             r"[（(](?:简称|中文简称)[：:]?([^）)]{2,30})[）)]")
+                    # Annual reports can put company information after a long
+                    # introductory section (the actual FY original uses p11).
+                    witnesses = [(page, match[0]) for page in source.pages if page.number <= 20
+                        for match in re.finditer(legal, re.sub(r"\s+", "", page.text))
+                        if {match[1], match[2]} == {issuer, re.sub(r"\s+", "", source.meta.company)}]
+                    if not witnesses:
+                        raise ValueError("银行内部阅读简称没有原件法定名称及简称定义")
+                    for page, literal in witnesses:
+                        check_quote(_bound_quote(source, page.number, literal))
+        return True
+
     def visit(value, inherited=None, path=""):
         if isinstance(value, list):
             for item in value:
@@ -275,6 +357,7 @@ def validate_analysis_interpretations(snapshot, docs) -> dict:
             return
         identifier = value.get("document_id") or inherited
         source = document(identifier) if identifier else None
+        internal_profile = internal_bank_reading_profile(value, source, identifier, path)
         if value.get("document_id") and {"page", "text"} <= value.keys():
             check_quote(value)
         if source:
@@ -299,6 +382,11 @@ def validate_analysis_interpretations(snapshot, docs) -> dict:
                 if key in value and str(value[key] or "") != str(expected or ""):
                     raise ValueError("派生分析的发布机构、日期或来源身份摘要被改变")
         for key, item in value.items():
+            if key == "word_proof" and internal_profile:
+                for proof_key, proof_value in item.items():
+                    if proof_key != "analysis_profile":
+                        visit(proof_value, identifier, path + ".word_proof." + proof_key)
+                continue
             visit(item, identifier, path + "." + key)
 
     raw_by_document = {}

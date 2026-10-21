@@ -121,3 +121,41 @@ def test_flat_canonical_shape_does_not_weaken_missing_cell_unit_or_header_guards
     result = annual_table_observations(_doc("bad-flat", text=text))
     assert not any(row["metric"] == "归母净利润" for row in result["observations"])
     assert result["gaps"]
+
+
+@pytest.mark.parametrize("unit", ["人民币百万元", "单位：人民币百万元", "(百万人民币）"])
+def test_same_table_explicit_cny_header_unit_binds_forecasts_and_exact_unit_witness(unit):
+    text = ("图表：盈利预测和财务指标 " + unit + " 2024A 2025A 2026E 2027E 2028E "
+            "营业收入 27,985 31,629 33,121 38,494 42,897 同比变动（%）22.6% 13.0% 4.7% 16.2% 11.4% "
+            "归母净利润 6,337 7,711 10,810 11,837 12,748 同比变动（%）47.3% 21.7% 40.2% 9.5% 7.7%")
+    document = _doc("header-unit", text=text)
+    result = annual_table_observations(document)
+    assert len(result["observations"]) == 10 and not result["gaps"]
+    profit = next(row for row in result["observations"] if row["metric"] == "归母净利润" and row["period"] == "2026")
+    assert profit["value"] == "10810" and profit["unit"] == "百万元"
+    assert profit["binding"]["unit_binding"] == "same-table-explicit-CNY-header"
+    assert unit in profit["quote"]["text"]
+    assert text[profit["quote"]["start"]:profit["quote"]["end"]] == profit["quote"]["text"]
+    other = _doc("row-unit", "另一机构", text="2025A 2026E 2027E 2028E "
+        "营业收入（百万元）31629 34002 37921 41952 归母净利润（百万元）7711.05 8471.94 9765.80 11473.69")
+    combined = build_research_synthesis({}, {document.id: document, other.id: other})
+    rows = [row for row in combined["disagreements"] if row["period"] == "2026FY"]
+    assert {row["metric"] for row in rows} == {"营业收入", "归母净利润"}
+    profit_gap = next(row for row in rows if row["metric"] == "归母净利润")
+    assert Decimal(profit_gap["numeric_range"]["gap"]) == Decimal("23.3806")
+
+
+@pytest.mark.parametrize("prefix", ["百万元", "港币百万元", "人民币百万元 相关研究", "人民币百万元 2023年数据"])
+def test_table_unit_cannot_be_guessed_from_remote_or_ambiguous_currency_context(prefix):
+    result = annual_table_observations(_doc("unsafe-header-unit", text=prefix + " 2025A 2026E "
+        "归母净利润 100 200"))
+    assert not result["observations"] and result["gaps"]
+
+
+def test_amount_header_cannot_supply_eps_unit_or_fill_missing_cells():
+    result = annual_table_observations(_doc("header-unit-gap", text="人民币百万元 2025A 2026E "
+        "营业收入 100 — 归母净利润 20 30 每股收益 1 2"))
+    assert len(result["observations"]) == 2
+    assert {row["metric"] for row in result["observations"]} == {"归母净利润"}
+    assert any("每股收益" in gap["reason"] and "单位" in gap["reason"] for gap in result["gaps"])
+    assert any("营业收入" in gap["reason"] and "不足" in gap["reason"] for gap in result["gaps"])

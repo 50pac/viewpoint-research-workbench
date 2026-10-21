@@ -10,9 +10,10 @@ import re
 
 from .domain import Quote, verify_quote
 
-TABLE_FACTS_VERSION = "research-annual-table-1.1"
+TABLE_FACTS_VERSION = "research-annual-table-1.2"
 _YEAR = re.compile(r"(?<!\d)(20\d{2})\s*([AEF])(?![A-Za-z])", re.I)
 _NUMBER = r"[-+]?\d+(?:,\d{3})*(?:\.\d+)?"
+_TABLE_UNIT = re.compile(r"(?:单位\s*[:：]\s*)?[（(]?\s*(人民币\s*百万元|百万\s*人民币)\s*[）)]?\s*$")
 _METRICS = {
     "营业收入": ("营业收入", "amount"), "营业总收入": ("营业总收入", "amount"),
     "归属母公司净利润": ("归母净利润", "amount"), "归属于母公司股东的净利润": ("归母净利润", "amount"),
@@ -77,6 +78,12 @@ def annual_table_observations(document) -> dict:
             gap(page.number, "年度列头重复、次序或年距不明确，未自动分配数值。")
             continue
         header_start = header_line.start() + year_matches[0].start()
+        # The same table may state its amount unit immediately before the
+        # year header. It cannot supply a per-share unit or another table's
+        # unit; the complete header+unit stays in every resulting quote.
+        unit_prefix_start = max(0, header_start - 100)
+        table_unit = _TABLE_UNIT.search(page.text[unit_prefix_start:header_start])
+        table_unit_start = unit_prefix_start + table_unit.start() if table_unit else header_start
         row_entries = []
         if flat:
             header_end = year_matches[-1].end()
@@ -93,6 +100,9 @@ def annual_table_observations(document) -> dict:
         for row_index, label, raw_unit, body, body_start in row_entries:
             raw_unit = raw_unit.strip()
             unit = re.sub(r"\s+", "", raw_unit)
+            inherited_unit = not unit and table_unit and _METRICS[label][0] != "每股收益"
+            if inherited_unit:
+                raw_unit, unit = table_unit[0].strip(), "百万元"
             if unit not in {"亿元", "百万元", "万元", "元", "元/股", "元／股"}:
                 gap(page.number, f"{label}未明确列示受支持的金额／每股单位，未借用邻行单位。")
                 continue
@@ -116,7 +126,7 @@ def annual_table_observations(document) -> dict:
             # quote, including any intervening unrelated column text unchanged.
             row_end = body_start + cursor
             quote = verify_quote(Quote(document_id=document.id, page=page.number,
-                text=page.text[header_start:row_end]), {document.id: document}).model_dump(mode="json")
+                text=page.text[table_unit_start:row_end]), {document.id: document}).model_dump(mode="json")
             metric, measure = _METRICS[label]
             for column, (match, value) in enumerate(zip(year_matches, values, strict=True), 1):
                 nature = "actual" if match[2].upper() == "A" else "forecast"
@@ -128,6 +138,8 @@ def annual_table_observations(document) -> dict:
                     "binding": {"method": TABLE_FACTS_VERSION, "column": column, "header": match[0],
                                 "header_line": header_index+1, "row_line": row_index+1,
                                 "row_label": label, "row_values": values,
+                                "unit_binding": "same-table-explicit-CNY-header" if inherited_unit else "explicit-row-unit",
+                                "unit_text": raw_unit,
                                 "canonical_flat_text": flat, "body_start": body_start},
                     "scope": "仅确认研报明确年度列头下的列示值；A为报告列示历史数，E/F为机构预测，不证明实际值已审计或预测会实现。"})
     return output

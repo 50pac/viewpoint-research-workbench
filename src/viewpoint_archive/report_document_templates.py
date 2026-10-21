@@ -320,7 +320,7 @@ def _render_reading_html(model, *, print_button=True):
         link = '<a href="' + html.escape(url, quote=True) + '">' + _h(url) + '</a>' if url else _h(item.get('source_url'))
         out.append('<div class="source">' + _h(' · '.join(_text(item.get(key)) for key in ('ref', 'title', 'institution', 'published_at') if item.get(key))) + '<br>' + link + '</div>')
     out.append('<p class="scope">完整底稿入口：在工作台“结果与复核”选择“完整附录版”，下载全部分类、附注线索、精确引文和证据索引。Excel、CSV保留全部结论行，JSON保留原始数据和证据指纹。</p>')
-    out.append('<p class="small">历史对照 ' + _h(counts.get('historical', 0)) + ' 项；重复印证 ' + _h(counts.get('duplicate_corroborations', 0)) + ' 项；可能判断／待核 ' + _h(counts.get('unresolved', 0)) + ' 项。</p>')
+    out.append('<p class="small">历史对照 ' + _h(counts.get('historical', 0)) + ' 项；同事实重复记录 ' + _h(counts.get('duplicate_corroborations', 0)) + ' 项；可能判断／待核 ' + _h(counts.get('unresolved', 0)) + ' 项。</p>')
     out.append('<div class="footer">任务：' + _h(model.get('run_id')) + ' · 模板：' + _h(model.get('template_version')) + '</div></main></body></html>')
     return ''.join(out).encode('utf-8')
 
@@ -359,7 +359,7 @@ def _reading_docx_body(model):
         if source.get('source_url'):
             body.append(_paragraph('来源：' + _text(source['source_url']), style='Small'))
     body += [_paragraph('完整底稿入口：在工作台“结果与复核”选择“完整附录版”，下载全部分类、附注线索、精确引文和证据索引。Excel、CSV保留全部结论行，JSON保留原始数据和证据指纹。', style='Small'),
-             _paragraph('历史对照 ' + _text(counts.get('historical', 0)) + ' 项；重复印证 ' + _text(counts.get('duplicate_corroborations', 0)) + ' 项；可能判断／待核 ' + _text(counts.get('unresolved', 0)) + ' 项。', style='Small'),
+             _paragraph('历史对照 ' + _text(counts.get('historical', 0)) + ' 项；同事实重复记录 ' + _text(counts.get('duplicate_corroborations', 0)) + ' 项；可能判断／待核 ' + _text(counts.get('unresolved', 0)) + ' 项。', style='Small'),
              _paragraph('任务：' + _text(model.get('run_id')) + ' · 模板：' + _text(model.get('template_version')), style='Small')]
     return body
 

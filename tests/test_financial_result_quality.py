@@ -73,6 +73,14 @@ def test_table_profit_label_is_not_going_concern_risk():
     assert not any(row["topic"] == "audit" for row in rows)
 
 
+def test_policy_future_and_flattened_note_table_do_not_become_occurred_risks():
+    policy = analyze_notes(document("本公司将对于超出部分计提资产减值准备，并确认为资产减值损失。"))
+    assert all(row["status"] == "needs_context" for row in policy["findings"])
+    table = analyze_notes(document("本期计提信用减值准备情况 单位：元 期初余额 期末余额 账面余额 计提比例 "
+        "100 200 300 400 500 600 合计 700 800 本期公司无前期已全额计提坏账准备又全额收回的情况。"))
+    assert table["findings"] and all(row["status"] == "needs_context" for row in table["findings"])
+
+
 def test_long_table_page_keeps_tail_hits_and_exact_offsets_without_certifying_fragment():
     doc = document("项目 金额\n" * 400 + "信用减值损失 -159945269.20\n" + "其他项目\n" * 300 + "公司存在持续经营重大不确定性。")
     rows = analyze_notes(doc)["findings"]

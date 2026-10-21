@@ -10,7 +10,7 @@ def test_compact_result_can_open_full_review_without_running_analysis():
     script = "from viewpoint_archive.result_brief_page import render_result_brief\nimport json\nimport streamlit as st\n"
     script += "result = render_result_brief(json.loads(" + repr(encoded) + "), key_prefix='brief-test')\n"
     script += "if result: st.success('完整底稿入口已开启')\n"
-    app = AppTest.from_string(script).run()
+    app = AppTest.from_string(script, default_timeout=30).run()
     assert not app.exception
     assert any(value.value == "本次分析要点" for value in app.subheader)
     from viewpoint_archive.result_editorial import build_result_editorial
@@ -43,6 +43,18 @@ def test_verified_fact_detail_names_the_supported_metric_before_the_mixed_origin
     assert not any("AI虹吸" in text for text in texts)
     assert any("AI虹吸" in item.value for item in app.text)
     assert any(item.label == "研报原文与原因表述（未整段核实）" for item in app.expander)
+
+
+def test_financial_brief_warns_on_empty_binding_and_omits_broker_revision_metric():
+    snapshot = report_fixture("financial")
+    snapshot["financial_result"] = {"reports": [{"coverage": {"bound_values": 0}}], "conclusions": []}
+    script = "from viewpoint_archive.result_brief_page import render_result_brief\nimport json\n"
+    script += "render_result_brief(json.loads(" + repr(json.dumps(snapshot)) + "), key_prefix='empty-financial')\n"
+    app = AppTest.from_string(script, default_timeout=30).run()
+    assert not app.exception
+    assert any("关键财务原格尚未绑定" in item.value for item in app.warning)
+    assert "派生财务关系" in {item.label for item in app.metric}
+    assert "研报预测／评级修订" not in {item.label for item in app.metric}
 
 
 def test_legacy_brief_shows_original_status_overview_without_inventing_confirmed_changes():

@@ -18,6 +18,8 @@ _BUCKET_LABELS = {"current_actual": "当期实际事实", "current_forecast": "�
                   "historical": "历史对照", "unresolved": "可能判断／待核",
                   "reconciliation": "会计勾稽对照", "legacy_observation": "历史记录列示观察",
                   "reported_disclosure": "研报原文披露"}
+_FINANCIAL_ANGLES = ("应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
+                     "利润的经营现金支持", "流动性与资产构成", "收入与利润的联动")
 
 
 def reading_metrics(brief):
@@ -117,12 +119,18 @@ def build_reading_brief(model):
     # conflicts and adverse disclosures are retained separately without a cap.
     eligible = [item for _, item in ordered if item.get("module") not in {"附注分析", "重要主题原文"}
                 and (item.get("target_scope") != "unresolved" or not item.get("is_historical") and _IMPORTANT.search(item.get("title", "")))]
+    financial_mode = model.get("mode") == "financial"
     # Preserve the analysis chain in a combined brief: a dense collection of
     # balance-sheet amounts must not crowd out profitability quality, a broker
     # disagreement, or the boundary of the comprehensive judgment.
-    for bucket, limit in (("current_actual", 4), ("current_forecast", 2), ("reported_disclosure", 2), ("derived", 2),
-                          ("current_judgment", 1), ("legacy_observation", 4), ("unresolved", 1)):
+    for bucket, limit in (("current_actual", 4), ("current_forecast", 2), ("reported_disclosure", 2), ("derived", 6 if financial_mode else 2),
+                          ("current_judgment", 1), ("legacy_observation", 4), ("unresolved", 0 if financial_mode else 1)):
         bucket_items = [item for item in eligible if item.get("target_scope") == bucket]
+        if financial_mode and bucket == "derived":
+            # Prefer distinct operating relationships over another projection
+            # of the same cumulative income/cash-flow change already selected.
+            bucket_items.sort(key=lambda item: next((index for index, angle in enumerate(_FINANCIAL_ANGLES)
+                if angle in item.get("title", "")), len(_FINANCIAL_ANGLES)))
         if bucket == "reported_disclosure":
             bucket_items = select_disclosure_highlights(bucket_items, limit=limit)
         for item in bucket_items[:limit]:

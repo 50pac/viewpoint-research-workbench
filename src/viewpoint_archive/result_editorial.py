@@ -203,14 +203,26 @@ def _complete_items(values):
     return [value for value in values if isinstance(value, Mapping)] if isinstance(values, list) else []
 
 
+def financial_binding_quality(snapshot):
+    """Project explicit preparation gaps without changing a saved task status."""
+    reports = (snapshot.get("financial_result") or {}).get("reports") or []
+    unbound = [row for row in reports if (row.get("coverage") or {}).get("bound_values") == 0
+               or (row.get("source_binding") or {}).get("status") == "failed"]
+    incomplete = [row for row in reports if (row.get("source_binding") or {}).get("status") == "partial"]
+    if reports and len(unbound) == len(reports):
+        return {"label": "原格取证未完成", "notice": "财报原件已保存，但关键财务原格尚未绑定；当前不能形成有效财务分析。附注线索和待补条目不等于研究结论，请重新分析或补充证据。"}
+    if unbound or incomplete:
+        return {"label": "部分财报取证未完成", "notice": f"所选财报中有 {len(unbound)} 份尚未绑定财务原格、{len(incomplete)} 份关键主表取证不完整，其余已完成结果保留；未完成范围不能视为通过。"}
+    return {"label": "", "notice": ""}
+
+
 def _evidence_working_note(row, view):
     """Distinguish an unavailable input or note lead from an economic finding."""
     meta = row.get("_fact") or {}
     if view["module"] == "附注分析":
         return view["category"] not in {"原文披露不利事项", "原文事项陈述"}
     return (view["module"] in {"财报分析", "财务维度"}
-            and meta.get("status") in {"needs_evidence", "not_comparable"}
-            and not meta.get("proof") and not meta.get("vector"))
+            and meta.get("status") in {"needs_evidence", "not_comparable"})
 
 
 def _capability_sections(snapshot):

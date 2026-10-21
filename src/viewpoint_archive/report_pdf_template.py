@@ -591,7 +591,7 @@ def _reading_story(model, styles):
         if source.get("source_url"):
             closing.append(_p("来源：" + _text(source["source_url"]), styles, "tiny"))
     finish = [_note("完整底稿入口：在工作台“结果与复核”选择“完整附录版”，可下载完整PDF、Word或HTML；Excel、CSV保留全部结论行，JSON保留原始数据、证据指纹和历史记录。本阅读版没有把收起的附注线索视为已核实事实。", styles),
-        _p("历史对照 " + _text(counts.get("historical", 0)) + " 项；重复印证 " + _text(counts.get("duplicate_corroborations", 0))
+        _p("历史对照 " + _text(counts.get("historical", 0)) + " 项；同事实重复记录 " + _text(counts.get("duplicate_corroborations", 0))
                     + " 项；可能判断／待核 " + _text(counts.get("unresolved", 0)) + " 项。", styles, "small"),
         _p("任务：" + _text(model.get("run_id")) + "  |  模板：" + _text(model.get("template_version")), styles, "tiny")]
     # A short source catalogue and its reading instructions form one unit.

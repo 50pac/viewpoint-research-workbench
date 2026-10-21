@@ -59,6 +59,13 @@ def _topic_segments(text, topic):
             covered = end - 100
 
 
+def _table_fragment(text):
+    numbers = list(re.finditer(r"[-−－]?\d[\d,，]*(?:\.\d+)?", text))
+    headings = set(re.findall(r"期初余额|期末余额|账面余额|计提比例|本期变动金额|本期发生额|上期发生额|本期增加|本期减少", text))
+    return len(numbers) >= 6 and (len(headings) >= 2 or
+        len(numbers) >= 20 and sum(len(match.group()) for match in numbers) > len(text) / 3)
+
+
 def analyze_notes(document, *, max_findings=300):
     """Inspect all text pages; any bound is disclosed instead of implying coverage."""
     findings, counts = [], {}
@@ -110,14 +117,16 @@ def analyze_notes(document, *, max_findings=300):
                     status, conclusion = "needs_context", "句段超过处理边界，保留原文线索；不能确认附注实质。"
                 elif scoped_ambiguity:
                     status, conclusion = "needs_context", "原文含否定观点、双重否定或逻辑范围限定，须结合完整上下文，不自动判断发生或未发生。"
-                elif hypothetical_risk or absence_in_condition:
-                    status, conclusion = "needs_context", "原文为条件、未来可能性或审计程序描述，不能据此确认不利事项已经发生。"
+                elif hypothetical_risk or absence_in_condition or conditional and not absent:
+                    status, conclusion = "needs_context", "原文为条件、未来可能性或会计政策程序描述，不能据此确认该事项已经发生。"
                 elif mixed or (is_question and not absent):
                     status, conclusion = "needs_context", "同句含多个事项或问句缺明确回答，须分别核对适用范围。"
                 elif absent and complete:
                     status, conclusion = "reported_absence", "原文明确披露该句所指事项未发生或不适用；该结论不扩展至其他事项。"
                 elif (risk_match or adverse_opinion) and complete:
                     status, conclusion = "reported_adverse", "原文含明确不利事项披露；严重程度及估值影响仍需完整附注和量化依据。"
+                elif _table_fragment(text):
+                    status, conclusion = "needs_context", "附注包含多列金额与表头，保留原表线索及定位；尚未绑定各列含义，不能当作完整事项结论。"
                 elif complete and (_ACTION.search(compact) or amounts):
                     status, conclusion = "reported_fact", "原文已形成可引用的事项陈述；列示事实与其经济影响分别判断。"
                 else:

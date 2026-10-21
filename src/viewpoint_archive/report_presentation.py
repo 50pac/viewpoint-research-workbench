@@ -11,7 +11,7 @@ from collections import Counter, OrderedDict
 from pathlib import Path
 
 from .evidence_display import format_document
-from .result_editorial import build_result_editorial, natural_text
+from .result_editorial import build_result_editorial, financial_binding_quality, natural_text
 
 _PRESENTATION_FILES = ("report_presentation.py", "report_exports.py", "report_pdf_template.py", "report_document_templates.py",
                        "result_editorial.py", "core_findings.py", "reading_brief.py", "evidence_display.py",
@@ -278,23 +278,17 @@ def build_report_model(snapshot):
     elif not core_rows:
         notices.insert(0, "本记录尚无可导出的分类结论；只展示已经保存的分析、来源与缺口。")
     partial = snapshot.get("status") not in {"complete", "completed"}
-    reports = (snapshot.get("financial_result") or {}).get("reports") or []
-    unbound = [report for report in reports if isinstance(report.get("coverage"), dict)
-               and report["coverage"].get("bound_values") == 0]
-    binding_failed = bool(reports) and len(unbound) == len(reports)
-    if unbound and not binding_failed:
+    binding = financial_binding_quality(snapshot)
+    if binding["notice"]:
         partial = True
-        notices.insert(0, f"所选财报中有 {len(unbound)} 份尚未绑定财务原格，其余已完成结果保留；未绑定范围不能视为通过。")
-    if binding_failed:
-        partial = True
-        notices.insert(0, "财报原件已保存，但关键财务原格尚未绑定；当前不能形成有效财务分析。附注线索和待补条目不等于研究结论，请重新分析或补充证据。")
+        notices.insert(0, binding["notice"])
     if partial:
         notices.insert(0, "本次分析尚未完整完成，当前为已保存的阶段结果；未完成范围须与结论一并阅读。")
     subtitle = "来源可查 · 分类结论 · 证据附录"
     if snapshot.get("single_report_result"):
         subtitle = "单篇解读 · 原文观点 · 事实核验"
     metadata = metadata_lines(snapshot)
-    quality_label = "原格取证未完成" if binding_failed else "部分财报取证未完成" if unbound else ""
+    quality_label = binding["label"]
     if quality_label:
         metadata = [("状态：" + quality_label + "（原任务状态保留） · 结果版本：" + str(snapshot.get("result_version", 1)))
                     if line.startswith("状态：") else line for line in metadata]

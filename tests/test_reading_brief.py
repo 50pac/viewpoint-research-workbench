@@ -63,6 +63,20 @@ def test_all_real_conflicts_survive_even_when_there_are_more_than_ten():
     assert sum(item["title"].startswith("实质分歧") for item in brief["risks"]) == 15
 
 
+def test_financial_reading_prefers_distinct_operating_angles_to_repeated_cumulative_cards():
+    core = [{"ref": f"C{i}", "title": title, "text": title, "target_scope": "current_actual"}
+            for i, title in enumerate(("收入同比", "归母同比", "扣非同比", "经营现金同比"))]
+    repeated = [{"ref": f"D{i}", "title": "扣非归母累计同比", "text": "同一累计变化的另一列示", "target_scope": "derived"}
+                for i in range(8)]
+    angles = [{"ref": f"M{i}", "title": title, "text": title, "target_scope": "derived"} for i, title in enumerate((
+        "应收账款与合同资产的资金占用", "信用减值损益的同期间变化", "毛利率的同期间变化", "经营现金最新单季环比"))]
+    sample = {"mode": "financial", "editorial": {"core_findings": core + repeated + angles}, "sections": []}
+    before = deepcopy(sample)
+    titles = {row["title"] for row in build_reading_brief(sample)["findings"]}
+    assert all(row["title"] in titles for row in angles)
+    assert sample == before
+
+
 def test_native_locations_do_not_invent_pdf_pages_for_spreadsheets():
     brief = build_reading_brief(build_report_model(report_fixture("financial")))
     locations = [locator for item in brief["findings"] for locator in item["locators"]]

@@ -261,7 +261,7 @@ def build_core_findings(snapshot, items):
             target = duplicates if corroborated else text_repetitions
             target.append({"ref": item.get("ref", ""), "primary_ref": existing.get("ref", ""),
                            "reason": ("主体、指标、期间、量度与数值一致；保留对应原始证据。" if corroborated else
-                                      "同文记录合并展示；没有独立的数值与原格证明，不计作重复印证。")})
+                                      "同文记录合并展示；没有独立的数值与原格证明，不计作同事实重复记录。")})
             continue
         row = {key: value for key, value in item.items() if key != "meta"}
         fact_kind = meta.get("fact_kind") or "judgment"
@@ -308,5 +308,5 @@ def build_core_findings(snapshot, items):
     result = {key: counts[key] for key in labels}
     result.update(core_total=counts["current_actual"] + counts["current_forecast"],
                   duplicate_corroborations=len(duplicates), text_repetitions=len(text_repetitions), target_period=target_period,
-                  scope="独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。")
+                  scope="独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、同事实重复记录及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。")
     return {"items": values, "counts": result, "duplicates": duplicates, "text_repetitions": text_repetitions}

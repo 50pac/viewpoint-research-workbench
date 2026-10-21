@@ -4,7 +4,7 @@ from __future__ import annotations
 import streamlit as st
 
 from .evidence_display import format_period
-from .result_editorial import build_result_editorial, natural_text
+from .result_editorial import build_result_editorial, financial_binding_quality, natural_text
 
 
 def _show_item(item, *, key):
@@ -55,6 +55,9 @@ def render_result_brief(snapshot, *, key_prefix=""):
     brief = build_result_editorial(snapshot)
     key = key_prefix or str(snapshot.get("id") or "result")
     st.subheader("本次分析要点")
+    binding = financial_binding_quality(snapshot)
+    if binding["notice"]:
+        st.warning(binding["notice"])
     counts = brief["finding_counts"]
     overview = brief.get("status_overview")
     if overview:
@@ -63,14 +66,18 @@ def render_result_brief(snapshot, *, key_prefix=""):
         st.caption("历史记录按原状态展示；观察与计算维度可能重叠，未据此新增已确认经营变化。")
     else:
         columns = st.columns(4)
+        financial = ((snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")) == "financial"
         for column, label, field in zip(columns,
-                ("独立当期核心发现", "当期已核实事实", "研报预测／评级修订", "历史对照"),
-                ("core_total", "current_actual", "current_forecast", "historical"), strict=True):
+                ("独立当期核心发现", "当期已核实事实", "派生财务关系" if financial else "研报预测／评级修订", "历史对照"),
+                ("core_total", "current_actual", "derived" if financial else "current_forecast", "historical"), strict=True):
             column.metric(label, counts[field])
     st.caption("核心发现统计期间：" + format_period(counts["target_period"]) + "。" + counts["scope"])
-    st.caption(f"另列：派生关系 {counts['derived']} 项、重复印证 {counts['duplicate_corroborations']} 项、"
+    st.caption(f"另列：派生关系 {counts['derived']} 项、同事实重复记录 {counts['duplicate_corroborations']} 项、"
                f"勾稽对照 {counts.get('reconciliation', 0)} 项、研报原文披露 {counts.get('reported_disclosure', 0)} 项、"
                f"待核 {counts['unresolved']} 项。完整底稿保留所有来源。")
+    records = brief.get("record_counts") or {}
+    st.caption(f"资料底稿另含附注记录 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条；"
+               "空缺与同文重复不计作独立核心发现或同事实重复记录。")
     core = [item for item in brief["core_findings"]
             if item.get("target_scope") in {"current_actual", "current_forecast"}]
     if core:
@@ -112,7 +119,7 @@ def render_result_brief(snapshot, *, key_prefix=""):
                     st.write(question["text"])
                     if question["count"] > 1:
                         st.caption(f"同主题共有 {question['count']} 项底稿记录，完整条目见下方。")
-    with st.expander(f"全部结论底稿（{brief['conclusion_count']}条，含历史与派生关系）",
+    with st.expander(f"分析条目底稿（{brief['conclusion_count']}条，含历史与派生关系、原文陈述）",
                      key=key + "-all-conclusions", on_change="rerun") as section:
         if section.open:
             for index, item in enumerate(brief["conclusions"]):

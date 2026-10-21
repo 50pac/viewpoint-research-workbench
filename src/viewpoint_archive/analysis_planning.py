@@ -113,8 +113,6 @@ def _period_supported(period, text, kind, contexts):
     ranged = any(int(a) <= int(year[0]) <= int(b) and 0 <= int(b) - int(a) <= 10
                  for a, b in re.findall(r"(20\d{2})\s*[-—–至到]\s*(20\d{2})", text))
     context = kind == "fact" and {c["year"] for c in contexts} == {year[0]}
-    if not (direct or ranged or context):
-        return False
     compact = "".join(text.split()).upper()
     normalized = period.upper()
     qualifiers = {"Q1": ("Q1", "一季度", "第一季度"), "Q2": ("Q2", "二季度", "第二季度"),
@@ -123,7 +121,18 @@ def _period_supported(period, text, kind, contexts):
         "9M": ("前三季度", "Q1-Q3", "1-9月", "9M")}
     token = "9M" if "Q1-Q3" in normalized or "前三季度" in normalized else next(
         (t for t in qualifiers if t in normalized), None)
-    return token is None or any(t in compact for t in qualifiers[token])
+    # Brokers also print 26Q2 / 2Q26 / 1H26. These are explicit fiscal
+    # markers, not a licence to infer a year from a standalone Q2 or date.
+    fiscal = set()
+    for match in re.finditer(r"(?<![\dA-Z])(?:(20\d{2}|\d{2})(Q[1-4]|H[12])|"
+                             r"([1-4]Q|[12]H)(20\d{2}|\d{2}))(?![\dA-Z])", compact):
+        raw_year = match[1] or match[4]
+        part = match[2] or match[3][::-1]
+        fiscal.add((raw_year if len(raw_year) == 4 else "20" + raw_year, part))
+    explicit_fiscal = token is not None and (year[0], token) in fiscal
+    if not (direct or ranged or context or explicit_fiscal):
+        return False
+    return token is None or explicit_fiscal or any(t in compact for t in qualifiers[token])
 
 
 def selected_extraction(result, candidates, document_id, *, period_context=(), company=None):

@@ -18,6 +18,7 @@ from pydantic import Field
 from .domain import Record
 
 CHART_READING_VERSION = "chart-reading-v2"
+NATIVE_AXIS_POLICY = "native-axis-witness-v1"
 ChartMetric = Literal["revenue", "parent_profit", "gross_margin", "consolidated_net_margin",
     "parent_net_margin", "research_expense", "research_expense_ratio", "selling_expense_ratio",
     "admin_expense_ratio", "finance_expense_ratio", "revenue_yoy", "parent_profit_yoy", "other"]
@@ -78,10 +79,27 @@ def _number(title):
     return int(match.group(1)) if match else -1
 
 
+def _caption_words(words):
+    """Join a split 图表 + number on the same native line, retaining geometry."""
+    captions = []
+    for word in words:
+        if re.match(r"^图(?:表)?\s*\d+(?:[：:]|$)", word["text"]):
+            captions.append(word)
+        elif word["text"] in {"图", "图表"}:
+            following = [other for other in words if abs(other["top"] - word["top"]) < 3
+                         and 0 <= other["x0"] - word["x1"] < 18
+                         and re.match(r"^\d+(?:[：:]|$)", other["text"])]
+            if following:
+                other = min(following, key=lambda item: item["x0"])
+                captions.append({**word, "text": word["text"] + other["text"],
+                    "x1": other["x1"], "bottom": max(word["bottom"], other["bottom"])})
+    return captions
+
+
 def _chart_regions(page, titles):
     """Locate figure captions and source footnotes; never infer chart values."""
     words = page.extract_words()
-    captions = [word for word in words if re.match(r"^图(?:表)?\s*\d+(?:[：:]|$)", word["text"])]
+    captions = _caption_words(words)
     sources = [word for word in words if word["text"].startswith("资料来源")]
     regions = []
     for title in sorted(titles, key=_number):
@@ -109,6 +127,26 @@ def _chart_regions(page, titles):
         regions.append({"title": title, "bbox": bbox, "location": "caption_and_source",
                         "text_tokens": tokens[:150]})
     return regions
+
+
+def _native_table_region(page, region):
+    """Do not spend a visual plot slot on an explicit aligned financial table."""
+    left, top, right, bottom = region["bbox"]
+    words = [word for word in page.extract_words() if left <= word["x0"] and word["x1"] <= right
+             and top <= word["top"] and word["bottom"] <= bottom]
+    lines = {}
+    for word in words:
+        lines.setdefault(round(word["top"] / 3) * 3, []).append(word)
+    year_columns = [row for row in lines.values()
+                    if sum(bool(re.fullmatch(r"20\d{2}[AEF]?", word["text"], re.I)) for word in row) >= 3]
+    for header in year_columns:
+        positions = [word["x1"] for word in header if re.fullmatch(r"20\d{2}[AEF]?", word["text"], re.I)]
+        matching = sum(sum(bool(re.fullmatch(r"[-(（]?\d[\d,.%]*(?:[)）])?", word["text"]))
+                           and any(abs(word["x1"] - x) < 12 for x in positions) for word in row) >= 3
+                       for row in lines.values() if min(word["top"] for word in row) > header[0]["bottom"])
+        if matching >= 3:
+            return True
+    return False
 
 
 _UNNUMBERED = re.compile(r"^(?:(?:公司)?近[一二三123]年|公司)?(?:市场表现|市场走势|个股表现|股价表现|股价走势|相对表现|相对走势|股票走势|"
@@ -167,7 +205,15 @@ def _extra_regions(page, text, numbered):
         bbox = [max(0, raster["x0"]), max(0, raster["top"]),
                 min(page.width, raster["x1"]), min(page.height, raster["bottom"])]
         area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+        # Wide masthead images above all analytical content are not data plots.
+        # Scans and captioned plots remain candidates; originals stay untouched.
+        masthead = (bbox[1] < page.height * .06 and bbox[3] < page.height * .25
+            and raster["width"] > page.width * .80 and raster["width"] / raster["height"] > 2.8
+            and any(re.search(r"研究|证券", word["text"]) for word in words
+                    if bbox[0] <= word["x0"] and word["x1"] <= bbox[2]
+                    and bbox[1] <= word["top"] and word["bottom"] <= bbox[3]))
         if (area < page.width * page.height * .08 or raster["width"] < 100 or raster["height"] < 65
+                or masthead
                 or raster["width"] / raster["height"] > 4.5 and raster["height"] < page.height * .18
                 or any(box[0] <= (bbox[0] + bbox[2]) / 2 <= box[2]
                     and box[1] <= (bbox[1] + bbox[3]) / 2 <= box[3] for box in covered)):
@@ -182,11 +228,10 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
     """At most four page-region images, with each figure separately located."""
     root = Path(root).resolve()
     output = root / "chart-previews"
-    images, charts, omitted = [], [], []
+    images, charts, omitted, tabular_regions = [], [], [], []
     documents = list(documents)
-    # Multi-institution collections get one page per report before any report
-    # takes a second slot. The same four-image cap and omitted-page accounting
-    # remain in place; an unselected image is never treated as checked.
+    # Round-robin reports within the same four-image cap. A report with only
+    # one data page leaves remaining slots available to other selected reports.
     candidates_by_document, inventory_gaps = {}, []
     regions_by_page = {}
     for document in documents:
@@ -202,8 +247,15 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
             for page in document.pages:
                 checkpoint()
                 native = pdf.pages[page.number - 1]
-                titles = chart_titles(page.text)
+                # The archive's source text can flatten columns/newlines. Native
+                # PDF caption lines are needed to keep adjacent figures apart.
+                titles = chart_titles(native.extract_text() or "")
                 regions = _chart_regions(native, titles) if titles else []
+                tables = [region for region in regions if _native_table_region(native, region)]
+                tabular_regions.extend({"document_id": document.id, "page": page.number,
+                    "title": region["title"], "bbox": region["bbox"], "kind": "native_table",
+                    "reason": "原生年份表头与多行数值列对齐，保留为研究表格，不占视觉数据图预算。"} for region in tables)
+                regions = [region for region in regions if region not in tables]
                 regions.extend(_extra_regions(native, page.text, regions))
                 if regions:
                     regions_by_page[(document.id, page.number)] = regions
@@ -216,13 +268,14 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
         candidates.sort(key=lambda item: (not any(_number(title) >= 0 for title in item[1]), item[0].number))
         candidates_by_document[document.id] = candidates
     allocated = {(document.id, candidates_by_document[document.id][index][0].number)
-        for document, index in [(document, index) for index in range(2) for document in documents
+        for document, index in [(document, index) for index in range(4) for document in documents
             if len(candidates_by_document[document.id]) > index][:4]}
     for document in documents:
         candidates = candidates_by_document[document.id]
-        chosen = candidates[:2]
+        chosen = [(page, titles) for page, titles in candidates if (document.id, page.number) in allocated]
         omitted.extend({"document_id": document.id, "page": p.number, "titles": titles,
-                        "reason": "每份研报最多两张图表页，原件保留。"} for p, titles in candidates[2:])
+                        "reason": "本轮四张图页预算已满，原件保留。"} for p, titles in candidates
+                       if (document.id, p.number) not in allocated)
         if not chosen:
             continue
         path = root / "sources" / f"{document.sha256}.pdf"
@@ -263,26 +316,33 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
                     charts.append({"chart_id": f"chart-{len(charts) + 1}", "image_id": image_id,
                                    "title": region["title"], "document_id": document.id, "page": page.number,
                                    "bbox": box, "normalized_bbox": [round(v, 5) for v in normalized],
-                                   "location": region["location"], "native_tokens": region["text_tokens"]})
+                                   "location": region["location"], "native_tokens": region["text_tokens"],
+                                   "reading_policy": NATIVE_AXIS_POLICY})
                 if len(titles) > 4:
                     omitted.append({"document_id": document.id, "page": page.number, "titles": titles[4:],
                                     "reason": "每页最多四幅图，其余保留原件待核。"})
     return {"schema_version": CHART_READING_VERSION,
-            "inventory_version": "native-layout-inventory-v1",
+            "inventory_version": "native-layout-inventory-v2",
             "point_identity_version": "chart-series-identity-v1",
             "status": "prepared" if charts else "partial" if omitted or inventory_gaps else "not_required",
             "inventory_gaps": inventory_gaps,
             "inventory_scope": "编号标题、未编号标题与邻近绘图元素、较大原生图像联合清点；候选区域未辨识不等于图表已读，未执行OCR。",
             "images": images, "charts": charts, "omitted": omitted, "observations": [],
+            "tabular_regions": tabular_regions,
             "scope": "图表读取区分明示标签与轴估读；估读保留区间。经营结论另与原始财报自动交叉核对，不将视觉近似值当精确财务事实。"}
 
 
 def chart_payload(review):
-    return {"schema_version": review.get("schema_version", "chart-reading-v1"),
+    payload = {"schema_version": review.get("schema_version", "chart-reading-v1"),
             "images": [{k: value for k, value in image.items() if k != "image_path"}
                        for image in review["images"]], "charts": review["charts"],
             "_images": [{"path": image["image_path"], "sha256": image["image_sha256"]}
                         for image in review["images"]]}
+    if any(chart.get("reading_policy") == NATIVE_AXIS_POLICY for chart in review["charts"]):
+        payload["reading_rules"] = ("逐字采用该图原轴日期，不从研报发布日期补年份。07/25表示2025年7月，不是2026年。"
+            "原轴文字没有确定日期时使用‘末点（日期待核）’，不得填具体年月；明示数字须在本图native_tokens有原文见证，"
+            "图片轴估读仅为区间，不能冒充原格。图中预测/目标/情景值不是已实现价格。")
+    return payload
 
 
 def _decimal(value):
@@ -295,7 +355,56 @@ def _decimal(value):
         return None
 
 
-def _accepted_series(series, readable):
+def _period_key(text):
+    """An explicit axis label, independent of the report's publication year."""
+    compact = re.sub(r"\s+", "", str(text or ""))
+    short = re.fullmatch(r"(0?[1-9]|1[0-2])/(\d{2})", compact)
+    if short:
+        return f"20{short[2]}-{int(short[1]):02d}"
+    dated = re.fullmatch(r"(20\d{2})[-/年](0?[1-9]|1[0-2])(?:月)?(?:[-/](\d{1,2})(?:日)?)?", compact)
+    if dated:
+        return dated[1] + f"-{int(dated[2]):02d}" + (f"-{int(dated[3]):02d}" if dated[3] else "")
+    year = re.fullmatch(r"(20\d{2})(?:年|FY|[AEF])?", compact, re.I)
+    if year:
+        return year[1]
+    quarter = re.fullmatch(r"(20\d{2})(Q[1-4]|H[12]|9M)", compact, re.I)
+    return quarter[1] + quarter[2].upper() if quarter else None
+
+
+def _native_periods(chart):
+    return {key for token in chart.get("native_tokens", []) if (key := _period_key(token.get("text")))}
+
+
+def _native_numeric_label(text, unit):
+    compact = re.sub(r"\s+", "", str(text or "")).replace(",", "")
+    currency = re.match(r"^(HKD|USD|CNY|RMB)", compact, re.I)
+    if currency:
+        patterns = {"HKD": r"HKD|港元|港币", "USD": r"USD|美元", "CNY": r"CNY|RMB|人民币|^元$", "RMB": r"CNY|RMB|人民币|^元$"}
+        if not re.search(patterns[currency[1].upper()], unit, re.I):
+            return None
+        compact = compact[currency.end():]
+    return _decimal(compact.rstrip("%"))
+
+
+def _native_axis_ticks(chart, axis, unit):
+    box = chart.get("bbox")
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return []
+    width = box[2] - box[0]
+    ticks = []
+    for token in chart.get("native_tokens", []):
+        bounds = token.get("bbox") or []
+        if len(bounds) != 4 or _period_key(token.get("text")):
+            continue
+        on_left = bounds[2] <= box[0] + width * .25
+        on_right = bounds[0] >= box[2] - width * .25
+        if ((on_right if axis == "right" else on_left if axis == "left" else on_left or on_right)
+                and _native_numeric_label(token.get("text"), unit) is not None):
+            ticks.append(token)
+    return ticks if len({token["text"] for token in ticks}) >= 2 else []
+
+
+def _accepted_series(series, readable, chart=None):
     accepted, issues, used = [], [], set()
     total_points = 0
     for item in series:
@@ -319,6 +428,28 @@ def _accepted_series(series, readable):
                 issues.append(f"{item.name}的轴估读没有有效上下界")
                 continue
             values = point.model_dump(mode="json")
+            if chart and chart.get("reading_policy") == NATIVE_AXIS_POLICY:
+                key = _period_key(point.period)
+                if (key and key not in _native_periods(chart)
+                        or re.search(r"20\d{2}", point.period) and not key):
+                    issues.append(f"{item.name}读点日期缺少本图原生轴文字见证，保留原图待核，不借报告年份补齐")
+                    continue
+                if point.read_method == "data_label":
+                    witnesses = [token for token in chart.get("native_tokens", [])
+                        if _native_numeric_label(token.get("text"), item.unit) == numeric]
+                    if not witnesses:
+                        issues.append(f"{item.name}明示数字缺少本图原文标签见证，保留候选待核")
+                        continue
+                    values["native_value_witnesses"] = witnesses
+                else:
+                    ticks = _native_axis_ticks(chart, item.axis, item.unit)
+                    if not ticks:
+                        issues.append(f"{item.name}轴估读缺少对应侧至少两条原生数值刻度见证，保留候选待核")
+                        continue
+                    values["native_axis_witnesses"] = ticks
+                if key:
+                    values["native_period_witnesses"] = [token for token in chart.get("native_tokens", [])
+                        if _period_key(token.get("text")) == key]
             if point.read_method == "axis_estimate":
                 values["approximate"] = True
             elif point.approximate or point.lower or point.upper:
@@ -354,7 +485,20 @@ def accept_chart_review(review, result):
         seen.add(key)
         chart = registry[key]
         values = observation.model_dump(mode="json")
-        values["series"], issues = _accepted_series(observation.series, observation.readable)
+        values["series"], issues = _accepted_series(observation.series, observation.readable, chart)
+        if chart.get("reading_policy") == NATIVE_AXIS_POLICY:
+            years = set(re.findall(r"20\d{2}", observation.period))
+            native_years = {key[:4] for key in _native_periods(chart)}
+            if years - native_years or any("见证" in issue for issue in issues):
+                # Keep the proposed model text for review, but do not publish
+                # unsupported dates/numbers as the formal chart interpretation.
+                values["unverified_visual_candidate"] = observation.model_dump(mode="json")
+                values["period"] = "期间待核"
+                values["reading"] = "图形已读取，但部分数字或日期尚无本图原生文字见证；候选读数及原图保留，未采用带日期的趋势或确定数值结论。"
+                values["trends"] = []
+                values["reading_status"] = "needs_axis_verification"
+                if years - native_years:
+                    issues.append("图示期间缺少本图原生轴文字见证，未借研报发布日期补年")
         names = {item["name"] for item in values["series"]}
         values["trends"] = [trend for trend in values["trends"]
                             if observation.readable and trend["series_name"] in names]
@@ -375,7 +519,8 @@ def accept_chart_review(review, result):
                          "scope": review["scope"]})
     review["observations"] = accepted
     review["rejected_ids"] = rejected
-    review["unreviewed_chart_ids"] = sorted(registry.keys() - seen)
+    completed = {row["chart_id"] for row in accepted if row.get("reading_status") != "needs_axis_verification"}
+    review["unreviewed_chart_ids"] = sorted(registry.keys() - completed)
     review["status"] = "completed" if not rejected and not review["unreviewed_chart_ids"] and not review.get("omitted") and not review.get("inventory_gaps") else "partial"
     return review
 

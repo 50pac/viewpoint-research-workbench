@@ -57,10 +57,10 @@ def test_keyword_inside_prose_is_not_a_figure_heading(tmp_path):
 
 
 def test_budget_omissions_are_in_denominator(tmp_path):
-    result = prepare_charts(tmp_path, [document(tmp_path, pages=3)])
+    result = prepare_charts(tmp_path, [document(tmp_path, pages=5)])
     coverage = build_chart_coverage(result)
-    assert len(result["charts"]) == 2 and len(result["omitted"]) == 1
-    assert coverage["summary"]["catalogued_charts"] == 3
+    assert len(result["charts"]) == 4 and len(result["omitted"]) == 1
+    assert coverage["summary"]["catalogued_charts"] == 5
     assert coverage["summary"]["omitted_charts"] == 1
 
 

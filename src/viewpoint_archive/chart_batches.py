@@ -18,7 +18,7 @@ def completed_chart_ids(review):
     return {row["chart_id"] for row in review.get("observations", [])
         if row.get("schema_version") == CHART_READING_VERSION
         and row.get("verification_status") in {"structured_visual_reading", "unreadable"}
-        and row.get("reading_status") != "not_completed"}
+        and row.get("reading_status") not in {"not_completed", "needs_axis_verification"}}
 
 
 def pending_chart_batches(review):
@@ -59,8 +59,22 @@ def merge_chart_batch(review, batch):
     # Do not choose the first of duplicate readings as the formal observation;
     # a clean, source-bound retry must resolve that ambiguity.
     duplicates = rejected & allowed
+    images = {image["image_id"]: image for image in review.get("images", [])}
+    figures = {chart["chart_id"]: chart for chart in review["charts"]}
+    completed = completed_chart_ids(review)
+
+    def retained(row):
+        figure = figures.get(row.get("chart_id"))
+        if figure is None:
+            return False
+        if row["chart_id"] in completed:
+            return True
+        return (row.get("schema_version") == CHART_READING_VERSION
+            and row.get("reading_status") == "needs_axis_verification"
+            and row.get("source") == images.get(figure["image_id"]))
+
     observed = {row["chart_id"]: row for row in review.get("observations", [])
-                if row["chart_id"] in completed_chart_ids(review)}
+                if retained(row)}
     for identity in duplicates:
         observed.pop(identity, None)
     observed.update({row["chart_id"]: copy.deepcopy(row) for row in batch.get("observations", [])

@@ -26,6 +26,9 @@ TERMINAL = {"complete", "completed", "partial", "cancelled", "failed", "interrup
 STATUS = {"queued": "等待处理", "running": "正在分析", "completed": "已完成", "complete": "已完成",
           "partial": "部分完成", "cancelled": "已取消", "failed": "失败", "interrupted": "服务中断",
           "blocked": "受阻", "saved": "原件已保存", "parsing": "解析中", "ready": "可用", "saving": "保存中"}
+ONLINE_STATUS = {"queued": "等待取材", "running": "正在取材", "completed": "已转入分析",
+                 "failed": "取材失败", "partial": "取材部分完成", "cancelled": "已取消取材",
+                 "interrupted": "取材中断", "blocked": "取材受阻"}
 
 
 def _dict(value):
@@ -259,11 +262,19 @@ def _automatic_material_progress(archive, company, mode, store, key):
     widget = key + "-online-job"
     if st.session_state.get(widget) not in by_id:
         st.session_state[widget] = draft.get("selected_online_job") if draft.get("selected_online_job") in by_id else jobs[0]["id"]
+    # A worker may finish between the catalog read and the selected job read.
+    # Refresh that row before Streamlit freezes its dropdown label for this render.
+    try:
+        current_job = manager.get(st.session_state[widget])
+        if current_job:
+            by_id[current_job["id"]] = current_job
+    except Exception:
+        pass  # The explicit read below supplies a visible recovery message.
 
     def label(identifier):
         row = by_id[identifier]
-        status = "已转入分析" if row.get("status") == "completed" else STATUS.get(row.get("status"), "处理中")
-        return f"{str(row.get('created_at') or '')[:16].replace('T', ' ')} · {status} · {identifier[:8]}"
+        status = ONLINE_STATUS.get(row.get("status"), "取材状态待刷新")
+        return f"{_submission_time(row.get('created_at'))} · {status} · {identifier[:8]}"
 
     selected = st.selectbox("本公司、本模式的联网取材记录", list(by_id), format_func=label, key=widget)
     store.save(key, selected_online_job=selected)
@@ -300,7 +311,10 @@ def _automatic_material_progress(archive, company, mode, store, key):
     selection = job.get("explicit_selection_summary")
     if selection:
         st.caption(f"你选定网上原文 {selection.get('selected_remote', 0)} 份、本地资料 {selection.get('selected_local', 0)} 份；"
-                   f"已核验就绪的分别为 {selection.get('remote_ready', 0)} 份、{selection.get('local_ready', 0)} 份。未就绪部分不视为已完成分析。")
+                   f"网上勾选项已满足 {selection.get('remote_ready', 0)} 份、本地已就绪 {selection.get('local_ready', 0)} 份。两类选择可能引用同一原件，不能相加作为独立资料数。")
+        if selection.get("unique_document_count") is not None:
+            st.caption(f"去重后可用独立原文 {selection['unique_document_count']} 份；"
+                       f"其中 {selection.get('covered_by_local', 0)} 项网上选择复用了已有原件。未就绪部分不视为已完成分析。")
     for warning in dict.fromkeys([*(job.get("warnings") or []), *(job.get("gaps") or [])]):
         st.warning(str(warning))
     material_rows = []
@@ -313,6 +327,7 @@ def _automatic_material_progress(archive, company, mode, store, key):
             "状态": material_status.get(material.get("status"), "处理中"), "说明": material.get("message") or ""})
     if material_rows:
         st.dataframe(material_rows, hide_index=True, width="stretch")
+    _online_date_confirmation(manager, job, store, key)
     with st.expander("查看本次取材过程与来源"):
         for event in (job.get("events") or [])[-20:]:
             st.write(str(event.get("message") or event.get("stage") or "已记录处理进度"))
@@ -349,6 +364,36 @@ def _automatic_material_progress(archive, company, mode, store, key):
             st.error(f"本次取材暂不能重试：{exc}")
     if st.button("刷新联网进度", key=key + "-online-refresh"):
         st.rerun()
+
+
+def _online_date_confirmation(manager, job, store, key):
+    """An explicit date correction starts a new task, never edits old evidence."""
+    corrections_method = getattr(manager, "date_corrections", None)
+    confirm_method = getattr(manager, "confirm_dates", None)
+    if job.get("status") != "failed" or not callable(corrections_method) or not callable(confirm_method):
+        return
+    try:
+        corrections = corrections_method(job["id"])
+    except Exception as exc:
+        st.warning(f"原文日期差异暂时无法核验：{exc}。原任务与已保存原件仍保留。")
+        return
+    if not corrections:
+        return
+    st.warning("资料目录日期与原文报告日不同。下表原文日期已核验；资料的可证实公开日仍在你的取材范围内。请确认后再继续，系统不会把报告成文日自动视为当时已经公开。")
+    st.dataframe([{"资料": row.get("title") or "所选原文", "目录日期": row["listing_date"],
+        "原文核实日期": row["verified_date"], "日期依据": row.get("basis") or "已核验原文"}
+        for row in corrections], hide_index=True, width="stretch")
+    st.caption("确认后会新建任务并记录日期调整依据；这份失败记录、原选材范围和原件继续保留，可随时回查。")
+    if st.button("确认采用原文日期并继续", key=key + "-online-confirm-dates",
+                 help="一次确认上表所列原文日期，并使用已保存的原件继续分析。"):
+        try:
+            identifier = confirm_method(job["id"])
+            store.save(key, selected_online_job=identifier, auto_open_online_job=identifier,
+                       progress_kind="online", progress_run=None, panel="新建分析")
+            st.session_state.pop(key + "-online-job", None)
+            st.rerun()
+        except Exception as exc:
+            st.error(f"原文日期确认未能完成：{exc}。未覆盖原任务，可稍后重试。")
 
 
 def _material_preferences(draft):
@@ -429,6 +474,44 @@ def _automatic_materials(archive, company, mode, store, key, cutoff):
 
 def _material_rows(archive, company):
     return [d for d in _document_choices(archive) if _matches(d.meta.company, company)]
+
+
+def _online_original_aliases(documents, candidates, company):
+    """Fold a catalog copy only when it names one unambiguous saved original.
+
+    Titles or a downloaded flag alone never establish identity. Exact source URL,
+    company, type, publication date, institution, title and declared period must
+    agree. Ambiguous saved versions remain separate for the intake verifier.
+    This is picker organization only, not verification of the source's findings.
+    """
+    from .material_selection import declared_period
+
+    aliases = {}
+    for candidate in candidates:
+        source = candidate.get("source_url")
+        if (not source or candidate.get("code") != company.get("code")
+                or candidate.get("exchange") != company.get("exchange")):
+            continue
+        candidate_period = declared_period(candidate)
+        if candidate.get("kind") == "disclosure" and (not candidate_period or (
+                candidate.get("period") and declared_period({"period": str(candidate["period"]).upper().replace("FY", "年度")}) != candidate_period)):
+            continue
+        matching = [document.id for document in documents if not document.meta.date_conflict
+            and _matches(document.meta.company, company)
+            and document.meta.source_url == source
+            and document.meta.kind == candidate.get("kind")
+            and document.meta.published_at is not None
+            and str(document.meta.published_at) == candidate.get("published_at")
+            and document.meta.institution == candidate.get("institution")
+            and "".join(document.meta.title.split()) == "".join(str(candidate.get("title", "")).split())
+            and declared_period(document) == candidate_period]
+        if len(matching) == 1:
+            aliases["online:" + candidate["id"]] = matching[0]
+    return aliases
+
+
+def _canonical_material_choices(identifiers, aliases):
+    return list(dict.fromkeys(aliases.get(identifier, identifier) for identifier in identifiers))
 
 
 def _uploads(archive, company, key):
@@ -573,27 +656,41 @@ def _material_checklist(title, options, *, widget, maximum, by_id, eligible_ids,
                 + " · 机构：" + (row["institution"] or "原文待核") + " · "
                 + ("已下载" if row["downloaded"] else "开始后下载")
                 + (" · 建议查看" if identifier in recommended else ""))
+            if row.get("reported_at") and row["reported_at"] != row["published_at"]:
+                st.caption("可证实公开日：" + row["published_at"] + " · 原文报告日：" + row["reported_at"]
+                           + "。日期范围按可证实公开日筛选；原文观点仍按报告日约束其依据。")
             source_name = (row.get("candidate") or {}).get("source_name") or origin
             st.caption("来源：" + source_name + " · 核验状态：" + (reason or row["verification"]))
+            if row.get("online_copy_available"):
+                st.caption("已匹配清单中的同一网上原件，可直接使用已有原文，无需重复勾选或下载。")
     return selected
 
 
 def _select_documents(archive, company, mode, store, key, cutoff=None):
+    from .material_availability import source_available_dates
     from .material_selection import declared_period, recommend_document_ids
 
     docs = _material_rows(archive, company)
+    available_dates = source_available_dates(archive, docs)
     draft = store.read(key)
     cutoff = cutoff or date.fromisoformat(draft.get("material_end") or draft.get("cutoff") or date.today().isoformat())
     st.caption("先在清单中选定资料，再开始分析。网上原件只在点击开始后下载解析；研报观点的证据另外受该篇报告公开日约束。")
     online = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
+    aliases = _online_original_aliases(docs, online, company)
+    if aliases:
+        st.caption(f"已将 {len(aliases)} 项网上候选与来源、日期及版本一致的本地原件合并展示；原件与历史记录均保留。")
     by_id = {document.id: {"value": document, "kind": document.meta.kind,
-        "title": document.meta.title, "published_at": str(document.meta.published_at or ""),
+        "title": document.meta.title, "published_at": str(available_dates.get(document.id) or ""),
+        "reported_at": str(document.meta.published_at or ""),
         "institution": document.meta.institution, "source": document.meta.source_url or "本地原件",
         "downloaded": True, "date_basis": document.meta.date_note,
         "verification": "日期冲突" if document.meta.date_conflict else "可选，分析时核对原文",
-        "date_conflict": document.meta.date_conflict, "online": False} for document in docs}
+        "date_conflict": document.meta.date_conflict, "online": False,
+        "online_copy_available": document.id in aliases.values()} for document in docs}
     for candidate in online:
         identifier = "online:" + candidate["id"]
+        if identifier in aliases:
+            continue
         by_id[identifier] = {"value": {**candidate, "id": identifier}, "candidate": candidate,
             "kind": candidate["kind"], "title": candidate["title"],
             "published_at": candidate.get("published_at", ""), "institution": candidate.get("institution", ""),
@@ -628,6 +725,16 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         st.session_state[financial_widget] = list(dict.fromkeys([*old_financial,
             *(identifier for identifier in old_supporting if identifier in by_id and by_id[identifier]["kind"] == "disclosure")]))
         store.save(key, range_financial_selection=True)
+    restored_duplicates = False
+    for field in ("financial_ids", "report_ids", "supporting_ids"):
+        widget = key + ("-supporting" if field == "supporting_ids" else "-" + field)
+        original = st.session_state.get(widget, draft.get(field, []))
+        canonical = _canonical_material_choices(original, aliases)
+        if canonical != original:
+            st.session_state[widget] = canonical
+            restored_duplicates = True
+    if restored_duplicates:
+        st.info("此前选择中同一原件的网上、本地记录已合并为一项，保留你的材料选择；本次将按独立原件分析，避免重复统计。")
     recommendations = {kind: recommend_document_ids([row["value"] for identifier, row in by_id.items() if identifier in eligible_ids],
         comparison_type="range_analysis", count=14 if kind == "disclosure" else 2, kind=kind)
         for kind in ("disclosure", "report")}

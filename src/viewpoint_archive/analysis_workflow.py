@@ -124,6 +124,8 @@ def normalize_spec(archive, supplied):
     if len(set(selected)) != len(selected):
         raise ValueError("同次分析不能重复选择同一份材料")
     docs = {d.id: d for d in archive.documents(ids=selected)}
+    from .material_availability import source_available_dates
+    available_dates = source_available_dates(archive, docs.values())
     for identifier in selected:
         if identifier not in docs:
             raise ValueError("所选材料不存在或尚未解析完成")
@@ -132,9 +134,10 @@ def normalize_spec(archive, supplied):
             raise ValueError("所选材料与目标公司不一致，请核实公司全称与证券代码")
         if doc.meta.published_at is None or doc.meta.date_conflict:
             raise ValueError("所选材料须有已确认且无冲突的公开日期")
-        if doc.meta.published_at > cutoff:
+        available_at = available_dates.get(identifier, doc.meta.published_at)
+        if available_at > cutoff:
             raise ValueError("所选材料公开日晚于分析截止日")
-        if doc.meta.published_at > material_end or material_start and doc.meta.published_at < material_start:
+        if available_at > material_end or material_start and available_at < material_start:
             raise ValueError("所选材料超出本次限定的公开日期范围，请调整范围或主动移除该材料")
         expected = "disclosure" if identifier in financial else "report"
         if identifier not in supporting and doc.meta.kind != expected:

@@ -11,6 +11,7 @@ import html
 import json
 import re
 import time
+import unicodedata
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -129,6 +130,18 @@ def _candidate(value: Candidate | dict) -> Candidate:
 
 def _clean(value: object) -> str:
     return html.unescape(re.sub(r"<[^>]*>", "", str(value or ""))).strip()
+
+
+def source_title_identity(value: object) -> str:
+    """Whitespace and typographic width are presentation; version words are not."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", _clean(value)))
+
+
+def _source_version(candidate: Candidate | dict) -> dict:
+    raw = asdict(candidate) if isinstance(candidate, Candidate) else candidate
+    fields = ("id", "company_id", "code", "exchange", "company_name", "institution", "kind", "period",
+              "source_url", "download_url", "org_id", "source_code")
+    return {**{key: str(raw.get(key, "")) for key in fields}, "title": source_title_identity(raw.get("title"))}
 
 
 def _read(path: Path) -> dict:
@@ -731,10 +744,20 @@ def download_candidate(candidate: Candidate | dict, output_dir: Path, *, client:
     candidate, output_dir = _candidate(candidate), Path(output_dir)
     deadline, cancelled = deadline or time.monotonic() + 180, cancelled or (lambda: False)
     _checkpoint(deadline, cancelled)
-    key = hashlib.sha256(candidate.id.encode()).hexdigest()[:32]
+    version = _source_version(candidate)
+    key = hashlib.sha256(json.dumps(version, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
     path, record_path = output_dir / f"source-{key}.pdf", output_dir / f"source-{key}.json"
     record = _read(record_path)
-    cached = (record.get("candidate", {}).get("source_url") == candidate.source_url
+    if not record:
+        # Old caches remain usable only for the exact same version claim.
+        # Changed claims use separate paths and preserve originals pinned by an
+        # earlier failed task or date confirmation.
+        legacy_key = hashlib.sha256(candidate.id.encode()).hexdigest()[:32]
+        legacy_path, legacy_record_path = output_dir / f"source-{legacy_key}.pdf", output_dir / f"source-{legacy_key}.json"
+        legacy_record = _read(legacy_record_path)
+        if legacy_record and _source_version(legacy_record.get("candidate", {})) == version:
+            path, record_path, record = legacy_path, legacy_record_path, legacy_record
+    cached = (_source_version(record.get("candidate", {})) == version
               and path.is_file() and path.stat().st_size <= MAX_FILE_BYTES
               and record.get("sha256") == hash_file(path, cancelled=cancelled))
     if not cached:

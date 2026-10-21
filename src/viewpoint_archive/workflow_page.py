@@ -881,6 +881,8 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     ready = ready and not outside and not over_limit and not _material_range_issues(draft, cutoff)
     if not shown:
         st.info("所选范围内暂无资料。请先搜索公开原文、上传资料，或调整日期范围。")
+    if mode == "comprehensive" and report_ids:
+        _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, financial_widget)
     if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
         selected_candidates = {kind: [by_id[identifier]["candidate"] for identifier in identifiers if by_id[identifier]["online"]]
             for kind, identifiers in (("disclosure", financial_ids), ("report", report_ids))}
@@ -1178,8 +1180,10 @@ def _collection_results(archive, snapshot, callbacks, documents):
                     callbacks["show_chart_observation"](archive, snapshot, observation, documents)
 
 
-def _cross_results(result, snapshot=None):
+def _cross_results(result, snapshot=None, *, reasons=None):
+    from .evidence_gap import REASONS
     names = {"consistent": "一致", "conflict": "有冲突", "insufficient": "证据不足"}
+    tags = {tag["claim_id"]: tag for tag in (reasons or {}).get("tags", [])}
     st.subheader("综合结论与交叉验证")
     counts = result.get("counts", {})
     for col, (status, label) in zip(st.columns(3), names.items(), strict=True):
@@ -1187,6 +1191,9 @@ def _cross_results(result, snapshot=None):
     for row in result.get("rows", []):
         with st.expander(names.get(row.get("status"), "证据不足") + " · " + row.get("conclusion", "观点核验")):
             st.write(row.get("business_meaning", ""))
+            tag = tags.get(f"{row.get('finding_id', '')}:{row.get('side', '')}") or {}
+            if tag.get("insufficient_reason"):
+                st.caption("依据不足原因：" + REASONS[tag["insufficient_reason"]] + " · " + tag["detail"])
             for remaining in row.get("remaining", []):
                 st.caption("尚未闭合的依据：" + str(remaining))
             if row.get("statement"):
@@ -1294,6 +1301,46 @@ def _result_panel(archive, company, mode, store, key, callbacks):
     _display_result(archive, snapshot, key, callbacks, rows, store=store)
 
 
+def _claim_reasons(archive, snapshot, documents):
+    """Self-RAG tags for this result; candidates are this company's other local filings."""
+    from .evidence_gap import decompose_claims, filing_versions, summarize
+
+    company = snapshot.get("company") or {}
+    selected = [identifier for identifier, document in documents.items() if document.meta.kind == "disclosure"]
+    try:
+        library = [document for document in _material_rows(archive, company) if document.meta.kind == "disclosure"]
+    except Exception:
+        library = []
+    merged = {document.id: document for document in [*library, *documents.values()]}
+    claims = decompose_claims(snapshot["cross_validation"], documents, company.get("name", ""))
+    return summarize(claims, filing_versions(merged.values(), selected_ids=selected))
+
+
+def _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, widget):
+    """FLARE-style gap check after selection; suggestions only, user confirms."""
+    from .evidence_gap import filing_versions, summarize
+    from .evidence_gap_page import first_pass_claims, show_gap_fill
+
+    # Report text is immutable per document id; read the first pages once per session.
+    texts = st.session_state.setdefault("evidence-gap-report-text", {})
+    missing = [identifier for identifier in report_ids if not by_id[identifier]["online"] and identifier not in texts]
+    for document in archive.documents(ids=missing) if missing else []:
+        texts[document.id] = "\n".join(page.text for page in document.pages[:2])
+    reports = {}
+    for identifier in report_ids:
+        row = by_id[identifier]
+        text = texts.get(identifier, "")
+        reports[identifier] = {"title": row["title"], "text": row["title"] + "\n" + text,
+                               "published_at": row.get("reported_at") or row["published_at"]}
+    claims, origin, verified = first_pass_claims(archive, company, report_ids, reports)
+    if not claims:
+        return
+    candidates = [{"id": identifier, "kind": "disclosure", "title": row["title"], "published_at": row["published_at"]}
+                  for identifier, row in by_id.items() if row["kind"] == "disclosure" and identifier in eligible_ids]
+    summary = summarize(claims, filing_versions(candidates, selected_ids=financial_ids, verified_ids=verified))
+    show_gap_fill(summary, key=key, widget=widget, maximum=14, origin=origin, store=store)
+
+
 def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None):
     """One result renderer for scoped history, global search, and readonly trials."""
     chosen = snapshot["id"]
@@ -1361,7 +1408,11 @@ def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None)
     if not render_result_brief(context, key_prefix=chosen):
         return
     if snapshot.get("cross_validation"):
-        _cross_results(snapshot["cross_validation"], context)
+        reasons = _claim_reasons(archive, snapshot, documents)
+        _cross_results(snapshot["cross_validation"], context, reasons=reasons)
+        if reasons:
+            from .evidence_gap_page import show_claim_reasons
+            show_claim_reasons(reasons)
     if snapshot.get("financial_result"):
         st.subheader("财报分析结果与复核")
         _financial_results(snapshot["financial_result"], chosen, documents, snapshot=snapshot)

@@ -1527,7 +1527,7 @@ def workflow_page(archive, callbacks):
     has_task = bool(draft.get("progress_kind") or draft.get("selected_run") or draft.get("selected_online_job"))
     render_steps(2 if has_task else 1)
     with st.container(border=True, key=key + "-current-analysis"):
-        st.html('<div id="wb-current-analysis-progress" tabindex="-1" aria-label="本次分析进度"></div>')
+        st.html('<div id="wb-current-analysis-progress" tabindex="-1" aria-label="本次分析进度" style="scroll-margin-top:64px"></div>')
         st.subheader("3 · 本次分析进度")
         interval = "3s" if st.session_state.get(key + "-progress-polling", False) else None
         st.fragment(run_every=interval)(_current_analysis_progress)(archive, company, mode, store, key)

@@ -487,6 +487,9 @@ def test_pending_revision_focuses_active_progress_once_but_history_does_not(onli
     if active:
         assert draft["progress_run"] == snapshot["id"]
         assert "scrollIntoView" in scripts[0]
+        anchors = [item.proto.body for item in ui.get("html")
+                   if 'id="wb-current-analysis-progress"' in item.proto.body]
+        assert len(anchors) == 1 and "scroll-margin-top:64px" in anchors[0]
         assert any(item.value == "3 · 本次分析进度" for item in ui.subheader)
         assert not result_views
     else:

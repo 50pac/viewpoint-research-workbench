@@ -192,7 +192,10 @@ def report_rows(snapshot, *, presentation=False):
         calculations = [format_formula(item.get("formula")) + " = " + str(item.get("display_value") or item.get("result", ""))
                         for item in row.get("calculations", [])]
         scope = "\n".join(filter(None, (row.get("business_meaning"), _text(row.get("limitations")), "；".join(calculations))))
-        add("财务关系研判", "已确认变化" if row.get("category") == "confirmed_change" else "已核实财务关系",
+        category = ("有冲突" if row.get("category") == "conflict" or row.get("status") == "conflict" else
+                    "披露精度容差内一致" if row.get("status") == "rounded" else
+                    "已确认变化" if row.get("category") == "confirmed_change" else "已核实财务关系")
+        add("财务关系研判", category,
             row.get("title", "财务关系"), row.get("conclusion", ""), row.get("period"), row, scope,
             kind="financial_interpretation", primary=row.get("conclusion", ""))
     collection = snapshot.get("research_collection_result") or {}

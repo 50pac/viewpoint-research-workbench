@@ -18,6 +18,109 @@ def by_key(result):
     return {row["key"]: row for row in result["conclusions"]}
 
 
+def cash_bridge_rows(**changes):
+    rows={"investing_cash_flow":("-130","-120"),"financing_cash_flow":("30","25"),
+          "fx_cash_effect":("-5","-3"),"cash_net_change":("15","2")}
+    rows.update(changes)
+    return rows
+
+
+def test_cash_bridge_reconciles_native_rows_and_explains_financing_dependency(tmp_path):
+    data=bundle(report(tmp_path,cash_bridge=cash_bridge_rows()))
+    frozen=copy.deepcopy(data)
+    item=by_key(build_financial_interpretation(data))["cash_movement_bridge"]
+    assert {key:item["reconciliation"][key] for key in ("status","computed_total_cny","reported_net_change_cny","difference_cny")}=={"status":"matched","computed_total_cny":"15",
+        "reported_net_change_cny":"15","difference_cny":"0"}
+    assert item["reconciliation"]["tolerance_cny"]=="2.5"
+    assert len(item["inputs"])==5 and len(item["evidence"])==5
+    assert all(value["scope"]=="consolidated" and value["statement"]=="cash_flow" for value in item["inputs"])
+    assert "依赖筹资净流入" in item["business_meaning"]
+    assert "不等于新增债务" in "".join(item["limitations"])
+    assert item["status"]=="calculated" and item["category"]=="verified_fact"
+    assert data==frozen
+
+
+def test_cash_bridge_keeps_original_difference_as_conflict(tmp_path):
+    data=bundle(report(tmp_path,cash_bridge=cash_bridge_rows(cash_net_change=("19","2"))))
+    item=by_key(build_financial_interpretation(data))["cash_movement_bridge"]
+    assert item["status"]==item["category"]=="conflict"
+    assert item["reconciliation"]["difference_cny"]=="-4"
+    assert "未闭合" in item["business_meaning"]
+    assert "不认定" in item["business_meaning"]
+    assert len(item["inputs"])==5
+
+
+@pytest.mark.parametrize("unit,net,expected_difference,expected_tolerance",[
+    ("万元","15.01","-100.00","5200.000"),
+    ("元","15.01","-0.01","0.520"),
+])
+def test_cash_bridge_disclosed_rounding_keeps_difference_and_traceable_bounds(tmp_path,unit,net,expected_difference,expected_tolerance):
+    rows=cash_bridge_rows(investing_cash_flow=("-130.00","-120.00"),financing_cash_flow=("30.00","25.00"),
+        fx_cash_effect=("-5.00","-3.00"),cash_net_change=(net,"2.00"))
+    data=bundle(report(tmp_path,unit=f"单位：{unit} 币种：人民币",cash_bridge=rows))
+    item=by_key(build_financial_interpretation(data))["cash_movement_bridge"]
+    proof=item["reconciliation"]
+    assert item["status"]==proof["status"]=="rounded"
+    assert Decimal(proof["difference_cny"])==Decimal(expected_difference)
+    assert Decimal(proof["tolerance_cny"])==Decimal(expected_tolerance)
+    assert len(proof["rounding_inputs"])==5
+    ocf=next(row for row in proof["rounding_inputs"] if row["metric"]=="operating_cash_flow")
+    assert ocf["raw_value"]=="120" and ocf["display_decimal_places"]==0
+    assert ocf["unit"]==unit
+    assert "不认定原表精确闭合" in item["conclusion"]
+    assert "不证明差额必然来自四舍五入" in proof["rounding_assumption"]
+
+
+def test_cash_bridge_near_zero_non_financing_sign_is_not_forced(tmp_path):
+    rows=cash_bridge_rows(investing_cash_flow=("-120.01","-120.00"),financing_cash_flow=("30.00","25.00"),
+        fx_cash_effect=("0.00","-3.00"),cash_net_change=("29.99","2.00"))
+    item=by_key(build_financial_interpretation(bundle(report(tmp_path,cash_bridge=rows))))["cash_movement_bridge"]
+    assert item["reconciliation"]["status"]=="matched"
+    assert "符号存在不确定性" in item["business_meaning"]
+    assert "不能强称" in item["business_meaning"]
+
+
+def test_cash_bridge_real_zero_is_distinct_from_missing_fx_row(tmp_path):
+    zero=cash_bridge_rows(investing_cash_flow=("-20","-10"),financing_cash_flow=("0","0"),
+        fx_cash_effect=("0","0"),cash_net_change=("100","90"))
+    item=by_key(build_financial_interpretation(bundle(report(tmp_path,cash_bridge=zero))))["cash_movement_bridge"]
+    assert item["reconciliation"]["status"]=="matched"
+    assert "没有筹资净流入" in item["business_meaning"]
+    zero.pop("fx_cash_effect")
+    result=build_financial_interpretation(bundle(report(tmp_path,cash_bridge=zero)))
+    assert "cash_movement_bridge" not in by_key(result)
+    assert any("汇率变动" in missing for gap in result["gaps"] for missing in gap["missing_evidence"])
+
+
+def test_legacy_sources_without_bridge_rows_do_not_gain_empty_bridge_gap(tmp_path):
+    result=build_financial_interpretation(bundle(report(tmp_path)))
+    assert "cash_movement_bridge" not in by_key(result)
+    assert not any("现金变动" in item["title"] for gap in result["gaps"] for item in gap.get("affected_angles",[]))
+
+
+def test_all_corrupted_bridge_inputs_remain_a_visible_verification_gap(tmp_path):
+    data=bundle(report(tmp_path,cash_bridge=cash_bridge_rows()))
+    for raw in data["reports"][0]["dimensions"]["values"]:
+        if raw["metric"] in {"investing_cash_flow","financing_cash_flow","fx_cash_effect","cash_net_change"}:
+            raw["pdf_sha256"]="b"*64
+    result=build_financial_interpretation(data)
+    assert "cash_movement_bridge" not in by_key(result)
+    assert any("现金变动" in angle["title"] and "来源验证" in angle["reason"]
+        for gap in result["gaps"] for angle in gap.get("affected_angles",[]))
+
+
+@pytest.mark.parametrize("mutation",[{"pdf_sha256":"b"*64},{"end":"2025-06-30"},
+    {"scope":"parent"},{"statement":"bound_bundle","adjustment":"restated"}])
+def test_cash_bridge_does_not_join_other_source_period_scope_or_adjustment(tmp_path,mutation):
+    data=bundle(report(tmp_path,cash_bridge=cash_bridge_rows()))
+    for raw in data["reports"][0]["dimensions"]["values"]:
+        if raw["metric"]=="fx_cash_effect" and raw["start"].startswith("2025"):
+            raw.update(mutation)
+    result=build_financial_interpretation(data)
+    assert "cash_movement_bridge" not in by_key(result)
+    assert "cash_investment_cover" in by_key(result)
+
+
 def test_source_bound_relationships_explain_facts_and_changes_without_mutating(tmp_path):
     data = bundle(report(tmp_path))
     before = json.dumps(data, ensure_ascii=False, sort_keys=True)

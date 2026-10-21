@@ -105,6 +105,37 @@ def test_current_half_year_drivers_outrank_q1_and_repeated_dividends_do_not_fill
     assert len(items) == 5
 
 
+def test_cash_reconciliation_conflict_is_not_relabelled_as_verified_or_broker_disagreement():
+    from viewpoint_archive.result_editorial import build_result_editorial
+    sample = disclosure_snapshot()
+    sample["financial_interpretation"] = {"conclusions": [{"title": "现金变动来源与勾稽",
+        "category": "conflict", "status": "conflict", "period": "2026H1",
+        "conclusion": "三类现金流与汇率影响合计100元，列示净增加额120元，差额20元。",
+        "business_meaning": "存在现金流勾稽差异，未确认现金来源已闭合。"}]}
+    model = build_report_model(sample)
+    rows = [row for section in model["sections"] for row in section["rows"] if row["topic"] == "现金变动来源与勾稽"]
+    assert rows and rows[0]["category"] == "有冲突"
+    brief = build_reading_brief(model)
+    assert any("差额20元" in item["text"] for item in brief["risks"])
+    editorial = build_result_editorial(sample)
+    assert editorial["financial_meaning"][0]["category"] == "有冲突"
+
+
+def test_rounded_cash_bridge_retains_precision_qualification_in_report_and_editorial():
+    from viewpoint_archive.result_editorial import build_result_editorial
+    sample = disclosure_snapshot()
+    sample["financial_interpretation"] = {"conclusions": [{"title": "现金变动来源与勾稽",
+        "category": "verified_fact", "status": "rounded", "period": "2026H1",
+        "conclusion": "现金流分项合计与列示净增加额相差1万元，在原格披露精度容差内，未精确闭合。",
+        "business_meaning": "保存实际差额；容差内一致不证明差额必然来自舍入。"}]}
+    model = build_report_model(sample)
+    row = next(row for section in model["sections"] for row in section["rows"]
+               if row["topic"] == "现金变动来源与勾稽")
+    assert row["category"] == "披露精度容差内一致"
+    assert "未精确闭合" in row["display_conclusion"]
+    assert build_result_editorial(sample)["financial_meaning"][0]["category"] == "披露精度容差内一致"
+
+
 def test_workbench_brief_shows_the_qualified_source_section_without_expanding_workpapers():
     from streamlit.testing.v1 import AppTest
     encoded = json.dumps(disclosure_snapshot(), ensure_ascii=True)

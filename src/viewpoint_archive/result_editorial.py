@@ -232,6 +232,10 @@ def _capability_sections(snapshot):
         if not row.get("business_meaning"):
             continue
         item = _row_view(row)
+        if row.get("category") == "conflict" or row.get("status") == "conflict":
+            item["category"] = "有冲突"
+        elif row.get("status") == "rounded":
+            item["category"] = "披露精度容差内一致"
         # Full saved financial inference, not a new causal/valuation claim.
         item["text"] = natural_text(row.get("conclusion")) + "\n经营含义：" + natural_text(row["business_meaning"])
         item["evidence"] = [format_evidence(snapshot, value) or natural_text(value)

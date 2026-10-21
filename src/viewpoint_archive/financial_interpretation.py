@@ -27,6 +27,8 @@ LABELS = {
     "total_assets": "资产总计", "total_equity": "所有者权益合计", "cost_of_sales": "营业成本",
     "parent_profit_ex_nonrecurring": "扣非归母净利润",
     "contract_assets": "合同资产", "credit_impairment": "信用减值损失",
+    "investing_cash_flow": "投资活动现金流量净额", "financing_cash_flow": "筹资活动现金流量净额",
+    "fx_cash_effect": "汇率变动对现金及现金等价物的影响", "cash_net_change": "现金及现金等价物净增加额",
 }
 
 
@@ -45,6 +47,7 @@ def rules_digest() -> str:
     digest.update((directory / "financial_dimensions_annual_summary.py").read_bytes())
     digest.update((directory / "financial_dimensions_quarter.py").read_bytes())
     digest.update((directory / "financial_dimensions_halfyear.py").read_bytes())
+    digest.update((directory / "financial_dimensions_reconciled_summary.py").read_bytes())
     return digest.hexdigest()
 
 
@@ -377,6 +380,83 @@ def _cash_capex(report):
         limitations=("未区分维护与扩张支出，未含并购及其他投资；该差额不等同可分配现金或完整自由现金流。", *sign_notes))
 
 
+_CASH_BRIDGE_METRICS = ("investing_cash_flow", "financing_cash_flow", "fx_cash_effect", "cash_net_change")
+
+
+def _cash_rounding_bound(values):
+    from .financial_dimensions import _dimension_numeric, _scale
+
+    inputs = []
+    for value in values:
+        state, original = _dimension_numeric(value.raw_value)
+        if state != "numeric":
+            raise _Unavailable("现金桥接原格展示精度无法核验。")
+        step = Decimal(1).scaleb(original.as_tuple().exponent)
+        unit_cny = _scale(Decimal(1), value.scale)
+        half_step = abs(step * unit_cny) / 2
+        inputs.append({"metric": value.metric, "observation_id": value.observation_id,
+            "raw_value": value.raw_value, "unit": value.scale,
+            "display_decimal_places": max(0, -original.as_tuple().exponent),
+            "display_step_original_unit": str(step), "unit_multiplier_cny": str(unit_cny),
+            "half_display_step_cny": str(half_step)})
+    return sum(Decimal(row["half_display_step_cny"]) for row in inputs), inputs
+
+
+def _cash_movement_bridge(report):
+    metrics = ("operating_cash_flow", *_CASH_BRIDGE_METRICS)
+    values = report.join([(metric, "current") for metric in metrics])
+    if any(v.statement != "cash_flow" for v in values) or len({v.adjustment for v in values}) != 1:
+        raise _Unavailable("现金变动桥接须来自同一合并现金流量表、同一期间和同一调整口径。")
+    operating, investing, financing, fx, reported = [v.amount_cny for v in values]
+    total = operating + investing + financing + fx
+    difference = total - reported
+    non_financing = operating + investing + fx
+    tolerance, rounding_inputs = _cash_rounding_bound(values)
+    rounding = {row["metric"]: Decimal(row["half_display_step_cny"]) for row in rounding_inputs}
+    non_financing_tolerance = sum(rounding[key] for key in ("operating_cash_flow", "investing_cash_flow", "fx_cash_effect"))
+    reconciliation_state = "matched" if difference == 0 else "rounded" if abs(difference) <= tolerance else "conflict"
+    conclusion = (f"本期经营现金流{_amount(operating)}，投资现金流{_amount(investing)}，"
+        f"筹资现金流{_amount(financing)}，汇率影响{_amount(fx)}；分项合计{_amount(total)}，"
+        f"原表现金及现金等价物净增加额{_amount(reported)}，勾稽差额{_amount(difference)}。")
+    if reconciliation_state == "rounded":
+        conclusion += (f"差额未精确闭合，但未超过原格披露精度的组合界限{_amount(tolerance)}；"
+                       "仅判为披露精度容差内一致，不认定原表精确闭合。")
+    if reconciliation_state == "conflict":
+        meaning = "现金流分项合计与原表净增加额未闭合，已保留原格冲突；在核清差额前，不认定现金增加来自经营或筹资。"
+    elif reported > 0 and financing > 0 and abs(non_financing) <= non_financing_tolerance:
+        meaning = (f"不含筹资的三项合计{_amount(non_financing)}接近零，其披露精度界限为正负{_amount(non_financing_tolerance)}；"
+                   "符号存在不确定性，不能据此认定剔除筹资后仍有现金净增，也不能强称现金增加必然依赖筹资。")
+    elif reported > 0 and financing > 0 and non_financing <= 0:
+        meaning = (f"剔除筹资净流入后，经营、投资及汇率影响合计为{_amount(non_financing)}；"
+                   "本期现金净增加依赖筹资净流入，不能将现金增加直接理解为经营造血改善。")
+    elif reported > 0 and financing > 0:
+        meaning = (f"经营、投资及汇率影响合计贡献{_amount(non_financing)}，另有筹资净流入{_amount(financing)}。"
+                   + ("筹资净流入贡献大于其他三项合计，现金增加主要由筹资净流入推动。" if financing > non_financing else
+                      "剔除筹资净流入后现金仍净增加，不能把全部现金增长归于筹资。"))
+    elif reported > 0:
+        meaning = ("本期现金在没有筹资净流入的情况下仍净增加。"
+                   + ("经营净流入为资金来源之一，但仍应同时考虑投资和汇率分项。" if operating > 0 else
+                      "经营活动仍净流出，现金增加来自投资及汇率等非经营项，不能据此认定经营改善。"))
+    else:
+        meaning = "本期现金及现金等价物没有净增加；经营、投资、筹资和汇率影响已分别保留，单看某项净流入不能认定整体现金状况改善。"
+    finding = report.finding("cash_movement_bridge", "现金变动的经营、投资与筹资来源",
+        conclusion, meaning, values, [
+            _calc("经营现金流＋投资现金流＋筹资现金流＋汇率影响", total, "元"),
+            _calc("现金流四项合计－原表现金及现金等价物净增加额", difference, "元"),
+            _calc("经营现金流＋投资现金流＋汇率影响（不含筹资）", non_financing, "元")],
+        limitations=("任一现金流分项缺失均不补零；净额桥接不等于资金的逐笔归因。",
+            "筹资净流入可包含借款、股权及其他来源，不等于新增债务，也不能据此认定偿债无忧；仍须核对受限现金、债务到期和筹资明细。"))
+    finding.update(reconciliation={"status": reconciliation_state,
+        "computed_total_cny": str(total), "reported_net_change_cny": str(reported), "difference_cny": str(difference),
+        "tolerance_cny": str(tolerance), "rounding_inputs": rounding_inputs,
+        "rounding_assumption": "按各原格末位四舍五入的半步求和估计组合上界；不证明差额必然来自四舍五入。"})
+    if reconciliation_state == "conflict":
+        finding.update(status="conflict", category="conflict")
+    elif reconciliation_state == "rounded":
+        finding.update(status="rounded")
+    return finding
+
+
 def _working_capital(report):
     requests = [(metric, side) for metric in ("trade_receivables", "inventory", "trade_payables")
                 for side in ("begin", "end")]
@@ -503,6 +583,9 @@ def build_financial_interpretation(financial_result: dict) -> dict:
             unavailable = []
             optional = [(title, operation) for metric, title, operation in _OPTIONAL_ANGLES
                         if any(value.metric == metric for value in report.values)]
+            if (set(_CASH_BRIDGE_METRICS) & report.invalid
+                    or any(value.metric in _CASH_BRIDGE_METRICS for value in report.values)):
+                optional.append(("现金变动的经营、投资与筹资来源", _cash_movement_bridge))
             for title, operation in (*_ANGLES, *optional):
                 try:
                     conclusions.append(operation(report))

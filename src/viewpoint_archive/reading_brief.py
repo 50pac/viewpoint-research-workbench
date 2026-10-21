@@ -18,7 +18,7 @@ _BUCKET_LABELS = {"current_actual": "当期实际事实", "current_forecast": "�
                   "historical": "历史对照", "unresolved": "可能判断／待核",
                   "reconciliation": "会计勾稽对照", "legacy_observation": "历史记录列示观察",
                   "reported_disclosure": "研报原文披露"}
-_FINANCIAL_ANGLES = ("最新单季盈利与现金流的同比对照", "扣非利润与归母利润", "产品业务毛利", "应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
+_FINANCIAL_ANGLES = ("最新单季盈利与现金流的同比对照", "扣非利润与归母利润", "现金变动的经营、投资与筹资来源", "产品业务毛利", "应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
                      "利润的经营现金支持", "流动性与资产构成", "收入与利润的联动")
 
 

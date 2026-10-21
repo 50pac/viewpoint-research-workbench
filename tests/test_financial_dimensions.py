@@ -39,6 +39,7 @@ def statement_pdf(
     summary_unit="单位：元 币种：人民币",
     quarter_summary=False,
     summary_next_other_table=False,
+    cash_bridge=None,
 ):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
@@ -122,6 +123,11 @@ def statement_pdf(
             ("项目", flow_header, "2024年1—3月" if quarter_summary else "2024年度"),
             ("经营活动产生的现金流量净额", "120", "100"),
             ("购建固定资产、无形资产和其他长期资产支付的现金", capex, "25"),
+            *([(label,*cash_bridge[metric]) for metric,label in (
+                ("investing_cash_flow","投资活动产生的现金流量净额"),
+                ("financing_cash_flow","筹资活动产生的现金流量净额"),
+                ("fx_cash_effect","四、汇率变动对现金及现金等价物的影响"),
+                ("cash_net_change","五、现金及现金等价物净增加额")) if metric in cash_bridge] if cash_bridge else []),
             ("六、期末现金及现金等价物余额", "100", "90"),
         ]
     )

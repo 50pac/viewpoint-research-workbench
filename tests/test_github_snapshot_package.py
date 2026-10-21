@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
+import shutil
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -196,7 +198,8 @@ def test_active_analysis_or_import_jobs_block_complete_publication(tmp_path, too
 
 
 @pytest.mark.parametrize("kind", ("provider", "private-key", "jwt", "nested-docx"))
-def test_credential_shapes_block_without_printing_or_recording_values(tmp_path, tools, capsys, kind):
+@pytest.mark.parametrize("volume_bytes", (None, 64 * 1024))
+def test_credential_shapes_block_without_printing_or_recording_values(tmp_path, tools, capsys, kind, volume_bytes):
     package, _ = tools
     root, output, _ = _project(tmp_path)
     if kind in {"provider", "nested-docx"}:
@@ -214,7 +217,7 @@ def test_credential_shapes_block_without_printing_or_recording_values(tmp_path, 
         prefix = b"x" * (1024*1024-4) if kind == "provider" else b"synthetic fixture: "
         _write(root, "data/sensitive-fixture.txt", prefix + secret.encode())
     with pytest.raises(ValueError, match="Credential-like") as error:
-        package.build(root, output)
+        package.build(root, output, volume_bytes=volume_bytes)
     blocker = (output.parent / "credential-review-blocker.json").read_text(encoding="utf-8")
     capture = capsys.readouterr()
     assert secret not in blocker and secret not in str(error.value)
@@ -368,3 +371,146 @@ def test_long_historical_evidence_path_is_archived_with_database_integrity(tmp_p
         assert archive.read(relative) == b'{"historical":"immutable"}'
         assert relative in {entry["path"] for entry in json.loads(archive.read(package.MANIFEST))["files"]}
     assert receipt["sqlite_backups"] == 1 and receipt["file_set"] == "passed"
+
+
+def test_total_snapshot_can_exceed_asset_limit_only_with_verified_volumes_and_restore(tmp_path, tools, monkeypatch):
+    """Exercise the old failure with real bytes and CRCs, not a mocked ZIP size.
+
+    A smaller upload limit keeps this test fast while crossing the same boundary
+    as a production ZIP above 2 GiB. Every actual upload artifact stays below it.
+    """
+    package, restore = tools
+    assembler = load_script("assemble_snapshot")
+    root, output, _ = _project(tmp_path)
+    payload = random.Random(5172).randbytes(192 * 1024)
+    _write(root, "data/large-original.bin", payload)
+    monkeypatch.setattr(package, "RELEASE_ASSET_LIMIT", 64 * 1024)
+    with pytest.raises(ValueError, match="volume-size-mib"):
+        package.build(root, output)
+    assert not output.exists() and not (output.parent / "build-receipt.json").exists()
+    volume_output = output.parent / "complete-volumes.zip"
+    receipt = package.build(root, volume_output, volume_bytes=4096)
+    assert receipt["bytes"] > package.RELEASE_ASSET_LIMIT
+    assert receipt["publication_mode"] == "volumes" and receipt["volume_count"] > 1
+    volumes = json.loads((output.parent / package.VOLUME_MANIFEST).read_text(encoding="utf-8"))
+    assert sum(p["bytes"] for p in volumes["parts"]) == receipt["bytes"]
+    assert volumes["output_sha256"] == receipt["sha256"]
+    download = tmp_path / "fresh-download"
+    download.mkdir()
+    for row in volumes["parts"]:
+        source = output.parent / row["name"]
+        assert 0 < source.stat().st_size == row["bytes"] < package.RELEASE_ASSET_LIMIT
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == row["sha256"]
+        shutil.copyfile(source, download / row["name"])
+    for name in (package.VOLUME_MANIFEST, package.ASSEMBLY_SCRIPT):
+        assert (output.parent / name).stat().st_size < package.RELEASE_ASSET_LIMIT
+        shutil.copyfile(output.parent / name, download / name)
+    assembled = assembler.assemble_snapshot(download)
+    assert assembled["sha256"] == receipt["sha256"] and assembled["zip_crc"] == "passed"
+    target = tmp_path / "second-device"
+    target.mkdir()
+    restored = restore.restore_snapshot(Path(assembled["zip"]), target)
+    assert restored["runtime_restored"] > 0
+    assert (target / "data/large-original.bin").read_bytes() == payload
+    assert not (target / "app.py").exists()
+    assert assembler.assemble_snapshot(download)["reused"]
+    assert package.prepare_snapshot_volumes(volume_output, receipt["sha256"], volume_bytes=4096) == volumes
+
+
+@pytest.mark.parametrize("volume_bytes", (0, -1, True, 1.5, 2 * 1024**3, 3 * 1024**3))
+def test_invalid_or_oversized_volume_configuration_rejected_before_packaging(tmp_path, tools, volume_bytes):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    with pytest.raises(ValueError, match="Each volume"):
+        package.build(root, output, volume_bytes=volume_bytes)
+    assert not output.exists() and not output.with_suffix(".zip.partial").exists()
+    assert not (output.parent / package.VOLUME_MANIFEST).exists()
+
+
+def test_corrupt_volume_is_never_replaced_or_reconstructed_as_a_valid_snapshot(tmp_path, tools):
+    package, _ = tools
+    assembler = load_script("assemble_snapshot")
+    root, output, _ = _project(tmp_path)
+    receipt = package.build(root, output, volume_bytes=1024)
+    manifest = json.loads((output.parent / package.VOLUME_MANIFEST).read_text(encoding="utf-8"))
+    first = output.parent / manifest["parts"][0]["name"]
+    original = first.read_bytes()
+    corrupt = bytes([original[0] ^ 1]) + original[1:]
+    first.write_bytes(corrupt)
+    with pytest.raises(ValueError, match="different snapshot volume"):
+        package.prepare_snapshot_volumes(output, receipt["sha256"], volume_bytes=1024)
+    assert first.read_bytes() == corrupt
+    # Reconstruct from only the downloaded assets, with no original ZIP fallback.
+    download = tmp_path / "corrupt-download"
+    download.mkdir()
+    for row in manifest["parts"]:
+        shutil.copyfile(output.parent / row["name"], download / row["name"])
+    shutil.copyfile(output.parent / package.VOLUME_MANIFEST, download / package.VOLUME_MANIFEST)
+    with pytest.raises(ValueError, match="SHA256"):
+        assembler.assemble_snapshot(download)
+    assert not (download / output.name).exists()
+    assert not (download / output.name).with_suffix(".zip.partial").exists()
+    assert first.read_bytes() == corrupt and (download / first.name).read_bytes() == corrupt
+
+
+def test_volume_mode_still_blocks_an_active_database_and_never_creates_parts(tmp_path, tools):
+    package, _ = tools
+    root, output, _ = _project(tmp_path)
+    with sqlite3.connect(root / "data/active.sqlite3") as connection:
+        connection.execute("CREATE TABLE online_analysis_jobs (id TEXT, status TEXT)")
+        connection.execute("INSERT INTO online_analysis_jobs VALUES ('fixture','running')")
+    with pytest.raises(ValueError, match="active analysis/import"):
+        package.build(root, output, volume_bytes=1024)
+    assert not output.exists() and not list(output.parent.glob("*.part*"))
+
+
+@pytest.mark.parametrize("failure", ("missing", "sequence", "whole-sha", "existing-zip"))
+def test_volume_reconstruction_rejects_incomplete_manifest_and_preserves_existing_files(tmp_path, tools, failure):
+    package, _ = tools
+    assembler = load_script("assemble_snapshot")
+    root, output, _ = _project(tmp_path)
+    package.build(root, output, volume_bytes=1024)
+    manifest_path = output.parent / package.VOLUME_MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    download = tmp_path / "incomplete-download"
+    download.mkdir()
+    for index, row in enumerate(manifest["parts"]):
+        if failure != "missing" or index:
+            shutil.copyfile(output.parent / row["name"], download / row["name"])
+    if failure == "sequence":
+        manifest["parts"][0]["name"] = "../outside.zip.part01"
+    elif failure == "whole-sha":
+        manifest["output_sha256"] = "0" * 64
+    target = download / output.name
+    if failure == "existing-zip":
+        target.write_bytes(b"independent file on the second device")
+    (download / package.VOLUME_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in download.iterdir()}
+    with pytest.raises((ValueError, FileNotFoundError)):
+        assembler.assemble_snapshot(download)
+    assert {p.name: p.read_bytes() for p in download.iterdir()} == before
+    assert not target.with_suffix(".zip.partial").exists()
+
+
+def test_volume_reconstruction_does_not_replace_zip_created_during_verification(tmp_path, tools, monkeypatch):
+    package, _ = tools
+    assembler = load_script("assemble_snapshot")
+    root, output, _ = _project(tmp_path)
+    package.build(root, output, volume_bytes=1024)
+    manifest = json.loads((output.parent / package.VOLUME_MANIFEST).read_text(encoding="utf-8"))
+    download = tmp_path / "concurrent-download"
+    download.mkdir()
+    for row in manifest["parts"]:
+        shutil.copyfile(output.parent / row["name"], download / row["name"])
+    shutil.copyfile(output.parent / package.VOLUME_MANIFEST, download / package.VOLUME_MANIFEST)
+    publish = assembler._publish_new_file
+
+    def publish_with_concurrent_file(source, target):
+        target.write_bytes(b"another device operation completed during verification")
+        publish(source, target)
+
+    monkeypatch.setattr(assembler, "_publish_new_file", publish_with_concurrent_file)
+    with pytest.raises(FileExistsError):
+        assembler.assemble_snapshot(download)
+    assert (download / output.name).read_bytes() == b"another device operation completed during verification"
+    assert not (download / output.name).with_suffix(".zip.partial").exists()

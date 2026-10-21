@@ -20,6 +20,9 @@ MANIFEST = "snapshot-manifest.json"
 GIT_DIRS = {"src", "scripts", "tests", "docs", ".github", ".streamlit", "project-materials"}
 GIT_DATA = {"data/sample_manifest.json", "data/pairing_checks.json"}
 ACCOUNT_FILES = {"auth.json", "credentials.json", "credentials", "cookies.txt", "cookies.json", "secrets.toml"}
+RELEASE_ASSET_LIMIT = 2 * 1024**3
+VOLUME_MANIFEST = "snapshot-volumes.json"
+ASSEMBLY_SCRIPT = "assemble_snapshot.py"
 
 
 def _windows_long_path(path):
@@ -47,6 +50,14 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
     return result.hexdigest()
+
+
+def _publish_new_file(source, target):
+    if os.name == "nt":
+        os.rename(source, target)  # Atomic and refuses existing Windows targets.
+    else:
+        os.link(source, target)  # POSIX rename would replace a concurrently created file.
+        source.unlink()
 
 
 def channel(relative):
@@ -189,7 +200,87 @@ def backup_database(source, target):
     return before
 
 
-def build(root, output, *, context=False):
+def _validate_volume_bytes(volume_bytes):
+    if (isinstance(volume_bytes, bool) or not isinstance(volume_bytes, int)
+            or not 0 < volume_bytes < RELEASE_ASSET_LIMIT):
+        raise ValueError("Each volume must be a positive integer smaller than the GitHub Release asset limit")
+
+
+def prepare_snapshot_volumes(archive, expected_sha256, *, volume_bytes):
+    """Split an already verified ZIP; verify both the persisted parts and full stream.
+
+    The whole ZIP is a local reconstruction artifact, not an upload asset. Existing
+    matching parts can be reused after an interrupted publication; different files
+    are never overwritten. This does not replace build()'s credential/source checks.
+    """
+    _validate_volume_bytes(volume_bytes)
+    archive = Path(archive)
+    if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,160}\.zip", archive.name)
+            or archive.is_symlink() or archive.is_junction()):
+        raise ValueError("Volume archives need a plain ASCII .zip filename and cannot be links")
+    parts, whole = [], hashlib.sha256()
+    total = 0
+    with archive.open("rb") as source:
+        while total < archive.stat().st_size:
+            name = archive.name + f".part{len(parts) + 1:02d}"
+            target = archive.parent / name
+            fingerprint, size = hashlib.sha256(), 0
+            # A unique sibling temporary file allows no-clobber publication on
+            # Windows and keeps memory bounded regardless of the volume size.
+            with tempfile.NamedTemporaryFile(prefix=name + ".", suffix=".partial",
+                                             dir=archive.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    while size < volume_bytes:
+                        block = source.read(min(1024 * 1024, volume_bytes - size))
+                        if not block:
+                            break
+                        stream.write(block)
+                        size += len(block)
+                        fingerprint.update(block)
+                        whole.update(block)
+                except BaseException:
+                    stream.close()
+                    temporary.unlink(missing_ok=True)
+                    raise
+            try:
+                expected = fingerprint.hexdigest()
+                if target.exists() or target.is_symlink():
+                    if (target.is_symlink() or target.is_junction()
+                            or target.stat().st_size != size or digest(target) != expected):
+                        raise ValueError("Refusing to overwrite a different snapshot volume: " + name)
+                else:
+                    _publish_new_file(temporary, target)
+                if not 0 < size < RELEASE_ASSET_LIMIT or digest(target) != expected:
+                    raise ValueError("Snapshot volume size or SHA256 verification failed: " + name)
+                parts.append({"name": name, "bytes": size, "sha256": expected})
+                total += size
+            finally:
+                temporary.unlink(missing_ok=True)
+    if total != archive.stat().st_size or whole.hexdigest() != expected_sha256 or digest(archive) != expected_sha256:
+        raise ValueError("Snapshot changed while preparing verified volumes")
+    volumes = {"schema_version": "workbench-snapshot-volumes-v1", "output_name": archive.name,
+               "output_bytes": total, "output_sha256": expected_sha256, "parts": parts}
+    artifacts = {
+        VOLUME_MANIFEST: json.dumps(volumes, ensure_ascii=False, indent=2).encode("utf-8"),
+        ASSEMBLY_SCRIPT: (Path(__file__).resolve().parent / ASSEMBLY_SCRIPT).read_bytes(),
+    }
+    for name, data in artifacts.items():
+        path = archive.parent / name
+        if len(data) >= RELEASE_ASSET_LIMIT:
+            raise ValueError("Snapshot metadata exceeds the GitHub Release asset limit")
+        if path.exists() or path.is_symlink():
+            if path.is_symlink() or path.is_junction() or path.read_bytes() != data:
+                raise ValueError("Refusing to overwrite different snapshot metadata: " + name)
+        else:
+            with path.open("xb") as stream:
+                stream.write(data)
+    return volumes
+
+
+def build(root, output, *, context=False, volume_bytes=None):
+    if volume_bytes is not None:
+        _validate_volume_bytes(volume_bytes)
     root, output = _windows_long_path(root), output.resolve()
     if output.exists() or output.with_suffix(".zip.partial").exists():
         raise ValueError("Refusing to overwrite a prior snapshot")
@@ -244,9 +335,9 @@ def build(root, output, *, context=False):
                 with closing(sqlite3.connect(_readonly_database_uri(source), uri=True)) as connection:
                     if database_fingerprint(connection) != database_receipts[relative]:
                         raise ValueError("Database changed after its verified backup: " + relative)
-        if partial.stat().st_size >= 2 * 1024**3:
-            raise ValueError("Snapshot exceeds GitHub Release asset limit; split into complete versioned volumes")
-        partial.rename(output)
+        if volume_bytes is None and partial.stat().st_size >= RELEASE_ASSET_LIMIT:
+            raise ValueError("Snapshot exceeds GitHub Release asset limit; rerun with --volume-size-mib 64")
+        _publish_new_file(partial, output)
     (output.parent / MANIFEST).write_bytes(encoded_manifest)
     sha = digest(output)
     (output.parent / "SHA256SUMS.txt").write_text(f"{sha}  {output.name}\n", encoding="utf-8")
@@ -254,6 +345,12 @@ def build(root, output, *, context=False):
         "git_files": sum(e["channel"] == "git" for e in entries), "runtime_files": sum(e["channel"] == "runtime" for e in entries),
         "sqlite_backups": len(database_receipts), "uncompressed_bytes": sum(e["bytes"] for e in entries),
         "secret_pattern_findings": 0, "zip_crc": "passed", "file_set": "passed"}
+    if volume_bytes is not None:
+        volumes = prepare_snapshot_volumes(output, sha, volume_bytes=volume_bytes)
+        receipt.update({"publication_mode": "volumes", "volume_bytes": volume_bytes,
+                        "volume_count": len(volumes["parts"]), "volume_manifest": VOLUME_MANIFEST,
+                        "release_asset_limit_bytes": RELEASE_ASSET_LIMIT,
+                        "volume_verification": "per-part and reconstructed ZIP SHA256 passed"})
     (output.parent / "build-receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
     return receipt
 
@@ -262,9 +359,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--include-project-context", action="store_true")
+    parser.add_argument("--volume-size-mib", type=int,
+                        help="Prepare verified Release volumes (for example 64); the full ZIP may exceed 2 GiB")
     args = parser.parse_args()
+    volume_bytes = args.volume_size_mib * 1024**2 if args.volume_size_mib is not None else None
     (ROOT / "tmp").mkdir(exist_ok=True)
-    print(json.dumps(build(ROOT, args.output, context=args.include_project_context), ensure_ascii=False, indent=2))
+    print(json.dumps(build(ROOT, args.output, context=args.include_project_context,
+                           volume_bytes=volume_bytes), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

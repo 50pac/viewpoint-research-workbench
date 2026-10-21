@@ -1,0 +1,94 @@
+import io
+import json
+import zipfile
+from copy import deepcopy
+from xml.etree import ElementTree as ET
+
+import pdfplumber
+
+from test_report_exports import report_fixture
+from viewpoint_archive.reading_brief import build_reading_brief
+from viewpoint_archive.report_exports import export_report
+from viewpoint_archive.report_presentation import build_report_model
+
+
+def disclosure_snapshot():
+    sample = report_fixture("financial")
+    findings = []
+    for kind, modality, text in (
+        ("dividend", "proposal", "公司拟每10股派发现金红利8.10元，尚待股东会审议。"),
+        ("share_repurchase", "implemented", "公司已完成股份回购，累计支付499,979,551.44元。"),
+        ("expense_driver", "management_explanation", "公司披露财务费用增加主要由于汇兑损益变化，利息费用同比下降。"),
+    ):
+        findings.append({"topic": "shareholder_return" if kind != "expense_driver" else "operating_explanation",
+            "topic_label": "原文重要事项", "status": "reported_fact", "conclusion": "原文事项陈述。",
+            "modality": modality, "disclosure_kind": kind, "disclosure_kinds": [kind],
+            "implementation_status": "completed" if modality == "implemented" else "not_stated",
+            "reported_statement": text, "independently_verified": False,
+            "quote": {"document_id": "d1", "source_sha256": "abc123", "page": 1, "text": text}})
+    sample["financial_result"]["reports"] = [{"document_id": "d1", "filing_id": "600001-2026H1",
+        "notes": {"findings": findings}}]
+    return sample
+
+
+def test_reported_developments_remain_literal_and_separate_from_verified_findings():
+    sample = disclosure_snapshot()
+    original = deepcopy(sample)
+    model = build_report_model(sample)
+    brief = build_reading_brief(model)
+    items = brief["financial_disclosures"]["items"]
+    assert len(items) == 3
+    assert items[0]["category"] == "拟议安排（原文披露）"
+    assert items[0]["text"] == original["financial_result"]["reports"][0]["notes"]["findings"][0]["reported_statement"]
+    assert all(item["locators"] for item in items)
+    assert "不计作独立已核实核心发现" in brief["financial_disclosures"]["scope"]
+    without = deepcopy(sample)
+    without["financial_result"]["reports"][0]["notes"]["findings"] = []
+    assert brief["counts"] == build_reading_brief(build_report_model(without))["counts"]
+    assert sample == original
+
+
+def test_policy_ambiguous_quotes_and_unverified_leads_do_not_become_disclosure_highlights():
+    sample = disclosure_snapshot()
+    notes = sample["financial_result"]["reports"][0]["notes"]["findings"]
+    notes[0]["status"] = "needs_context"
+    notes[1]["quote"]["text"] = "不同的原句"
+    notes[2]["modality"] = "policy"
+    assert not build_reading_brief(build_report_model(sample))["financial_disclosures"]["items"]
+
+
+def test_all_reading_formats_include_qualified_developments_and_keep_full_raw_records():
+    sample = disclosure_snapshot()
+    outputs = {}
+    outputs["html"] = export_report(sample, "html", profile="reading").decode()
+    with zipfile.ZipFile(io.BytesIO(export_report(sample, "docx", profile="reading"))) as package:
+        outputs["docx"] = "".join(ET.fromstring(package.read("word/document.xml")).itertext())
+    with pdfplumber.open(io.BytesIO(export_report(sample, "pdf", profile="reading"))) as pdf:
+        outputs["pdf"] = "".join(page.extract_text() or "" for page in pdf.pages)
+    for text in outputs.values():
+        compact = "".join(text.split())
+        assert "经营解释与股东回报（原文披露）" in compact
+        assert "拟每10股" in compact and "尚待股东会审议" in compact
+        assert "499,979,551.44" in compact and "利息费用同比下降" in compact
+        assert "不计作独立已核实核心发现" in compact
+    assert json.loads(export_report(sample, "json")) == sample
+
+
+def test_old_snapshot_without_new_disclosure_metadata_is_not_rewritten():
+    sample = report_fixture("financial")
+    before = deepcopy(sample)
+    assert not build_reading_brief(build_report_model(sample))["financial_disclosures"]["items"]
+    assert sample == before
+
+
+def test_workbench_brief_shows_the_qualified_source_section_without_expanding_workpapers():
+    from streamlit.testing.v1 import AppTest
+    encoded = json.dumps(disclosure_snapshot(), ensure_ascii=True)
+    script = ("import json\nfrom viewpoint_archive.result_brief_page import render_result_brief\n"
+              + "render_result_brief(json.loads(" + repr(encoded) + "), key_prefix='disclosures-ui')\n")
+    app = AppTest.from_string(script, default_timeout=30).run()
+    assert not app.exception
+    assert any(item.value == "经营解释与股东回报（原文披露）" for item in app.subheader)
+    text = " ".join(str(item.value) for item in app.markdown)
+    assert "尚待股东会审议" in text and "利息费用同比下降" in text
+    assert len(app.checkbox) == 1 and not app.checkbox[0].value

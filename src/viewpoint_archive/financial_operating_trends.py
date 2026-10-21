@@ -427,6 +427,41 @@ def _quarter_cash_quality(series, cards):
         limitations=("使用合并净利润而非归母净利润匹配合并经营现金流；差额不等同操纵利润，也不能据一季判断全年现金质量。",)))
 
 
+def _quarter_profit_cash_direction(series, cards):
+    """Compare two same-quarter movements, without dividing group cash by parent profit."""
+    end = series.latest
+    quarter = (end.month + 2) // 3
+    metric = "parent_profit"
+    profit, old_profit = [series.quarters.get((metric, year, quarter)) for year in (end.year, end.year - 1)]
+    cash, old_cash = [series.quarters.get(("operating_cash_flow", year, quarter)) for year in (end.year, end.year - 1)]
+    if not all((profit, old_profit, cash, old_cash)) or not _compatible(profit, old_profit, cash, old_cash):
+        return
+    pd, cd = profit.amount - old_profit.amount, cash.amount - old_cash.amount
+    def movement(value):
+        return "增加" if value > 0 else "减少" if value < 0 else "不变"
+    text = (f"{end.year}年第{quarter}季度归母净利润由上年同季{_amount(old_profit.amount)}变为{_amount(profit.amount)}，"
+            f"{movement(pd)}{_amount(abs(pd)) if pd else ''}；合并经营现金流净额由{_amount(old_cash.amount)}变为"
+            f"{_amount(cash.amount)}，{movement(cd)}{_amount(abs(cd)) if cd else ''}。")
+    calculations = [_calc("本季归母净利润－上年同季归母净利润", pd),
+                    _calc("本季合并经营现金流净额－上年同季合并经营现金流净额", cd)]
+    for label, delta, prior in (("归母净利润", pd, old_profit), ("合并经营现金流净额", cd, old_cash)):
+        if prior.amount > 0:
+            rate = delta / prior.amount * 100
+            text += f"{label}同比{_display(rate)}%。"
+            calculations.append(_calc(f"{label}同比差额÷上年同季{label}×100", rate, "%"))
+        else:
+            text += f"{label}基期非正，保留金额变化。"
+    meaning = ("利润与经营现金流同比方向背离，需结合应收、存货、税费和付款节奏验证现金转化原因。" if pd * cd < 0
+               else "利润与经营现金流同比同向变化，可结合营运资金继续判断现金转化；同向不代表现金充裕或盈利可持续。" if pd and cd
+               else "利润与经营现金流的同比变动幅度不同，需结合营运资金和收付款节奏解释。")
+    card = _card("quarter-profit-cash-direction", "最新单季盈利与现金流的同比对照", text, meaning,
+        (old_profit, profit, old_cash, cash), calculations,
+        category="confirmed_change" if pd or cd else "unchanged",
+        limitations=("分别比较归母利润与合并经营现金流的同季变化，未将两者相除作为现金含量；同比方向不证明舞弊或经营因果。",))
+    card["current_period"] = _period(profit.start, profit.end)
+    cards.append(card)
+
+
 def analyze_operating_trends(reports, cutoff, *, policy="annual_interim") -> dict:
     """Return natural-language cards and replayable arithmetic for selected filings.
 
@@ -446,6 +481,7 @@ def analyze_operating_trends(reports, cutoff, *, policy="annual_interim") -> dic
             _current_context(series, cards)
             _quarter_context(series, cards)
             _quarter_cash_quality(series, cards)
+            _quarter_profit_cash_direction(series, cards)
             _seasonality(series, cards)
             cards.sort(key=lambda row: (row["category"] != "confirmed_change",
                 -abs(Decimal(row.get("difference_cny", "0"))), row["key"]))

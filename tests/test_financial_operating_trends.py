@@ -262,3 +262,34 @@ def test_changes_precede_context_and_larger_amounts_precede_smaller_changes():
     changes = [card for card in result["cards"] if card["category"] == "confirmed_change"]
     assert changes[0]["difference_cny"] == "50"
     assert len(result["rules_sha256"]) == 64
+
+
+@pytest.mark.parametrize("old_profit,old_cash", [(30, 100), (0, -100)])
+def test_quarter_profit_cash_direction_uses_same_quarter_and_preserves_nonpositive_bases(old_profit, old_cash):
+    rows = []
+    for year, profit, cash in ((2024, old_profit, old_cash), (2025, 60, 40)):
+        rows += [("parent_profit", f"{year}-04-01", f"{year}-06-30", profit),
+                 ("operating_cash_flow", f"{year}-04-01", f"{year}-06-30", cash),
+                 ("revenue", f"{year}-01-01", f"{year}-06-30", 1000)]
+    source = [filing(2025, "H1", rows)]
+    before = copy.deepcopy(source)
+    card = by_key(analyze_operating_trends(source, "2025-09-01"))["quarter-profit-cash-direction"]
+    assert card["current_period"] == "2025年4—6月"
+    assert card["calculations"][0]["result"] == str(60-old_profit)
+    assert card["calculations"][1]["result"] == str(40-old_cash)
+    assert all(c["unit"] != "倍" for c in card["calculations"])
+    assert "归母" in card["limitations"][-1] and "未将两者相除" in card["limitations"][-1]
+    if old_profit > 0:
+        assert "方向背离" in card["business_meaning"] and "100.00%" in card["conclusion"] and "-60.00%" in card["conclusion"]
+    else:
+        assert sum(c["unit"] == "%" for c in card["calculations"]) == 0
+        assert "基期非正" in card["conclusion"]
+    assert source == before
+
+
+def test_quarter_profit_cash_direction_does_not_substitute_full_year_or_mismatched_scope():
+    rows = [("parent_profit", "2025-04-01", "2025-06-30", 60),
+            ("parent_profit", "2024-01-01", "2024-12-31", 100),
+            ("operating_cash_flow", "2025-04-01", "2025-06-30", 40),
+            ("operating_cash_flow", "2024-04-01", "2024-06-30", 100)]
+    assert "quarter-profit-cash-direction" not in by_key(analyze_operating_trends([filing(2025, "H1", rows)], "2025-09-01"))

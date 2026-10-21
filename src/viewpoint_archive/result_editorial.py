@@ -402,6 +402,7 @@ def build_result_editorial(snapshot, rows=None):
             ("原记录待补条目", sum(row["module"] in {"历史财务分析", "财务维度"} and row["category"]
                                 not in {"原记录列示观察", "已计算核验", "已计算"} for row in views)))]
     return {"highlights": selected, "conclusions": candidates,
+            "financial_disclosures": financial_disclosure_highlights(rows),
             "working_notes": working, "questions": questions,
             "counts": dict(counts), "original_count": len(rows), "duplicate_count": duplicates,
             "conclusion_count": len(candidates), "working_note_count": len(working),
@@ -412,6 +413,56 @@ def build_result_editorial(snapshot, rows=None):
             "status_overview": status_overview,
             "financial_meaning": meaning, "research_groups": research_groups,
             "scope": "摘要摘取本次已保存的完整结论，不改变核验状态。所有分类、原文、证据和复核记录仍保留在完整分析底稿及导出文件中。"}
+
+
+def financial_disclosure_highlights(rows, *, limit=6):
+    """Select literal reported developments separately from verified findings."""
+    labels = {"dividend": "分红安排", "share_repurchase": "股份回购进展",
+              "share_cancellation": "股份注销进展", "operating_driver": "主营经营变化",
+              "expense_driver": "费用变化说明"}
+    values, seen = [], set()
+    for row in rows:
+        raw = row.get("_financial_disclosure") or {}
+        modality = raw.get("modality")
+        statement = raw.get("reported_statement") or ""
+        quote = raw.get("quote") or {}
+        if (raw.get("status") != "reported_fact" or modality not in
+                {"proposal", "implemented", "management_explanation"} or not statement
+                or quote.get("text") != statement or not quote.get("document_id")
+                or not quote.get("source_sha256")):
+            continue
+        kinds = [key for key in raw.get("disclosure_kinds") or [raw.get("disclosure_kind")] if key in labels]
+        if not kinds:
+            continue
+        identity = (raw.get("document_id"), statement)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        values.append({"ref": row.get("ref", ""), "title": "、".join(labels[key] for key in kinds),
+            "text": statement, "category": {"proposal": "拟议安排（原文披露）",
+                "implemented": "已实施事项（原文披露）", "management_explanation": "公司经营解释（原文披露）"}[modality],
+            "period": natural_text(raw.get("filing_id") or raw.get("period") or "期间见原文"),
+            "scope": "仅确认公司在该份财报中如此披露；拟议安排不等于已实施，公司给出的经营原因尚未经独立验证。",
+            "evidence": list(dict.fromkeys(line for line in row.get("证据定位", "").splitlines() if line)),
+            "kinds": kinds, "filing_id": raw.get("filing_id", ""), "modality": modality,
+            "completed": raw.get("implementation_status") == "completed"})
+    values.sort(key=lambda item: (item["filing_id"], item["completed"], len(item["text"])), reverse=True)
+    selected = []
+    for kind in labels:
+        choices = [item for item in values if kind in item["kinds"]]
+        if kind == "dividend":
+            choices.sort(key=lambda item: (item["filing_id"], item["modality"] == "proposal"), reverse=True)
+        elif kind in {"share_repurchase", "share_cancellation"}:
+            choices.sort(key=lambda item: (item["completed"], item["modality"] == "implemented", item["filing_id"]), reverse=True)
+        if choices and choices[0] not in selected:
+            selected.append(choices[0])
+    for item in values:
+        if len(selected) >= limit:
+            break
+        if item not in selected:
+            selected.append(item)
+    return {"items": selected[:limit], "total": len(values), "omitted": max(0, len(values)-limit),
+            "scope": "经营解释与股东回报单独列示，不计作独立已核实核心发现；其余原文陈述及完整证据保留在附录。"}
 
 
 def reading_result_rows(model, rows):

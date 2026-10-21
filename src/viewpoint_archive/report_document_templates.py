@@ -309,6 +309,15 @@ def _render_reading_html(model, *, print_button=True):
             out.append('<p class="small">适用范围：' + _h(item['scope']) + '</p>')
         locations = item.get('locators') or []
         out.append('<p class="meta">来源：' + _h('；'.join(locations[:3]) or '本项未形成完整原文定位。') + (f'；其余 {len(locations)-3} 处见完整附录版。' if len(locations) > 3 else '') + '</p></article>')
+    disclosures = brief.get('financial_disclosures') or {}
+    if disclosures.get('items'):
+        out.append('<h2>经营解释与股东回报（原文披露）</h2><p class="small">' + _h(disclosures['scope']) + '</p>')
+        for item in disclosures['items']:
+            out.append('<article><h3>' + _h(item['title'] + ' · ' + item['period']) + '</h3><div class="meta">'
+                + _h(item['category']) + '</div><p>' + _h(item['text']) + '</p><p class="meta">来源：'
+                + _h('；'.join(item.get('locators') or [])) + '</p></article>')
+        if disclosures.get('omitted'):
+            out.append('<p class="small">另有 ' + _h(disclosures['omitted']) + ' 条相关原文陈述保留在完整附录中。</p>')
     out.append('<h2>重要分歧与必要缺口</h2>')
     for item in brief.get('risks') or []:
         out.append('<p class="small"><strong>' + _h(item['title']) + '</strong>：' + _h(item['text']) + '</p>')
@@ -348,6 +357,16 @@ def _reading_docx_body(model):
         locations = item.get('locators') or []
         body.append(_paragraph('来源：' + ('；'.join(locations[:3]) or '本项未形成完整原文定位。')
             + (f'；其余 {len(locations)-3} 处见完整附录版。' if len(locations) > 3 else ''), style='Small'))
+    disclosures = brief.get('financial_disclosures') or {}
+    if disclosures.get('items'):
+        body += [_paragraph('经营解释与股东回报（原文披露）', style='Heading1'),
+                 _paragraph(disclosures['scope'], style='Small')]
+        for item in disclosures['items']:
+            body += [_paragraph(item['title'] + ' · ' + item['period'], style='Heading2'),
+                     _paragraph(item['category'], style='Small'), _paragraph(item['text']),
+                     _paragraph('来源：' + '；'.join(item.get('locators') or []), style='Small')]
+        if disclosures.get('omitted'):
+            body.append(_paragraph('另有 ' + _text(disclosures['omitted']) + ' 条相关原文陈述保留在完整附录中。', style='Small'))
     body.append(_paragraph('重要分歧与必要缺口', style='Heading1'))
     for item in brief.get('risks') or []:
         body.append(_paragraph(item['title'] + '：' + item['text'], style='Small'))

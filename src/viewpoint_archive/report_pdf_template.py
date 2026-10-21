@@ -575,6 +575,18 @@ def _reading_story(model, styles):
         else:
             card.append(_p("本项未形成完整原文定位。", styles, "tiny"))
         story.append(KeepTogether(card))
+    disclosures = brief.get("financial_disclosures") or {}
+    if disclosures.get("items"):
+        story.extend([CondPageBreak(55 * mm), _p("经营解释与股东回报（原文披露）", styles, "h1"),
+                      _p(disclosures["scope"], styles, "small")])
+        for item in disclosures["items"]:
+            card = [_p(item["title"] + "  |  " + item["period"], styles, "h2"),
+                    _p(item["category"], styles, "tiny"), _p(item["text"], styles)]
+            if item.get("locators"):
+                card.append(_p("来源：" + "；".join(item["locators"][:3]), styles, "tiny"))
+            story.append(KeepTogether(card))
+        if disclosures.get("omitted"):
+            story.append(_p(f"另有 {disclosures['omitted']} 条相关原文陈述保留在完整附录中。", styles, "small"))
     story.append(CondPageBreak(65 * mm))
     story.append(_p("重要分歧与必要缺口", styles, "h1"))
     for item in brief.get("risks") or []:

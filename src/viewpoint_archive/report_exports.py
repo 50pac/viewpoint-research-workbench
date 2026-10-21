@@ -101,6 +101,7 @@ def report_rows(snapshot, *, presentation=False):
                        _primary_verbatim=primary_verbatim)
             row["_fact"] = finding_metadata(proof or {}, module, snapshot, kind=kind, period=period, inherited_period=fact_period)
         rows.append(row)
+        return row
 
     financial = snapshot.get("financial_result") or {}
     selected_range = financial.get("range_analysis") or {}
@@ -164,9 +165,12 @@ def report_rows(snapshot, *, presentation=False):
                 row.get("period") or report.get("filing_id"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")),
                 fact_period=report.get("filing_id", ""))
         for row in (report.get("notes") or {}).get("findings", []):
-            add("附注分析", row.get("status", ""), row.get("name") or row.get("topic_label") or row.get("topic", "附注"),
+            displayed = add("附注分析", row.get("status", ""), row.get("name") or row.get("topic_label") or row.get("topic", "附注"),
                 row.get("conclusion", "") + "\n" + row.get("reported_statement", ""), row.get("period"), row, row.get("scope"),
                 kind="note", primary=row.get("conclusion", ""))
+            if presentation and row.get("topic") in {"shareholder_return", "operating_explanation"}:
+                displayed["_financial_disclosure"] = {**row, "filing_id": report.get("filing_id", ""),
+                    "document_id": report.get("document_id", "")}
     for row in (snapshot.get("financial_interpretation") or {}).get("conclusions", []):
         calculations = [format_formula(item.get("formula")) + " = " + str(item.get("display_value") or item.get("result", ""))
                         for item in row.get("calculations", [])]

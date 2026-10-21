@@ -18,7 +18,7 @@ _BUCKET_LABELS = {"current_actual": "当期实际事实", "current_forecast": "�
                   "historical": "历史对照", "unresolved": "可能判断／待核",
                   "reconciliation": "会计勾稽对照", "legacy_observation": "历史记录列示观察",
                   "reported_disclosure": "研报原文披露"}
-_FINANCIAL_ANGLES = ("应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
+_FINANCIAL_ANGLES = ("最新单季盈利与现金流的同比对照", "扣非利润与归母利润", "应收账款与合同资产", "信用减值损益", "毛利率的同期间", "最新单季环比",
                      "利润的经营现金支持", "流动性与资产构成", "收入与利润的联动")
 
 
@@ -232,7 +232,15 @@ def build_reading_brief(model):
         scope += (f"其中附注线索 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条，"
                   "均不计作独立核心发现；同文重复不等于独立印证。")
     scope += "原格算术一致不等于经济口径、原因及未来可持续性均获证明。"
+    disclosures = editorial.get("financial_disclosures") or {}
+    disclosure_cards = []
+    for item in disclosures.get("items") or []:
+        refs = [str(index) for index in range(len(item.get("evidence") or []))]
+        locations = _locators({"evidence": [{"ref": ref, "text": text} for ref, text in
+            zip(refs, item.get("evidence") or [], strict=True)]}, refs)
+        disclosure_cards.append({**item, "locators": locations})
     return {"findings": selected, "risks": compact_risks, "coverage": coverage,
+            "financial_disclosures": {**disclosures, "items": disclosure_cards},
             "counts": counts, "mode": model.get("mode"), "status_overview": editorial.get("status_overview") or [],
             "scope": scope, "sources": model.get("sources") or [],
             "evidence": [{"text": text, "refs": list(dict.fromkeys(refs))} for text, refs in evidence.items()],

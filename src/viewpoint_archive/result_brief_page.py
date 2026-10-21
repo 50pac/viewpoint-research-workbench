@@ -91,6 +91,14 @@ def render_result_brief(snapshot, *, key_prefix=""):
             _show_item(item, key=f"{key}-highlight-{index}")
     else:
         st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
+    disclosures = brief.get("financial_disclosures") or {}
+    if disclosures.get("items"):
+        st.subheader("经营解释与股东回报（原文披露）")
+        st.caption(disclosures["scope"])
+        for index, item in enumerate(disclosures["items"]):
+            _show_item(item, key=f"{key}-financial-disclosure-{index}")
+        if disclosures.get("omitted"):
+            st.caption(f"另有 {disclosures['omitted']} 条相关原文陈述保留在完整附录中。")
     for group_index, group in enumerate(brief["research_groups"]):
         st.subheader(group["title"])
         for index, item in enumerate(group["items"][:4]):

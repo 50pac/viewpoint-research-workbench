@@ -643,9 +643,12 @@ class OnlineAnalysisManager:
                     raise
                 self._event(job, "重试临时下载故障", f"《{candidate.title}》本次下载暂时失败，正在重试（第{attempt + 1}/3次）。")
                 retry_at = min(deadline, time.monotonic() + 0.25 * attempt)
-                while time.monotonic() < retry_at:
+                while True:
                     self._checkpoint(job["id"], deadline)
-                    time.sleep(min(0.05, retry_at - time.monotonic()))
+                    remaining = retry_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.05, remaining))
         raise RuntimeError("原文下载重试未完成")
 
     def _material(self, job, candidate, deadline):

@@ -203,3 +203,35 @@ def test_selection_receipt_uses_original_publication_date_not_platform_date(reso
     plan = job["selection_plans"]["report"]
     assert plan["materials"][0]["published_at"] == "2026-08-18"
     assert job["materials"][0]["candidate"]["published_at"] == "2026-08-20"
+
+
+def test_retry_clock_crossing_during_checkpoint_never_sleeps_negative(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import viewpoint_archive.online_analysis as module
+
+    clock = [10.0]
+    checks, calls, sleeps = [], [], []
+
+    def checkpoint(identifier, deadline):
+        checks.append(identifier)
+        if len(checks) == 3:
+            clock[0] = 10.5  # Archive/cancellation I/O crosses the 250ms backoff.
+        assert clock[0] < deadline
+
+    def download(value, output, **kwargs):
+        calls.append(value.id)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("temporary transport failure")
+        return "saved-original"
+
+    manager = SimpleNamespace(_checkpoint=checkpoint, downloader=download,
+        archive=SimpleNamespace(root=tmp_path), cache_dir=tmp_path,
+        _cancelled=lambda identifier: False, _event=lambda *args: None)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    material = {}
+    result = module.OnlineAnalysisManager._download_with_retry(
+        manager, {"id": "clock-race"}, material, candidate("selected"), 100.0)
+    assert result == "saved-original"
+    assert calls == ["selected", "selected"] and material["download_attempts"] == 2
+    assert sleeps == []

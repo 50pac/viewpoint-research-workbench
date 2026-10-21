@@ -34,11 +34,95 @@ def _identity(document, record):
         "scope": "仅确认用户主体与原件前五页名称及证券代码相符，不等于法律主体或首次公开日独立认证。"}
 
 
-def load_latest_preparation(config: Path, intake_id: str):
+class PreparationRulesChanged(ValueError):
+    """Only a stale rule version permits automatic append-only preparation."""
+
+
+def _preparation_reading(root, record, result):
+    """Read the immutable packet named by this preparation, not a newer pointer."""
+    from .domain import Document, text_digest
+    from .filing_intake import _path
+    from .pdf_reading import ReadingReceipt, load_reading_record, verify_packet
+
+    directory = _path(root, f"outputs/pdf-reading-v2/{record.id}")
+    try:
+        document, receipt = load_reading_record(directory)
+    except (OSError, ValueError, KeyError):
+        document, receipt = None, None
+    if receipt is None or receipt.packet_sha256 != result.reading_packet_sha256:
+        import json
+
+        found = None
+        for path in directory.glob("record-*.json"):
+            raw = path.read_bytes()
+            try:
+                value = json.loads(raw)
+            except ValueError:
+                continue
+            if (value.get("receipt") or {}).get("packet_sha256") != result.reading_packet_sha256:
+                continue
+            if path.name != f"record-{hashlib.sha256(raw).hexdigest()}.json":
+                raise ValueError("准备记录引用的历史阅读记录散列不符")
+            document = Document.model_validate(value["document"])
+            receipt = ReadingReceipt.model_validate(value["receipt"])
+            if (document.sha256 != receipt.source_sha256 or document.text_sha256 != receipt.text_sha256
+                    or text_digest(document.pages) != receipt.text_sha256
+                    or len(document.pages) != receipt.pages):
+                raise ValueError("准备记录引用的历史全文和阅读包不一致")
+            verify_packet(directory, receipt)
+            found = document, receipt
+            break
+        if found is None:
+            raise ValueError("准备记录引用的原始阅读包缺失，未改用较新阅读结果")
+        document, receipt = found
+    if (receipt.source_sha256 != record.source_sha256 or document.meta != record.metadata
+            or receipt.pages != result.reading_pages):
+        raise ValueError("准备记录与阅读包原件、公司、日期或完整页数不一致")
+    return document
+
+
+def load_preparation(config: Path, intake_id: str, sha256: str, *, require_current_rules=False):
+    """Recover one frozen preparation; an old rule never selects a newer result.
+
+    Historical reads verify immutable content, original and reading-packet
+    identity. They preserve old dimension dictionaries without interpreting
+    those dictionaries through a different version of today's binding rules.
+    """
+    from .filing_intake import _root, load_intake
+
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("准备记录散列格式无效")
+    root = _root(config)
+    record = load_intake(config, intake_id)
+    return _load_preparation(root, record, sha256, require_current_rules=require_current_rules)
+
+
+def _load_preparation(root, record, sha256, *, require_current_rules):
+    from .filing_intake import IntakeAnalysis, _path
+    from .financial_dimensions import FinancialDimensions, rules_digest
+
+    intake_id = record.id
+    raw = _path(root, f"outputs/filing-intake-v1/preparations/{intake_id}-{sha256}.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise ValueError("新财报准备记录内容散列不符，已撤下")
+    result = IntakeAnalysis.model_validate_json(raw)
+    if result.intake_id != record.id or result.source_sha256 != record.source_sha256:
+        raise ValueError("准备记录与注册原件不一致")
+    document = _preparation_reading(root, record, result)
+    dimensions = result.dimension_report or {}
+    if dimensions:
+        if dimensions.get("pdf_sha256") != record.source_sha256 or dimensions.get("filing_id") != record.filing_id:
+            raise ValueError("准备金额与原件或期别不一致")
+        if require_current_rules:
+            if dimensions.get("rules_sha256") != rules_digest():
+                raise PreparationRulesChanged("财务规则已更新，请重新准备材料；旧记录仍保留")
+            FinancialDimensions.model_validate(dimensions)
+    return result, sha256, document
+
+
+def load_latest_preparation(config: Path, intake_id: str, *, request_id=None):
     """Recover a compatible immutable preparation after a new browser session."""
     from .filing_intake import IntakeAnalysis, _path, _root, load_intake
-    from .financial_dimensions import FinancialDimensions, rules_digest
-    from .pdf_reading import load_reading_record
 
     root = _root(config)
     record = load_intake(config, intake_id)
@@ -51,23 +135,14 @@ def load_latest_preparation(config: Path, intake_id: str):
         if path.name != f"{intake_id}-{digest}.json":
             raise ValueError("新财报准备记录内容散列不符，已撤下")
         result = IntakeAnalysis.model_validate_json(raw)
-        if result.intake_id != record.id or result.source_sha256 != record.source_sha256:
-            raise ValueError("准备记录与注册原件不一致")
-        document, receipt = load_reading_record(_path(root, f"outputs/pdf-reading-v2/{record.id}"))
-        if receipt.source_sha256 != record.source_sha256 or receipt.packet_sha256 != result.reading_packet_sha256:
-            raise ValueError("准备记录与当前阅读包不一致")
-        if document.meta != record.metadata:
-            raise ValueError("准备阅读包与注册的公司或日期元数据不一致")
-        if result.dimension_report:
-            dimensions = FinancialDimensions.model_validate(result.dimension_report)
-            if dimensions.rules_sha256 != rules_digest():
-                stale = True
-                continue
-            if dimensions.pdf_sha256 != record.source_sha256 or dimensions.filing_id != record.filing_id:
-                raise ValueError("准备金额与原件或期别不一致")
-        return result, digest, document
+        if request_id is not None and result.preparation_request_id != request_id:
+            continue
+        try:
+            return _load_preparation(root, record, digest, require_current_rules=True)
+        except PreparationRulesChanged:
+            stale = True
     if stale:
-        raise ValueError("财务规则已更新，请重新准备材料；旧记录仍保留")
+        raise PreparationRulesChanged("财务规则已更新，请重新准备材料；旧记录仍保留")
     return None
 
 

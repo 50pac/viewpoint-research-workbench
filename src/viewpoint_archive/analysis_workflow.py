@@ -363,7 +363,7 @@ def _financial_document(archive, document, spec, checkpoint):
     filing_id = candidates[0].source.filing_id if len(candidates) == 1 else _infer_filing_id(document, spec["company"])
     result["filing_id"] = filing_id
     from .filing_intake import list_intakes, prepare_intake, register_filing
-    from .prepared_ledger import load_latest_preparation
+    from .prepared_ledger import PreparationRulesChanged, load_latest_preparation
     matches = [r for r in list_intakes(archive.financial_config) if r.source_sha256 == document.sha256
         and r.metadata == document.meta and r.filing_id == filing_id]
     record = matches[0] if matches else register_filing(archive.financial_config, path, document.meta,
@@ -372,21 +372,40 @@ def _financial_document(archive, document, spec, checkpoint):
     checkpoint()
     try:
         loaded = load_latest_preparation(archive.financial_config, record.id)
-    except ValueError:
+    except PreparationRulesChanged:
+        loaded = None
+    except (OSError, ValueError, KeyError) as error:
+        result["issues"].append("原格准备记录的完整性核验未通过，未改用其他记录；原件全文和附注已保留：" + str(error))
+        return result
+    request_id = spec["request_id"]
+    if (loaded and loaded[0].state == "needs_source_binding"
+            and loaded[0].preparation_request_id != request_id):
+        # Explicit new analyses/revisions get one fresh source-binding attempt.
+        # Ordinary result reads never enter this worker or rerun preparation.
         loaded = None
     try:
         preparation = loaded[0] if loaded else prepare_intake(archive.financial_config, record.id,
-            progress=lambda *args, **kwargs: checkpoint())
+            progress=lambda *args, **kwargs: checkpoint(), request_id=request_id)
     except ModelFailure:
         raise
     except (OSError, ValueError, KeyError) as error:
         result["issues"].append("原格准备未完整完成，全文与附注已保留：" + str(error))
         return result
     result["preparation"] = preparation.model_dump(mode="json")
+    from .filing_intake import _encode
+
+    preparation_sha256 = loaded[1] if loaded else hashlib.sha256(_encode(result["preparation"])).hexdigest()
+    result["preparation_proof"] = {"sha256": preparation_sha256,
+        "path": f"outputs/filing-intake-v1/preparations/{record.id}-{preparation_sha256}.json",
+        "reading_packet_sha256": preparation.reading_packet_sha256,
+        "rules_sha256": (preparation.dimension_report or {}).get("rules_sha256", "")}
     result["dimensions"] = preparation.dimension_report or {}
     # The separate intake reading can have a different document ID. Keep note
     # quotes bound to the exact archive version selected by this task.
     result["coverage"] = preparation.coverage
+    result["source_binding"] = _financial_binding_status(preparation, filing_id)
+    if result["source_binding"]["status"] != "ready":
+        result["issues"].append(result["source_binding"]["message"])
     if filing_id is None:
         result["issues"].append("原文身份和报告期间尚未唯一定位，保留全文与附注；没有把中期数据当年度基期。")
     if candidates and spec.get("financial_comparison_type") != "range_analysis":
@@ -401,6 +420,77 @@ def _financial_document(archive, document, spec, checkpoint):
     if not result["analysis"] and result["dimensions"] and filing_id:
         result["analysis"] = _analyze_prepared_dimensions(result, document)
     return result
+
+
+def _financial_binding_status(preparation, filing_id):
+    """Separate saved/full-text originals from usable current statement facts."""
+    from .financial_dimensions import _filing
+
+    dimensions = preparation.dimension_report or {}
+    end = str(_filing(filing_id)[1]) if filing_id else ""
+    values = [value for value in dimensions.get("values", [])
+              if value.get("scope") == "consolidated" and value.get("end") == end]
+    metrics = {value.get("metric") for value in values}
+    missing = []
+    if "total_assets" not in metrics:
+        missing.append("合并资产负债表的期末资产总计")
+    if not metrics & {"revenue", "total_revenue"} or not metrics & {"parent_profit", "consolidated_net_profit"}:
+        missing.append("合并利润表的本期收入与净利润")
+    if "operating_cash_flow" not in metrics:
+        missing.append("合并现金流量表的本期经营现金流量净额")
+    refusals = list(dict.fromkeys(str(reason) for reason in dimensions.get("refusals", []) if reason))
+    omitted = dimensions.get("omitted_candidate_pages") or []
+    failed = not values
+    status = "failed" if failed else "partial" if missing or omitted else "ready"
+    message = ""
+    if status != "ready":
+        message = ("财务原格取证失败" if failed else "财务原格取证部分完成") + "："
+        message += f"已保存并读取{preparation.reading_pages}页原件，当前期间已绑定{len(values)}项合并财务原格；"
+        if missing:
+            message += "尚缺" + "、".join(missing) + "。"
+        if omitted:
+            message += "仍有候选主表页未完成原格捕获：" + "、".join(map(str, omitted)) + "。"
+        if refusals:
+            message += "具体原因：" + "；".join(refusals[:3])
+            if len(refusals) > 3:
+                message += f"；另有{len(refusals) - 3}条原格拒因保留在证据复核。"
+        message += "原件、全文及已定位附注已保留；请在证据复核查看对应页，补充清晰原件或明确期间后创建新的复核修订。"
+    return {"status": status, "current_bound_values": len(values), "missing_primary_facts": missing,
+            "refusals": refusals, "omitted_candidate_pages": list(omitted), "message": message}
+
+
+def verify_preparation_proofs(config, snapshot):
+    """Replay fixed preparation versions only; legacy unpinned rows stay intact."""
+    from .prepared_ledger import load_preparation
+
+    financial = snapshot.get("financial_result") or {}
+    count = 0
+    for row in [*financial.get("reports", []), *financial.get("supporting_reports", [])]:
+        pin = row.get("preparation_proof")
+        if pin is None:
+            continue
+        try:
+            if config is None:
+                raise ValueError("本次财务工作区未配置，无法核验固定准备文件")
+            if not isinstance(pin, dict):
+                raise ValueError("准备引用结构无效")
+            intake_id, sha256 = row["intake_id"], pin["sha256"]
+            expected = f"outputs/filing-intake-v1/preparations/{intake_id}-{sha256}.json"
+            if pin.get("path") != expected:
+                raise ValueError("准备引用路径与材料编号和散列不一致")
+            result, _, _ = load_preparation(config, intake_id, sha256)
+            raw = result.model_dump(mode="json")
+            if raw != row.get("preparation") or result.source_sha256 != row.get("source_sha256"):
+                raise ValueError("准备原件、状态或数值与本次冻结结果不一致")
+            if (result.reading_packet_sha256 != pin.get("reading_packet_sha256")
+                    or (result.dimension_report or {}).get("rules_sha256", "") != pin.get("rules_sha256")):
+                raise ValueError("准备引用的阅读包或规则版本指纹不一致")
+            if (result.dimension_report or {}) != row.get("dimensions", {}):
+                raise ValueError("本次主表原格与固定准备文件不一致")
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ValueError("本次原格准备证明核验失败，未替换历史结果：" + str(error)) from error
+        count += 1
+    return count
 
 
 def _analyze_prepared_dimensions(row, document):

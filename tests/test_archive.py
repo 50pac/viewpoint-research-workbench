@@ -72,8 +72,8 @@ def inputs(archive, tmp_path):
     return ids
 
 
-def finish(archive, run_id):
-    until = time.monotonic() + 15
+def finish(archive, run_id, *, timeout=15):
+    until = time.monotonic() + timeout
     while time.monotonic() < until:
         result = archive.read(run_id)
         if result["status"] not in {"queued", "running"}:

@@ -284,7 +284,10 @@ def test_completed_legacy_financial_worker_finding_rebuilds_proof_and_shares_eig
 
         with monkeypatch.context() as old_contract:
             old_contract.setattr(analysis_workflow, "normalize_spec", legacy_normalize)
-            parent = finish(owner, owner.submit_analysis(selected))
+            # Native PDF preparation completed in 15.937 s on the Windows
+            # audit host. This is only the test's polling allowance; the
+            # workflow's 300 s deadline and shared eight-call budget stay fixed.
+            parent = finish(owner, owner.submit_analysis(selected), timeout=30)
         assert parent["status"] == "completed", parent["errors"]
         assert len(parent["financial_result"]["reports"]) == 2
         assert not parent["financial_result"].get("period_analysis")

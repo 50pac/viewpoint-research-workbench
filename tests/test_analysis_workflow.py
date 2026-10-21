@@ -281,7 +281,15 @@ def test_real_financial_pipeline_and_legacy_index_never_include_internal_receipt
                     "financial_document_ids": [disclosure.id] if mode != "research" else [],
                     "report_document_ids": [row.id for row in reports[index:]] if mode != "financial" else []}
                 result = finish(archive, archive.submit_analysis(selected))
-                assert result["status"] == "completed", result["errors"]
+                if mode == "research":
+                    assert result["status"] == "completed", result["errors"]
+                else:
+                    # This legacy one-page fixture contains only an income
+                    # statement. Its valid comparisons survive, but it cannot
+                    # claim complete balance-sheet and cash-flow analysis.
+                    assert result["status"] == "partial"
+                    assert "合并资产负债表" in " ".join(result["errors"])
+                    assert "合并现金流量表" in " ".join(result["errors"])
                 saved[result["id"]] = result
                 if mode != "research":
                     financial = result["financial_result"]["reports"][0]
@@ -300,7 +308,8 @@ def test_real_financial_pipeline_and_legacy_index_never_include_internal_receipt
             default_timeout=60)
         test.session_state["owner"] = archive
         test.run()
-        assert not test.exception and not test.error
+        assert not test.exception
+        assert all("财务原格取证部分完成" in item.value for item in test.error)
         from viewpoint_archive.workflow_state import DraftStore, scope_key
         store = DraftStore(archive)
         store.save("global", company=paired["company"], mode="comprehensive")
@@ -311,10 +320,12 @@ def test_real_financial_pipeline_and_legacy_index_never_include_internal_receipt
             default_timeout=60)
         full.session_state["owner"] = archive
         full.run()
-        assert not full.exception and not full.error
+        assert not full.exception
+        assert all("财务原格取证部分完成" in item.value for item in full.error)
         assert any(item.value == "本次分析要点" for item in full.subheader)
         full.checkbox(key=paired["id"] + "-full-workpaper").check().run()
-        assert not full.exception and not full.error
+        assert not full.exception
+        assert all("财务原格取证部分完成" in item.value for item in full.error)
         assert any(item.value == "综合结论与交叉验证" for item in full.subheader)
     finally:
         archive.close()

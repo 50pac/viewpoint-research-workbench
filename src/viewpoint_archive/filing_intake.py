@@ -50,6 +50,7 @@ class IntakeAnalysis(Record):
     note_analysis: dict = Field(default_factory=dict)
     coverage: dict
     limitations: tuple[str, ...] = ("上传元数据和日期为用户输入，不自动取得可靠历史资格。",)
+    preparation_request_id: str = Field(default="", exclude_if=lambda value: not value)
 
 
 def _root(config: Path) -> Path:
@@ -224,13 +225,22 @@ def intake_material(config: Path, record: IntakeRecord):
     )
 
 
-def prepare_intake(config: Path, identifier: str, *, progress=None) -> IntakeAnalysis:
+def prepare_intake(config: Path, identifier: str, *, progress=None, request_id="") -> IntakeAnalysis:
     """Read the entire source, then bind supported native statement facts independently."""
     from .financial_dimensions import prepare_dimensions
     from .pdf_reading import prepare_material
 
     root = _root(config)
     record = load_intake(config, identifier)
+    if request_id:
+        from .prepared_ledger import PreparationRulesChanged, load_latest_preparation
+
+        try:
+            existing = load_latest_preparation(config, identifier, request_id=request_id)
+        except PreparationRulesChanged:
+            existing = None
+        if existing is not None:
+            return existing[0]
     reading = _path(root, f"outputs/pdf-reading-v2/{record.id}")
     document, receipt = prepare_material(intake_material(config, record), reading, progress=progress)
     from .financial_notes import analyze_notes
@@ -252,7 +262,7 @@ def prepare_intake(config: Path, identifier: str, *, progress=None) -> IntakeAna
         state="needs_period_confirmation"
         if record.filing_id is None
         else "source_bound_partial"
-        if calculated
+        if dimensions and dimensions.values
         else "needs_source_binding",
         dimension_report=dimensions.model_dump(mode="json") if dimensions else None,
         note_analysis=analyze_notes(document),
@@ -263,6 +273,7 @@ def prepare_intake(config: Path, identifier: str, *, progress=None) -> IntakeAna
             "ocr_pages": receipt.ocr_pages,
             "candidate_pages_omitted": dimensions.omitted_candidate_pages if dimensions else (),
         },
+        preparation_request_id=request_id,
     )
     # Publish a self-contained immutable preparation record; original registration is unchanged.
     content = _encode(result.model_dump(mode="json"))

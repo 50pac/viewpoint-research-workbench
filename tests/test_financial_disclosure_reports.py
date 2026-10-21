@@ -136,6 +136,17 @@ def test_rounded_cash_bridge_retains_precision_qualification_in_report_and_edito
     assert build_result_editorial(sample)["financial_meaning"][0]["category"] == "披露精度容差内一致"
 
 
+def test_business_gap_keeps_source_title_and_physical_page_in_reading_boundary():
+    sample = disclosure_snapshot()
+    report = sample["financial_result"]["reports"][0]
+    sample["sources"][report["document_id"]]["format"] = "pdf"
+    report["business_segments"] = {"gaps": [{"physical_page": 19, "reason": "分类表缺少明确金额单位，未借用其他页单位。"}]}
+    model = build_report_model(sample)
+    boundary = next(item for item in model["notices"] if "分类表缺少" in item)
+    assert "来源：" in boundary and "第 19 页（PDF物理页）" in boundary
+    assert sample["sources"][report["document_id"]]["title"] in boundary
+
+
 def test_workbench_brief_shows_the_qualified_source_section_without_expanding_workpapers():
     from streamlit.testing.v1 import AppTest
     encoded = json.dumps(disclosure_snapshot(), ensure_ascii=True)

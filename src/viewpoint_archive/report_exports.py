@@ -184,7 +184,9 @@ def report_rows(snapshot, *, presentation=False):
                 business.get("scope", ""), kind="financial_interpretation", primary=row.get("conclusion", ""))
         for gap in business.get("gaps", []):
             pages = gap.get("physical_pages") or ([gap["physical_page"]] if gap.get("physical_page") else [])
-            add("范围与未完成事项", "待补充", "业务分类原格缺口", gap.get("reason", ""),
+            location = format_evidence(snapshot, [{"document_id": report.get("document_id"), "physical_page": page} for page in pages])
+            message = gap.get("reason", "") + (" 来源：" + location.replace("\n", "；") if location else "")
+            add("范围与未完成事项", "待补充", "业务分类原格缺口", message,
                 report.get("filing_id", ""), {"document_id": report.get("document_id"), "physical_pages": pages})
         if report.get("business_segment_gap"):
             add("范围与未完成事项", "待补充", "业务分类分析未完成", report["business_segment_gap"])

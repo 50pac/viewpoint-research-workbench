@@ -133,7 +133,7 @@ def _card(key, title, conclusion, meaning, points, calculations, *, category="po
         if point.derived and proof_key not in seen_derivations:
             seen_derivations.add(proof_key)
             derivations.append(_calc(point.formula + "（" + _label(point.metric) + "）", point.amount))
-    return {"id": "operating-context-" + digest, "key": key, "title": title, "category": category,
+    result = {"id": "operating-context-" + digest, "key": key, "title": title, "category": category,
         "conclusion": conclusion, "business_meaning": meaning, "values": [
             {**item.value.model_dump(mode="json"), "document_id": item.document_id} for item in originals],
         "inputs": [item.value.model_dump(mode="json") for item in originals], "evidence": evidence,
@@ -143,6 +143,12 @@ def _card(key, title, conclusion, meaning, points, calculations, *, category="po
         "filing_id": anchor.value.filing_id if anchor else None,
         "pdf_sha256": anchor.value.pdf_sha256 if anchor else None,
         "observation_ids": [item.value.observation_id for item in originals]}
+    if key.startswith("quarter-") and points:
+        end = max(point.end for point in points)
+        periods = {(point.start, point.end) for point in points if point.end == end and point.temporal == "duration"}
+        if len(periods) == 1:
+            result["current_period"] = _period(*next(iter(periods)))
+    return result
 
 
 def _fallback_report(raw):

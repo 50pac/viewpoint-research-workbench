@@ -191,6 +191,9 @@ def test_newest_current_period_and_quarter_margin_use_matched_single_quarters():
     assert "50.00%" in card["conclusion"] and "40.00%" in card["conclusion"]
     assert Decimal(next(c["result"] for c in card["calculations"] if c["formula"] == "本季毛利率－上年同季毛利率")) == 10
     assert card["category"] == "confirmed_change"
+    assert card["current_period"] == "2025年7—9月"
+    assert all(item["current_period"] == "2025年7—9月"
+               for item in result["cards"] if item["key"].startswith("quarter-"))
 
 
 def test_legacy_bound_values_are_revalidated_without_using_cached_math():

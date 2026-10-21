@@ -12,6 +12,12 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
 
+from .financial_applicability import (
+    BANK_METHOD_SOURCES,
+    is_bank_profile,
+    not_applicable,
+    resolve_financial_profile,
+)
 from .financial_dimensions import DimensionValue, _calculation_amount, _filing
 
 METHOD_SOURCES = (
@@ -35,7 +41,7 @@ LABELS = {
 def rules_digest() -> str:
     directory = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in ("financial_interpretation.py", "financial_dimensions.py", "financial_dimensions_words.py",
+    for name in ("financial_interpretation.py", "financial_applicability.py", "financial_dimensions.py", "financial_dimensions_words.py",
                  "_financial_context.py", "_financial_values.py", "_financial_periods.py",
                  "_research_financial.py", "domain.py"):
         digest.update(name.encode())
@@ -168,6 +174,7 @@ def same_disclosure_restated_comparison(values, filing_id, sha):
 class _Report:
     def __init__(self, raw):
         self.raw = raw
+        self.profile = resolve_financial_profile(raw)
         dimensions = raw.get("dimensions") or (raw.get("analysis") or {}).get("dimensions") or {}
         self.filing_id = raw.get("filing_id") or dimensions.get("filing_id")
         self.start, self.end = _filing(self.filing_id or "")
@@ -439,6 +446,9 @@ def _cash_movement_bridge(report):
                       "经营活动仍净流出，现金增加来自投资及汇率等非经营项，不能据此认定经营改善。"))
     else:
         meaning = "本期现金及现金等价物没有净增加；经营、投资、筹资和汇率影响已分别保留，单看某项净流入不能认定整体现金状况改善。"
+    if is_bank_profile(report.profile) and reconciliation_state != "conflict":
+        meaning = ("本项保留现金流四项与现金净增加额的原格勾稽。银行经营现金流还受贷款投放、客户存款及同业往来等业务影响；"
+                   "不以经营现金流相对利润的倍数、同向背离或某项筹资流入单独评价盈利质量和偿债安全，原因须核对银行现金流分项。")
     finding = report.finding("cash_movement_bridge", "现金变动的经营、投资与筹资来源",
         conclusion, meaning, values, [
             _calc("经营现金流＋投资现金流＋筹资现金流＋汇率影响", total, "元"),
@@ -563,6 +573,17 @@ _ANGLES = (("收入与利润的联动", _profit), ("利润的经营现金支持"
            ("毛利率的同期间变化", _gross_margin), ("扣非利润与归母利润的盈利质量对照", _parent_profit_quality))
 
 
+_BANK_NOT_APPLICABLE = {
+    "_gross_margin": ("gross_margin_relationship", "银行营业收入及支出不等同工业销售收入和成本，不按工业毛利率解释。"),
+    "_cash_support": ("cash_profit_support", "银行经营现金流含存贷款、同业等业务变动，不以OCF/利润评价现金含量。"),
+    "_cash_capex": ("cash_investment_cover", "银行OCF减固定资产支出不作为工业现金覆盖、完整自由现金流或可分配现金判断。"),
+    "_working_capital": ("trade_working_capital", "不以贸易应收、存货和应付的工业营运资金模型解释银行核心业务。"),
+    "_liquidity": ("liquidity_composition", "银行流动性按其监管及期限口径分析，不把工业流动/速动比率缺项当风险。"),
+    "_dupont": ("dupont_relationship", "工业销售盈利与资产周转解释不直接用于银行；匹配的ROA/ROE原格和算术另保留。"),
+    "_contract_occupation": ("contract_asset_occupation", "银行核心业务不以工业合同资产与销售应收占用模型判断。"),
+}
+
+
 def build_financial_interpretation(financial_result: dict) -> dict:
     """Return concise conclusions plus grouped gaps without changing input/history.
 
@@ -570,7 +591,7 @@ def build_financial_interpretation(financial_result: dict) -> dict:
     contain a filing_id and its source-bound dimensions.values. Already-written
     dimension conclusions and analysis cards are not used as numerical evidence.
     """
-    conclusions, gaps = [], []
+    conclusions, gaps, inapplicable = [], [], []
     reports = financial_result.get("reports", []) if isinstance(financial_result, dict) else []
     with localcontext(Context(prec=200, rounding=ROUND_HALF_UP)):
         for raw in reports:
@@ -587,8 +608,19 @@ def build_financial_interpretation(financial_result: dict) -> dict:
                     or any(value.metric in _CASH_BRIDGE_METRICS for value in report.values)):
                 optional.append(("现金变动的经营、投资与筹资来源", _cash_movement_bridge))
             for title, operation in (*_ANGLES, *optional):
+                if is_bank_profile(report.profile) and operation.__name__ in _BANK_NOT_APPLICABLE:
+                    key, reason = _BANK_NOT_APPLICABLE[operation.__name__]
+                    inapplicable.append(not_applicable(report.profile, key, title, reason,
+                        document_id=raw.get("document_id"), filing_id=report.filing_id))
+                    continue
                 try:
-                    conclusions.append(operation(report))
+                    finding = operation(report)
+                    if is_bank_profile(report.profile):
+                        finding["limitations"].append("银行行业口径：营业收入及现金流按银行业务定义列示，不直接与工商业毛利和现金含量横比。")
+                        if finding["key"] == "credit_impairment_change":
+                            finding["business_meaning"] = ("列示信用减值损益影响当期利润；银行贷款、金融投资及其他信用敞口须按对应附注分别核查，"
+                                "不由损益金额变化单独确认借款人违约、不良生成或资产质量改善。")
+                    conclusions.append(finding)
                 except _Unavailable as error:
                     unavailable.append({"title": title, "reason": str(error), "missing_evidence": list(error.missing)})
             if unavailable:
@@ -597,6 +629,6 @@ def build_financial_interpretation(financial_result: dict) -> dict:
                     "affected_angles": unavailable,
                     "missing_evidence": list(dict.fromkeys(x for item in unavailable for x in item["missing_evidence"]))})
     return {"schema_version": "financial-interpretation-v1", "rules_sha256": rules_digest(),
-        "conclusions": conclusions, "gaps": gaps, "reports_checked": len(reports),
-        "method_sources": list(METHOD_SOURCES), "project_model_calls": 0,
+        "conclusions": conclusions, "gaps": gaps, "not_applicable": inapplicable, "reports_checked": len(reports),
+        "method_sources": [*METHOD_SOURCES, *(BANK_METHOD_SOURCES if inapplicable else ())], "project_model_calls": 0,
         "scope": "只解释重验通过的原格关系；变化结论与单期事实分别标记，缺口集中展示，不凭缺项生成无结论卡片。"}

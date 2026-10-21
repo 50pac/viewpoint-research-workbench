@@ -16,6 +16,13 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
 
+from .financial_applicability import (
+    BANK_METHOD_SOURCES,
+    combine_financial_profiles,
+    is_bank_profile,
+    not_applicable,
+    unknown_profile,
+)
 from .financial_dimensions import DimensionValue
 from .financial_interpretation import LABELS, _Report, _Unavailable
 
@@ -38,7 +45,7 @@ _BOUNDARY = "仅确认匹配合并范围、币种、期间及调整标记后的�
 def rules_digest():
     digest = hashlib.sha256()
     directory = Path(__file__).parent
-    for name in ("financial_operating_trends.py", "financial_interpretation.py", "financial_dimensions.py",
+    for name in ("financial_operating_trends.py", "financial_interpretation.py", "financial_applicability.py", "financial_dimensions.py",
                  "_financial_values.py"):
         digest.update(name.encode())
         digest.update((directory / name).read_bytes())
@@ -184,6 +191,7 @@ def _fallback_report(raw):
 class _Series:
     def __init__(self, reports, cutoff):
         self.gaps, self.points, self.quarters, self.conflicts = [], {}, {}, set()
+        self.profile, self.not_applicable, profiles = unknown_profile(), [], []
         collected, issuer_codes, ends = {}, set(), []
         for raw in reports:
             try:
@@ -199,6 +207,7 @@ class _Series:
             except (ValueError, TypeError, AttributeError) as error:
                 self.gap("来源与期间", str(error))
                 continue
+            profiles.append(report.profile)
             issuer_codes.add(report.filing_id.split("-")[0])
             ends.append(report.end)
             if report.invalid:
@@ -214,6 +223,7 @@ class _Series:
             self.gap("公司身份", "材料属于不同证券代码，未跨公司拼接经营序列。")
             self.latest = None
             return
+        self.profile = combine_financial_profiles(profiles)
         for key, candidates in sorted(collected.items()):
             signatures = {(v.value.amount_cny, v.value.scope, v.value.currency, v.value.adjustment) for v in candidates}
             if len(signatures) != 1:
@@ -356,6 +366,10 @@ def _quarter_context(series, cards):
                 card = _change(key + metric, _label(metric) + label, base, current, relation, caveat=caveat)
                 if card:
                     cards.append(card)
+    if is_bank_profile(series.profile):
+        series.not_applicable.append(not_applicable(series.profile, "quarter-gross-margin", "最新单季毛利率同比",
+            "银行营业收入与支出不直接对应工业销售收入与销售成本，不按工业毛利率解释。"))
+        return
     revenue = series.quarters.get(("revenue", end.year, quarter))
     cost = series.quarters.get(("cost_of_sales", end.year, quarter))
     old_revenue = series.quarters.get(("revenue", end.year - 1, quarter))
@@ -411,6 +425,10 @@ def _seasonality(series, cards):
 
 
 def _quarter_cash_quality(series, cards):
+    if is_bank_profile(series.profile):
+        series.not_applicable.append(not_applicable(series.profile, "quarter-cash-quality", "最新单季利润与现金支持",
+            "银行存贷款及同业变动进入经营现金流，不以OCF/利润倍数评价单季现金含量；原格及各自同比仍保留。"))
+        return
     end = series.latest
     quarter = (end.month + 2) // 3
     profit = series.quarters.get(("consolidated_net_profit", end.year, quarter))
@@ -460,6 +478,9 @@ def _quarter_profit_cash_direction(series, cards):
     meaning = ("利润与经营现金流同比方向背离，需结合应收、存货、税费和付款节奏验证现金转化原因。" if pd * cd < 0
                else "利润与经营现金流同比同向变化，可结合营运资金继续判断现金转化；同向不代表现金充裕或盈利可持续。" if pd and cd
                else "利润与经营现金流的同比变动幅度不同，需结合营运资金和收付款节奏解释。")
+    if is_bank_profile(series.profile):
+        meaning = ("本项分别列示同季度利润与经营现金流的变动。银行经营现金流受贷款投放、客户存款及同业往来等业务影响；"
+                   "不能据两者同向或背离判断盈利现金转化质量，原因仍须对应银行现金流分项。")
     card = _card("quarter-profit-cash-direction", "最新单季盈利与现金流的同比对照", text, meaning,
         (old_profit, profit, old_cash, cash), calculations,
         category="confirmed_change" if pd or cd else "unchanged",
@@ -500,5 +521,6 @@ def analyze_operating_trends(reports, cutoff, *, policy="annual_interim") -> dic
         return {"schema_version": "financial-operating-trends-v1", "policy": policy, "cutoff": str(cutoff),
             "rules_sha256": rules_digest(),
             "cards": cards, "quarterly_series": quarterly, "gaps": series.gaps,
-            "method_sources": list(METHOD_SOURCES), "project_model_calls": 0,
+            "analysis_profile": series.profile, "not_applicable": series.not_applicable,
+            "method_sources": [*METHOD_SOURCES, *(BANK_METHOD_SOURCES if is_bank_profile(series.profile) else ())], "project_model_calls": 0,
             "scope": "以已选原件的合并报表原格推导累计同比、单季变化、年末余额、收入分布与滚动十二个月；未将全年与中期直接作增速比较，也未生成年度预测。"}

@@ -462,7 +462,7 @@ def _credit_impairment(report):
     values = report.join([("credit_impairment", "current"), ("credit_impairment", "prior")])
     for value in values:
         labels = "".join(piece.exact_text for piece in value.evidence if piece.role == "label")
-        compact = "".join(labels.split()).replace("−", "-").replace("－", "-")
+        compact = "".join(labels.split()).translate(str.maketrans({"−": "-", "－": "-", "—": "-", "–": "-"}))
         if not any(marker in compact for marker in ('损失以“-”', '损失以"-"', "损失以负数")):
             raise _Unavailable("信用减值损益的正负号含义尚未由原行限定词证明。")
     current, prior = [v.amount_cny for v in values]

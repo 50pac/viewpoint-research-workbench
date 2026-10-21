@@ -53,9 +53,10 @@ def test_missing_cells_form_one_gap_summary_but_preserve_available_relationships
     assert not any(row["category"] == "possible_change" for row in result["conclusions"])
 
 
-def test_contract_and_impairment_relationships_require_bound_cells_and_sign_qualifier(tmp_path):
+@pytest.mark.parametrize("sign", ["负数", "“－”号", "“—”号"])
+def test_contract_and_impairment_relationships_require_bound_cells_and_sign_qualifier(tmp_path, sign):
     data = bundle(report(tmp_path, contract_row=("合同资产", "200", "100"),
-                         impairment_row=("信用减值损失（损失以负数填列）", "-30", "5")))
+                         impairment_row=(f"信用减值损失（损失以{sign}填列）", "-30", "5")))
     before = copy.deepcopy(data)
     result = by_key(build_financial_interpretation(data))
     contracts = result["contract_asset_occupation"]

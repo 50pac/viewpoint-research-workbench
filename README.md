@@ -49,7 +49,7 @@
 
 报告期与发布日期分别显示，系统根据原格期间组织可比对照、季度及经营关系；不将全年与半年累计金额直接计算同比。综合分析同时选择财报和研报，纯多份财报在财报分析完成；旧任务兼容读取。
 
-2026-10-20 的结果整理当时保留铜陵有色2份、海尔智家3份、美的集团3份代表结果及必要父修订；后续新分析和修订继续留存，不自动按名额删除。规则见[瘦身计划](docs/cleanup-plan_20261020.txt)。当前包含联网修复验收记录的运行资料使用[联网修复完整快照](https://github.com/50pac/viewpoint-research-workbench/releases/tag/online-material-recovery-20261021)恢复；此前的[瘦身验收预发布](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)继续保留。快照内的源码副本不覆盖当前 Git 源码。减量前归档保存 Git 版本，运行资料和数据库仍需对应的私有 Release 快照；独立运行的另一台设备不会自动合并或覆盖其 SQLite。
+2026-10-20 的结果整理当时保留铜陵有色2份、海尔智家3份、美的集团3份代表结果及必要父修订；后续新分析和修订继续留存，不自动按名额删除。规则见[瘦身计划](docs/cleanup-plan_20261020.txt)。当前财报识别修复与北新路桥历史修订使用[财报修复完整快照](https://github.com/50pac/viewpoint-research-workbench/releases/tag/financial-binding-recovery-20261021)恢复，验收见[财报修复说明](docs/beixin-financial-recovery_20261021.html)。此前的[联网修复快照](https://github.com/50pac/viewpoint-research-workbench/releases/tag/online-material-recovery-20261021)与[瘦身验收预发布](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)继续保留。快照内的源码副本不覆盖当前 Git 源码。减量前归档保存 Git 版本，运行资料和数据库仍需对应的私有 Release 快照；独立运行的另一台设备不会自动合并或覆盖其 SQLite。
 
 本轮[联网恢复验收](docs/online-recovery_20261021.html)记录真实取材、模型分析、生产失败任务恢复、原格核对和剩余覆盖范围。
 
@@ -80,8 +80,8 @@ py -3.12 -m venv .venv
 首次恢复请使用尚未开始导入或分析的新克隆目录。将下面的路径替换成已下载的 ZIP 所在位置：
 
 ```powershell
-.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-runtime-online-20261021.zip" --project . --verify-only
-.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-runtime-online-20261021.zip" --project .
+.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-runtime-financial-20261021.zip" --project . --verify-only
+.venv\Scripts\python.exe scripts\restore_runtime_snapshot.py "D:\Downloads\workbench-runtime-financial-20261021.zip" --project .
 ```
 
 恢复工具按内部清单逐项校验，只恢复 `channel=runtime` 的资料和结果；源码使用当前 Git 版本。完全相同的现有文件会跳过，已有但内容不同的文件会拒绝覆盖。遇到冲突请先保留两边资料并按[协作说明](docs/collaboration.md)处理，不合并或覆盖正在使用的数据库。

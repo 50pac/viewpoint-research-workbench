@@ -84,7 +84,7 @@ Git 同步不是实时共同编辑：另一台设备必须先取得最新 `main`
 
 另一台设备先保留当前未提交改动，再获取远端、切换 `main` 并安全拉取最新版本；若发生分叉，保留双方提交并审查合并，不强制覆盖。随后按主支同步流程检查，在无运行任务时重启工作台。今后默认共同开发与问题检查以 `origin/main` 为准，临时工作分支完成后经检查集成回主支。
 
-归档分支保存源码和 Git 历史，原件及数据库依照相应私有 Release 快照恢复。主支集成时的瘦身运行资料保留在 [maintenance-slim-20261020](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)；其后完成联网修复、生产任务恢复及余额防护验收的完整资料见 [online-material-recovery-20261021](https://github.com/50pac/viewpoint-research-workbench/releases/tag/online-material-recovery-20261021)。按清单只恢复运行资料，不用快照内的旧源码覆盖最新主支。分支调整本身没有清理生产数据；后续新结果和修订保留各自历史，不合并两台设备的 SQLite。
+归档分支保存源码和 Git 历史，原件及数据库依照相应私有 Release 快照恢复。主支集成时的瘦身运行资料保留在 [maintenance-slim-20261020](https://github.com/50pac/viewpoint-research-workbench/releases/tag/maintenance-slim-20261020)；其后完成联网修复、生产任务恢复及余额防护验收的完整资料见 [online-material-recovery-20261021](https://github.com/50pac/viewpoint-research-workbench/releases/tag/online-material-recovery-20261021)。本轮财报原格识别、真实完成状态和北新路桥复核修订资料见 [financial-binding-recovery-20261021](https://github.com/50pac/viewpoint-research-workbench/releases/tag/financial-binding-recovery-20261021)，验收明细见 [财报修复说明](beixin-financial-recovery_20261021.html)。按清单只恢复运行资料，不用快照内的旧源码覆盖最新主支。分支调整本身没有清理生产数据；后续新结果和修订保留各自历史，不合并两台设备的 SQLite。
 
 ## 资料库不能直接双机同步写入
 

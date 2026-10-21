@@ -1,0 +1,603 @@
+{
+  "schema_version": "financial-recovery-acceptance-v1",
+  "date": "2026-10-21",
+  "source_revision_at_acceptance": "8ffe6c1fab2ac8e2eaad127e33dc35e7c12404ce",
+  "scope": "北新原件财务识别、完成状态、历史证据、附注与成稿质量修复，非全版式全维度覆盖声明。",
+  "production": {
+    "run_id": "3724abd7a8674d38817548da56f64fd9",
+    "parent": "b462ed327d4041ffb798ac467a3cd7fd",
+    "version": 3,
+    "status": "completed",
+    "errors": [],
+    "elapsed_seconds": 49.719,
+    "old_snapshot_sha256_unchanged": "56cb6773afb107fc2ed52ef9f8d98c7e58f54342c4a02f6954f7953f8df6b506",
+    "new_snapshot_sha256": "4a34d61e5f85c4163c4bf2e3bb46689659441ef3f6ba09f32ff364c1c33b4279",
+    "source_ids_unchanged": true,
+    "all_bound_values_match_independent_run": true,
+    "reports": [
+      {
+        "filing_id": "002307-2026Q1",
+        "bound_values": 68,
+        "coverage": {
+          "bound_values": 68,
+          "calculated_dimensions": 12,
+          "candidate_pages_omitted": [],
+          "dimension_gaps": 5,
+          "ocr_pages": []
+        },
+        "source_binding": {
+          "current_bound_values": 34,
+          "message": "",
+          "missing_primary_facts": [],
+          "omitted_candidate_pages": [],
+          "refusals": [
+            "第4页季度金额未绑定：财务金额原格为空，未补零",
+            "第5页季度金额未绑定：财务金额原格为空，未补零",
+            "币种按A股中文季度报告的‘元’披露口径识别；原表未单列币种声明，未据此证明汇率或外币折算。"
+          ],
+          "status": "ready"
+        },
+        "preparation_proof": {
+          "path": "outputs/filing-intake-v1/preparations/intake-8f60e8ecba25c82257a92713432d08473a16072d87801a1c091793b7c38025b9-4dd8717fb594f3c5c838dcebdbb6dd93bcc8ea9501163456ff8b2b2877796c6d.json",
+          "reading_packet_sha256": "403003e78a4a58f5c2899204e63a1d731a701eb5a93c278f3a7ab330aa156b25",
+          "rules_sha256": "15a9adbe8e4a857dd3e02cbca671ee4ebef9a99d8740520c35c43d1556be2996",
+          "sha256": "4dd8717fb594f3c5c838dcebdbb6dd93bcc8ea9501163456ff8b2b2877796c6d"
+        },
+        "same_values_as_independently_checked_run": true
+      },
+      {
+        "filing_id": "002307-2026H1",
+        "bound_values": 72,
+        "coverage": {
+          "bound_values": 72,
+          "calculated_dimensions": 12,
+          "candidate_pages_omitted": [],
+          "dimension_gaps": 5,
+          "ocr_pages": []
+        },
+        "source_binding": {
+          "current_bound_values": 36,
+          "message": "",
+          "missing_primary_facts": [],
+          "omitted_candidate_pages": [],
+          "refusals": [
+            "第86页 2、母公司资产负债表：主表缺少唯一明确的人民币单位或期间",
+            "第91页 4、母公司利润表：主表缺少唯一明确的人民币单位或期间",
+            "第93页 6、母公司现金流量表：主表缺少唯一明确的人民币单位或期间",
+            "第86页半年度原格未绑定：财务金额原格为空，未补零"
+          ],
+          "status": "ready"
+        },
+        "preparation_proof": {
+          "path": "outputs/filing-intake-v1/preparations/intake-84ae5f2da65698a4392a365b88ff12f92536a74da12371d86e463f0f73389016-dd2fee92fd6c5dcee6c23fafe68f1dfc9a5469dfbfa776cf65feb13e886f6dc6.json",
+          "reading_packet_sha256": "13142eba27d84b8a28bb98f918a8c35ab5ada9deb80775f4840a59b62143fdc4",
+          "rules_sha256": "15a9adbe8e4a857dd3e02cbca671ee4ebef9a99d8740520c35c43d1556be2996",
+          "sha256": "dd2fee92fd6c5dcee6c23fafe68f1dfc9a5469dfbfa776cf65feb13e886f6dc6"
+        },
+        "same_values_as_independently_checked_run": true
+      }
+    ],
+    "model_new_attempts": 0,
+    "budget_used": 0,
+    "reading_counts": {
+      "current_actual": 4,
+      "current_forecast": 0,
+      "current_judgment": 0,
+      "historical": 16,
+      "derived": 28,
+      "unresolved": 25,
+      "reconciliation": 0,
+      "legacy_observation": 0,
+      "reported_disclosure": 0,
+      "core_total": 4,
+      "duplicate_corroborations": 24,
+      "text_repetitions": 0,
+      "target_period": "2026H1",
+      "scope": "独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、同事实重复记录及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。"
+    },
+    "record_counts": {
+      "analytical_rows": 108,
+      "working_rows": 98,
+      "note_rows": 95,
+      "evidence_gaps": 14
+    },
+    "reading_findings": [
+      {
+        "title": "扣非归母净利润同比变化",
+        "category": "已确认变化"
+      },
+      {
+        "title": "经营活动现金流量净额同比变化",
+        "category": "已确认变化"
+      },
+      {
+        "title": "营业收入同比变化",
+        "category": "已确认变化"
+      },
+      {
+        "title": "归母净利润同比变化",
+        "category": "已确认变化"
+      },
+      {
+        "title": "应收账款与合同资产的资金占用",
+        "category": "已确认变化"
+      },
+      {
+        "title": "信用减值损益的同期间变化",
+        "category": "已确认变化"
+      },
+      {
+        "title": "毛利率的同期间变化",
+        "category": "已确认变化"
+      },
+      {
+        "title": "经营活动现金流量净额最新单季环比",
+        "category": "已确认变化"
+      },
+      {
+        "title": "营业收入最新单季环比",
+        "category": "已确认变化"
+      },
+      {
+        "title": "归母净利润最新单季环比",
+        "category": "已确认变化"
+      }
+    ],
+    "pdf": {
+      "path": "outputs\\beixin-financial-recovery-20261021\\北新路桥_财报分析_修复版_v3_阅读版.pdf",
+      "pages": 4,
+      "bytes": 265343,
+      "sha256": "35790a3c11c83549dcaa73a11b9deb83f2d74d0419f9b6b026935024098477df"
+    },
+    "full_reading_packets_preserved": true,
+    "replay_equal": true
+  },
+  "original_cell_group_checks": {
+    "source_group_checks": [
+      {
+        "index": 1,
+        "label": "收入及同比基期",
+        "document": "H1",
+        "physical_page": 89,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "4,497,262,811.88",
+          "4,956,301,637.75"
+        ],
+        "bound_values_found": [
+          "4,497,262,811.88",
+          "4,956,301,637.75"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 2,
+        "label": "归母及合并净利润",
+        "document": "H1",
+        "physical_page": 90,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "-258,146,446.49",
+          "-80,912,719.06",
+          "-278,858,101.25",
+          "-84,266,238.40"
+        ],
+        "bound_values_found": [
+          "-258,146,446.49",
+          "-80,912,719.06",
+          "-278,858,101.25",
+          "-84,266,238.40"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 3,
+        "label": "扣非归母及上年同期",
+        "document": "H1",
+        "physical_page": 8,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "-265,763,750.38",
+          "-84,110,290.08"
+        ],
+        "bound_values_found": [
+          "-265,763,750.38",
+          "-84,110,290.08"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 4,
+        "label": "合并经营现金净额",
+        "document": "H1",
+        "physical_page": 93,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "-964,083,828.97",
+          "274,560,979.75"
+        ],
+        "bound_values_found": [
+          "-964,083,828.97",
+          "274,560,979.75"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 5,
+        "label": "一季度收入/归母/扣非/现金流",
+        "document": "Q1",
+        "physical_page": 2,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "1,761,893,017.98",
+          "1,614,063,084.64",
+          "-61,691,211.33",
+          "-68,496,338.02",
+          "-63,026,388.74",
+          "-71,281,265.75",
+          "-1,192,977,883.63",
+          "-443,975,048.27"
+        ],
+        "bound_values_found": [
+          "1,761,893,017.98",
+          "1,614,063,084.64",
+          "-61,691,211.33",
+          "-68,496,338.02",
+          "-63,026,388.74",
+          "-71,281,265.75",
+          "-1,192,977,883.63",
+          "-443,975,048.27"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 6,
+        "label": "流动资产及期初",
+        "document": "H1",
+        "physical_page": 84,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "15,560,408,962.64",
+          "15,501,918,311.15"
+        ],
+        "bound_values_found": [
+          "15,560,408,962.64",
+          "15,501,918,311.15"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 7,
+        "label": "流动负债/总负债/总权益",
+        "document": "H1",
+        "physical_page": 86,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "15,165,139,440.37",
+          "15,032,029,980.67",
+          "52,619,763,261.71",
+          "51,652,521,005.98",
+          "7,801,647,004.64"
+        ],
+        "bound_values_found": [
+          "15,165,139,440.37",
+          "15,032,029,980.67",
+          "52,619,763,261.71",
+          "51,652,521,005.98",
+          "7,801,647,004.64"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 8,
+        "label": "总资产",
+        "document": "H1",
+        "physical_page": 85,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "60,421,410,266.35",
+          "59,761,352,526.77"
+        ],
+        "bound_values_found": [
+          "60,421,410,266.35",
+          "59,761,352,526.77"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 9,
+        "label": "应收账款及合同资产期末期初",
+        "document": "H1",
+        "physical_page": 84,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "2,109,384,559.22",
+          "2,442,517,030.42",
+          "4,576,271,043.43",
+          "2,809,347,039.46"
+        ],
+        "bound_values_found": [
+          "2,109,384,559.22",
+          "2,442,517,030.42",
+          "4,576,271,043.43",
+          "2,809,347,039.46"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 10,
+        "label": "财务费用/利息费用/信用减值",
+        "document": "H1",
+        "physical_page": 89,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "514,643,202.12",
+          "524,224,303.40",
+          "-159,945,269.20",
+          "14,356,347.04"
+        ],
+        "bound_values_found": [
+          "514,643,202.12",
+          "524,224,303.40",
+          "-159,945,269.20",
+          "14,356,347.04"
+        ],
+        "assessment": "all_expected_main_statement_amounts_bound",
+        "passed": true
+      },
+      {
+        "index": 11,
+        "label": "其他应收款信用减值损益",
+        "document": "H1",
+        "physical_page": 162,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "-128,068,119.68",
+          "58,622,254.28"
+        ],
+        "bound_values_found": [],
+        "assessment": "original_preserved_but_note_amount_or_company_reported_ratio_not_promoted_to_verified_calculation",
+        "passed": true
+      },
+      {
+        "index": 12,
+        "label": "母公司经营现金流仅用于主体区别，不能混入合并",
+        "document": "H1",
+        "physical_page": 94,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "436,277,311.25",
+          "16,862,554.70"
+        ],
+        "bound_values_found": [],
+        "assessment": "parent_company_cash_flow_not_imported_into_consolidated_facts",
+        "passed": true
+      },
+      {
+        "index": 13,
+        "label": "期末现金余额仅用于存量核对，不能当流量差分",
+        "document": "H1",
+        "physical_page": 93,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "3,422,194,558.91",
+          "4,461,501,409.32"
+        ],
+        "bound_values_found": [
+          "3,422,194,558.91"
+        ],
+        "assessment": "closing_cash_preserved_without_quarterly_flow_derivation; second audited number is the opening cash row",
+        "passed": true
+      },
+      {
+        "index": 14,
+        "label": "受限货币资金",
+        "document": "H1",
+        "physical_page": 133,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "572,568,416.58"
+        ],
+        "bound_values_found": [],
+        "assessment": "original_preserved_but_note_amount_or_company_reported_ratio_not_promoted_to_verified_calculation",
+        "passed": true
+      },
+      {
+        "index": 15,
+        "label": "债务到期明细",
+        "document": "H1",
+        "physical_page": 155,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "1,925,145,773.48",
+          "999,193,016.62",
+          "32,591,917.79"
+        ],
+        "bound_values_found": [],
+        "assessment": "original_preserved_but_note_amount_or_company_reported_ratio_not_promoted_to_verified_calculation",
+        "passed": true
+      },
+      {
+        "index": 16,
+        "label": "公司披露利息保障比率",
+        "document": "H1",
+        "physical_page": 83,
+        "original_text_check_passed": true,
+        "expected_values": [
+          "87.09%",
+          "0.430848",
+          "0.903017",
+          "0.697348",
+          "1.105313"
+        ],
+        "bound_values_found": [],
+        "assessment": "original_preserved_but_note_amount_or_company_reported_ratio_not_promoted_to_verified_calculation",
+        "passed": true
+      }
+    ],
+    "quarter_checks": [
+      {
+        "name": "Q2_revenue_yuan",
+        "expected": "2735369793.90",
+        "actual": "2735369793.90",
+        "passed": true
+      },
+      {
+        "name": "Q2_prior_revenue_yuan",
+        "expected": "3342238553.11",
+        "actual": "3342238553.11",
+        "passed": true
+      },
+      {
+        "name": "Q2_parent_profit_yuan",
+        "expected": "-196455235.16",
+        "actual": "-196455235.16",
+        "passed": true
+      },
+      {
+        "name": "Q2_prior_parent_profit_yuan",
+        "expected": "-12416381.04",
+        "actual": "-12416381.04",
+        "passed": true
+      },
+      {
+        "name": "Q2_ex_nonrecurring_parent_profit_yuan",
+        "expected": "-202737361.64",
+        "actual": "-202737361.64",
+        "passed": true
+      },
+      {
+        "name": "Q2_operating_cash_flow_yuan",
+        "expected": "228894054.66",
+        "actual": "228894054.66",
+        "passed": true
+      },
+      {
+        "name": "Q2_prior_operating_cash_flow_yuan",
+        "expected": "718536028.02",
+        "actual": "718536028.02",
+        "passed": true
+      }
+    ],
+    "dimension_checks": [
+      {
+        "name": "H1_current_ratio",
+        "expected": "1.026064351325236228095616020",
+        "actual": "1.02606435132523622809561601997407167082464976542245889080949",
+        "passed": true
+      },
+      {
+        "name": "H1_liabilities_assets_percent",
+        "expected": "87.08794288274845643588834865",
+        "actual": "87.0879428827484564358883486549078933405440655679185264955733",
+        "passed": true
+      },
+      {
+        "name": "H1_balance_identity_residual_yuan",
+        "expected": "0.00",
+        "actual": "0.00",
+        "passed": true
+      },
+      {
+        "name": "H1_cash_after_capex_yuan",
+        "expected": "-1308667918.11",
+        "actual": "-1308667918.11",
+        "passed": true
+      }
+    ],
+    "all_original_group_values_checked": true,
+    "all_main_statement_group_values_correctly_bound": true,
+    "parent_and_balance_scope_protections_passed": true,
+    "all_quarter_calculations_passed": true,
+    "all_checked_dimension_calculations_passed": true,
+    "retained_limitations": [
+      "Four independent audit groups concern note subitems or company-disclosed ratios, not newly certified calculator facts.",
+      "2026 opening cash 4,461,501,409.32 is not the 2025 H1 ending comparative cash; no stock is differenced into a quarter flow.",
+      "No claim that all note tables or all financial research dimensions are fully covered."
+    ]
+  },
+  "fixes": [
+    "编号标题、明确日期和人民币政策采用独立版本的原格证明；旧证明继续回放，冲突不绕过。",
+    "零绑定和关键主表缺失不再误报完整完成；常规空格和非关键指标缺项不整体否定有效主表。",
+    "显式修订追加不可变准备记录，固定原件、阅读包、规则与准备指纹；刷新不重复分析，损坏引用明确拒绝。",
+    "附注政策、条件句、持续经营利润表标签及扁平表格不冒充已发生风险；真实不利披露完整保留。",
+    "缺项不计为独立发现；同原格投影标为同事实重复记录；阅读版优先不同经营角度，保留完整证据附录。"
+  ],
+  "regression": {
+    "all_existing_values_and_dimension_results_preserved": true,
+    "companies": [
+      {
+        "company": "铜陵有色",
+        "filing_id": "000630-2026H1",
+        "source_sha256": "05b9922a4f17ce082c8e3e32faf4ddd7d201a52b4f3ca78ebfe43737e10f8ca5",
+        "before_value_count": 62,
+        "after_value_count": 70,
+        "before_calculated_dimensions": 14,
+        "after_calculated_dimensions": 14,
+        "all_previous_contextual_amounts_preserved": true,
+        "previous_dimension_status_results_unchanged": true
+      },
+      {
+        "company": "海尔智家",
+        "filing_id": "600690-2026H1",
+        "source_sha256": "fe5814830fac441f9f71b77472c1090ee451d2cf411ad3ce0da469ffb898ed97",
+        "before_value_count": 111,
+        "after_value_count": 127,
+        "before_calculated_dimensions": 12,
+        "after_calculated_dimensions": 12,
+        "all_previous_contextual_amounts_preserved": true,
+        "previous_dimension_status_results_unchanged": true
+      },
+      {
+        "company": "美的集团",
+        "filing_id": "000333-2026H1",
+        "source_sha256": "576dd80e353e53296a800b03e9889a9cbb2e8b91fa2ab3c1dace7c10159179b8",
+        "before_value_count": 0,
+        "after_value_count": 0,
+        "before_calculated_dimensions": 0,
+        "after_calculated_dimensions": 0,
+        "all_previous_contextual_amounts_preserved": true,
+        "previous_dimension_status_results_unchanged": true
+      }
+    ]
+  },
+  "tests": {
+    "quarter_and_generic": "63 passed",
+    "annual_and_summary": "58 passed",
+    "halfyear": "48 passed",
+    "root_analysis_and_exports": "120 passed",
+    "workflow_history_preparation": "84/85 initially; final failing fixture passed follow-up",
+    "workflow_final_followup": "2 passed",
+    "editorial_final": "56 passed",
+    "readonly_final": "4 passed",
+    "impairment_final": "26 passed",
+    "interpretation": "套件有重叠，不相加为准确率。旧收入单表样本现诚实标部分完成；测试等待变化不修改300秒业务时限和八次模型预算。"
+  },
+  "remaining_limits": [
+    "北新两份财报各17项维度中12项可算、2项因非正分母不可比、3项仍需债务明细或采购额证据；未用零填补。",
+    "部分附注表格只保留原文、定位和线索，不等于完成了逐列结构化核验。",
+    "美的2026H1四列无框线主表本轮仍未识别：旧0值、新0值，不能称已完整分析。",
+    "Q1与H1两份材料不能证明多年季节性；没有拼造滚动年度或全年预测。",
+    "本轮为财报确定性分析验收，未重新运行真实模型研报或综合分析，也不宣称全图核验通过。"
+  ],
+  "pdf_visual_review": {
+    "pages_checked": 4,
+    "overflow_observed": false,
+    "flat_note_tables_removed_from_reading_brief": true,
+    "distinct_contract_impairment_margin_angles_visible": true
+  },
+  "runtime_release": {
+    "tag": "financial-binding-recovery-20261021",
+    "url": "https://github.com/50pac/viewpoint-research-workbench/releases/tag/financial-binding-recovery-20261021",
+    "policy": "完整私有运行资料，SQLite一致备份、逐文件清单和分卷指纹核验后发布；不合并两台设备的独立数据库。"
+  }
+}

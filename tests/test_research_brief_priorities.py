@@ -71,6 +71,18 @@ def test_forecast_disagreements_precede_unsourced_checklists_without_promoting_a
     assert snapshot == before
 
 
+def test_selected_institution_disagreements_are_indexed_in_gaps_without_reprinting_six_full_conclusions():
+    snapshot = research_snapshot()
+    before = deepcopy(snapshot)
+    brief = build_reading_brief(build_report_model(snapshot))
+    core_text = {card["text"] for card in brief["findings"]}
+    assert len(core_text) == 6
+    assert not any(risk["text"] in core_text for risk in brief["risks"])
+    index = [risk for risk in brief["risks"] if risk["title"] == "已列示的机构分歧"]
+    assert len(index) == 1 and len(index[0]["refs"]) == 6
+    assert len(report_rows(snapshot)) == 8 and snapshot == before
+
+
 def test_metrics_require_located_multi_institution_groups_and_exact_duplicates_count_once():
     snapshot = research_snapshot()
     synthesis = snapshot["research_synthesis"]

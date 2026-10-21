@@ -171,6 +171,10 @@ def build_reading_brief(model):
 
     for row in all_rows:
         if row.get("category") in {"有冲突", "机构分歧", "原文披露不利事项"}:
+            if row.get("category") == "机构分歧" and row.get("ref") in selected_refs:
+                risk("已列示的机构分歧", "这些机构分歧已在上方核心结论逐项列明；本节保留关联索引，完整金额、原文与证据可随条复核。",
+                     [row["ref"]])
+                continue
             # Select the complete analytical conclusion.  A source paragraph is
             # not rewritten into a shorter apparently verbatim quotation.
             note = row.get("module") == "附注分析"

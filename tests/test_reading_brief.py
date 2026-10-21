@@ -63,6 +63,28 @@ def test_all_real_conflicts_survive_even_when_there_are_more_than_ten():
     assert sum(item["title"].startswith("实质分歧") for item in brief["risks"]) == 15
 
 
+def test_reading_groups_repeated_scope_and_image_gaps_but_keeps_all_affected_pages():
+    source = {"editorial": {}, "sections": [], "notices": [
+        "资料范围与自动对照：已读取三份财报。", "年报（按报告期从早到晚）：原文。",
+        "财报分析：合并利润表尚未完成。", "合并利润表尚未完成。",
+        "S01 原件解析缺口：物理页 3：图片区域尚未OCR。", "S01 原件解析缺口：物理页 7：图片区域尚未OCR。"]}
+    before = deepcopy(source)
+    risks = build_reading_brief(source)["risks"]
+    assert len(risks) == 2
+    assert sum(item["text"] == "合并利润表尚未完成。" for item in risks) == 1
+    assert any("物理页 3、7" in item["text"] for item in risks)
+    assert source == before
+
+
+def test_policy_impairment_language_is_not_displayed_as_an_actual_adverse_event():
+    rows = [{"ref": "P1", "module": "附注分析", "category": "原文事项陈述", "topic": "减值政策",
+             "conclusion": "具体会计政策和会计估计提示：本期采用的会计处理方法包括计提存货减值。"},
+            {"ref": "A1", "module": "附注分析", "category": "原文事项陈述", "topic": "减值变动",
+             "conclusion": "信用减值损失变动原因说明：主要为本期应收账款增加导致坏账准备计提增加所致。"}]
+    risks = build_reading_brief({"editorial": {}, "sections": [{"rows": rows}]})["risks"]
+    assert len(risks) == 1 and "变动原因说明" in risks[0]["text"]
+
+
 def test_financial_reading_prefers_distinct_operating_angles_to_repeated_cumulative_cards():
     core = [{"ref": f"C{i}", "title": title, "text": title, "target_scope": "current_actual"}
             for i, title in enumerate(("收入同比", "归母同比", "扣非同比", "经营现金同比"))]

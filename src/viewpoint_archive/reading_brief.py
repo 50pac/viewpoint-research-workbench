@@ -167,13 +167,20 @@ def build_reading_brief(model):
                  [row.get("ref")], verbatim=note)
         elif row.get("module") == "附注分析" and row.get("category") == "原文事项陈述":
             text = row.get("conclusion") or ""
-            if re.search(r"计提|受限|受限制|未决诉讼|债务逾期|违约|重大不确定性", text):
+            # A policy defining when impairment is recognised is not an
+            # adverse event. Retain every original in the full appendix.
+            event = re.search(r"(?:本期|本年|报告期内|期末|截至)[^。；;]{0,100}(?:计提|受限|受限制|未决诉讼|债务逾期|违约|重大不确定性)|(?:信用减值损失|资产减值损失)变动原因说明", text)
+            policy = re.search(r"具体会计政策和会计估计提示|会计处理方法|减值测试方法|可变现净值的确定依据", text)
+            if event and not policy:
                 risk("附注原文事项（尚非独立核实）", text, [row.get("ref")], verbatim=True)
         elif str(row.get("conclusion") or "").startswith(("来源版本差异待核。", "图表仍有具体未核范围。")):
             risk(row.get("topic") or "图表未核范围", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
         elif row.get("module") == "历史财务分析" and row.get("category") != "原记录列示观察":
             risk(row.get("topic") or "历史分析依据待补", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
     for notice in model.get("notices") or []:
+        if notice.startswith(("资料范围与自动对照：", "年报（按报告期", "季度及中期财报（按报告期",
+                              "期间经营分析口径：", "按已选日期范围组织财报分析：")):
+            continue  # Already represented by source selection and reading scope.
         risk("本次分析边界", notice)
     for question in editorial.get("questions") or []:
         # All gap TYPES survive; repeated note hits are a count, not 246 nearly
@@ -187,20 +194,33 @@ def build_reading_brief(model):
             text = natural_text(row.get("display_conclusion") or row.get("conclusion"))
             missing = re.split(r"暂不能计算[：:]", text, maxsplit=1)
             if len(missing) == 2:
-                dimension_gaps[missing[1]] += 1
+                reason = "；".join(sorted(set(part.strip("。； ") for part in missing[1].split("；") if part.strip("。； "))))
+                dimension_gaps[reason] += 1
     for reason, count in dimension_gaps.items():
         risk("财务维度缺口", f"{count} 项指标尚不能计算，缺少：{reason}。")
     # Questions may repeat the exact gap as a title-specific row.  Keep the
     # single input-scope explanation and an explicit total below instead.
     compact_risks = []
     seen_text = set()
+    image_gaps = OrderedDict()
     for item in risks.values():
         if any(item["text"] == natural_text(row.get("display_conclusion") or row.get("conclusion"))
                for row in all_rows if row.get("module") == "财务维度"):
             continue
-        if item["text"] not in seen_text:
-            seen_text.add(item["text"])
-            compact_risks.append(item)
+        text = re.sub(r"^财报分析：", "", item["text"])
+        image = re.fullmatch(r"(S\d+) 原件解析缺口：物理页 (\d+)：(.*)", text)
+        if image:
+            group = image_gaps.setdefault((image[1], image[3]), {"pages": [], "refs": []})
+            group["pages"].append(image[2])
+            group["refs"].extend(item.get("refs") or [])
+            continue
+        if text not in seen_text:
+            seen_text.add(text)
+            compact_risks.append({**item, "text": text})
+    for (source, reason), group in image_gaps.items():
+        compact_risks.append({"title": "原件识别范围", "text": source + " 物理页 "
+            + "、".join(dict.fromkeys(group["pages"])) + "：" + reason,
+            "refs": list(dict.fromkeys(group["refs"]))})
 
     charts = model.get("charts") or {}
     summary = charts.get("summary") or {}

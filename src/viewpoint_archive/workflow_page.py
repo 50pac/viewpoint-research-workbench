@@ -335,6 +335,15 @@ def _automatic_material_progress(archive, company, mode, store, key):
         st.info("本次联网取材已取消。已保存的原件和此前分析记录继续保留。")
     else:
         st.warning("本次联网取材未完整完成：" + str(job.get("error") or stage))
+    if run_id:
+        if draft.get("auto_open_online_job") == selected and _company_selection_confirmed(company, store):
+            store.save(key, auto_open_online_job=None, progress_run=run_id, selected_run=run_id)
+        if snapshot:
+            _live_analysis_card(archive, snapshot, key + "-online-analysis", result_button=False)
+        if st.button("4 · 查看本次结果与复核", disabled=not snapshot or snapshot.get("status") not in TERMINAL,
+                     key=key + "-online-result"):
+            st.session_state["workflow-next-run"] = run_id
+            st.rerun()
     selection = job.get("explicit_selection_summary")
     if selection:
         st.caption(f"你选定网上原文 {selection.get('selected_remote', 0)} 份、本地资料 {selection.get('selected_local', 0)} 份；"
@@ -365,15 +374,6 @@ def _automatic_material_progress(archive, company, mode, store, key):
             if material.get("path") and st.checkbox("复核已保存原件 · " + str(candidate.get("title") or "原文"),
                     key=key + "-saved-original-" + str(candidate.get("id") or "unknown")):
                 _online_saved_original(archive, material)
-    if run_id:
-        if draft.get("auto_open_online_job") == selected and _company_selection_confirmed(company, store):
-            store.save(key, auto_open_online_job=None, progress_run=run_id, selected_run=run_id)
-        if snapshot:
-            _live_analysis_card(archive, snapshot, key + "-online-analysis", result_button=False)
-        if st.button("4 · 查看本次结果与复核", disabled=not snapshot or snapshot.get("status") not in TERMINAL,
-                     key=key + "-online-result"):
-            st.session_state["workflow-next-run"] = run_id
-            st.rerun()
     left, right = st.columns(2)
     if left.button("取消本次联网取材", disabled=not intake_active, key=key + "-online-cancel"):
         manager.cancel(selected)

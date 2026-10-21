@@ -530,12 +530,19 @@ def test_completed_intake_tracks_analysis_then_opens_result_without_repeating_do
     start_online(ui, store, key)
     identifier = next(iter(manager.records))
     manager.records[identifier].update(status="completed", stage="已转入分析", analysis_run_id=run)
+    manager.records[identifier]["gaps"] = [f"原文物理页{index}图片尚未识别" for index in range(1, 5)]
     ui.run()
     assert_clean(ui)
     assert ui.radio(key=key + "-panel").value == "新建分析"
     assert store.read(key)["selected_run"] == run
     assert store.read(key)["auto_open_online_job"] is None
     assert len(manager.submissions) == 1
+    nodes = list(ui.main)
+    progress_index = next(index for index, node in enumerate(nodes) if node.type == "progress")
+    warning_index = next(index for index, node in enumerate(nodes)
+                         if node.type == "warning" and "原文物理页1" in node.value)
+    assert progress_index < warning_index
+    assert len([node for node in nodes if node.type == "warning" and "图片尚未识别" in node.value]) == 4
     ui.button(key=key + "-online-result").click().run()
     assert_clean(ui)
     assert ui.radio(key=key + "-panel").value == "结果与复核"

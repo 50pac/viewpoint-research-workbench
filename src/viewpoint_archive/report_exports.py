@@ -123,7 +123,16 @@ def report_rows(snapshot, *, presentation=False):
     for gap in (financial.get("period_analysis") or {}).get("gaps", []):
         add("范围与未完成事项", "待补充", "期间经营分析缺口",
             str(gap.get("angle", "经营分析")) + "：" + str(gap.get("reason", "证据尚未齐备")))
+    dimension_rows = {(report.get("document_id"), row.get("name"), row.get("conclusion"), row.get("status"))
+                      for report in financial.get("reports", [])
+                      for row in (report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}).get("dimensions", [])}
     for row in financial.get("conclusions", []):
+        if (row.get("fact_type") == "financial_level" and row.get("document_id")
+                and row.get("status") == "needs_evidence" and not row.get("values")
+                and (row["document_id"], row.get("title"), row.get("conclusion"), row.get("status")) in dimension_rows):
+            # The workflow card is a projection of this exact dimension, not a
+            # second finding. The complete saved JSON keeps both source forms.
+            continue
         intervals = [value.get("interval") or {"start": value.get("start", ""), "end": value.get("end", "")}
                      for value in row.get("values", []) if value.get("interval") or value.get("end")]
         periods = list(dict.fromkeys(f"{period.get('start', '')} 至 {period.get('end', '')}" for period in intervals if period))
@@ -152,7 +161,7 @@ def report_rows(snapshot, *, presentation=False):
         dimensions = report.get("dimensions") or (report.get("analysis") or {}).get("dimensions") or {}
         for row in dimensions.get("dimensions", []):
             add("财务维度", row.get("status", ""), row.get("name", ""), row.get("conclusion", ""),
-                row.get("period"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")),
+                row.get("period") or report.get("filing_id"), row, "公式：" + _formula_text(row.get("formula")) + "\n" + _text(row.get("limitations")),
                 fact_period=report.get("filing_id", ""))
         for row in (report.get("notes") or {}).get("findings", []):
             add("附注分析", row.get("status", ""), row.get("name") or row.get("topic_label") or row.get("topic", "附注"),

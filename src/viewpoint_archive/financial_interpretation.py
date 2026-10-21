@@ -26,6 +26,7 @@ LABELS = {
     "prepayments": "预付款项", "trade_receivables": "应收账款", "trade_payables": "应付账款",
     "total_assets": "资产总计", "total_equity": "所有者权益合计", "cost_of_sales": "营业成本",
     "parent_profit_ex_nonrecurring": "扣非归母净利润",
+    "contract_assets": "合同资产", "credit_impairment": "信用减值损失",
 }
 
 
@@ -42,6 +43,8 @@ def rules_digest() -> str:
         digest.update(summary_rules.read_bytes())
     digest.update((directory / "financial_dimensions_annual.py").read_bytes())
     digest.update((directory / "financial_dimensions_annual_summary.py").read_bytes())
+    digest.update((directory / "financial_dimensions_quarter.py").read_bytes())
+    digest.update((directory / "financial_dimensions_halfyear.py").read_bytes())
     return digest.hexdigest()
 
 
@@ -70,7 +73,7 @@ class _Unavailable(ValueError):
 def _native_restatement_declaration(proof):
     """Read a declaration only after its complete native proof was validated."""
     if (not isinstance(proof, dict)
-            or proof.get("version") not in {"quarter-relative-native-v1", "half-year-native-v1", "annual-summary-native-v1"}
+            or proof.get("version") not in {"quarter-relative-native-v1", "quarter-relative-native-v2", "half-year-native-v1", "half-year-native-v2", "annual-summary-native-v1"}
             or type(proof.get("side")) is not int or proof["side"] not in (0, 1)
             or not isinstance(proof.get("restatement_question"), dict)
             or not isinstance(proof.get("restatement_answer"), dict)
@@ -85,7 +88,7 @@ def _restatement_declarations(value):
     native = _native_restatement_declaration(proof)
     if native:
         return {native} if proof["side"] == (0 if value.adjustment == "not_stated" else 1) else set()
-    if (not isinstance(proof, dict) or proof.get("version") != "quarter-summary-native-v1"
+    if (not isinstance(proof, dict) or proof.get("version") not in {"quarter-summary-native-v1", "quarter-summary-native-v2"}
             or type(proof.get("side")) is not int or proof["side"] not in (0, 1)
             or proof["side"] != (0 if value.adjustment == "not_stated" else 1)
             or not isinstance(proof.get("anchors"), list) or len(proof["anchors"]) != 6):
@@ -433,6 +436,47 @@ def _dupont(report):
         limitations=("期间不年化；使用含少数股东的合并利润与合并权益，非披露的加权归母ROE；单期分解不声称已证明跨期驱动。",))
 
 
+def _contract_occupation(report):
+    values = report.join([("trade_receivables", "end"), ("contract_assets", "end"),
+                          ("trade_receivables", "begin"), ("contract_assets", "begin"),
+                          ("revenue", "current"), ("revenue", "prior")])
+    receivables, contracts, old_receivables, old_contracts, revenue, old_revenue = [v.amount_cny for v in values]
+    if min(receivables, contracts, old_receivables, old_contracts) < 0 or min(revenue, old_revenue) <= 0:
+        raise _Unavailable("余额符号或收入分母不适合普通占用对照。")
+    occupation, old_occupation = receivables + contracts, old_receivables + old_contracts
+    change = occupation - old_occupation
+    text = (f"应收账款与合同资产合计由期初{_amount(old_occupation)}变为期末{_amount(occupation)}，"
+            f"变动{_amount(change)}；其中合同资产由{_amount(old_contracts)}变为{_amount(contracts)}。")
+    growth = (revenue / old_revenue - 1) * 100
+    text += f"同期营业收入同比{_display(growth)}%。"
+    return report.finding("contract_asset_occupation", "应收账款与合同资产的资金占用", text,
+        "同时观察结算前的合同资产与结算后的应收账款，识别经营资金沉淀；余额变化与收入增速采用不同时间基准，不能当作同期间增长率直接相减。",
+        values, [_calc("期末应收账款＋期末合同资产", occupation, "元"),
+                 _calc("期初应收账款＋期初合同资产", old_occupation, "元"),
+                 _calc("期末合计－期初合计", change, "元"),
+                 _calc("(本期营业收入÷上年同期营业收入－1)×100", growth, "%")], changed=change != 0,
+        limitations=("合同资产不等于逾期应收款；未核实账龄、合同结算条件及回收情况，不直接认定坏账或收入虚增。",))
+
+
+def _credit_impairment(report):
+    values = report.join([("credit_impairment", "current"), ("credit_impairment", "prior")])
+    for value in values:
+        labels = "".join(piece.exact_text for piece in value.evidence if piece.role == "label")
+        compact = "".join(labels.split()).replace("−", "-").replace("－", "-")
+        if not any(marker in compact for marker in ('损失以“-”', '损失以"-"', "损失以负数")):
+            raise _Unavailable("信用减值损益的正负号含义尚未由原行限定词证明。")
+    current, prior = [v.amount_cny for v in values]
+    delta = current - prior
+    return report.finding("credit_impairment_change", "信用减值损益的同期间变化",
+        f"信用减值损益列示额由{_amount(prior)}变为{_amount(current)}，差额{_amount(delta)}。正数为转回或收益，负数为损失。",
+        "该损益项目的变化直接影响列示利润；具体来自应收账款、其他应收款或其他金融资产，仍须对应附注明细，不能自动归因为主营客户违约。",
+        values, [_calc("本期信用减值损益－上年同期信用减值损益", delta, "元")], changed=delta != 0)
+
+
+_OPTIONAL_ANGLES = (("contract_assets", "应收账款与合同资产的资金占用", _contract_occupation),
+                    ("credit_impairment", "信用减值损益的同期间变化", _credit_impairment))
+
+
 _ANGLES = (("收入与利润的联动", _profit), ("利润的经营现金支持", _cash_support),
            ("经营现金与资本支出的匹配", _cash_capex), ("贸易营运资金占用", _working_capital),
            ("流动性与资产构成", _liquidity), ("盈利、周转与权益回报的连接", _dupont),
@@ -457,7 +501,9 @@ def build_financial_interpretation(financial_result: dict) -> dict:
                     "reason": str(error), "missing_evidence": list(getattr(error, "missing", ()))})
                 continue
             unavailable = []
-            for title, operation in _ANGLES:
+            optional = [(title, operation) for metric, title, operation in _OPTIONAL_ANGLES
+                        if any(value.metric == metric for value in report.values)]
+            for title, operation in (*_ANGLES, *optional):
                 try:
                     conclusions.append(operation(report))
                 except _Unavailable as error:

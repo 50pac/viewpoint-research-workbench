@@ -32,6 +32,8 @@ def statement_pdf(
     header_padding=False,
     header_conflict=False,
     title_number="",
+    contract_row=None,
+    impairment_row=None,
 ):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
@@ -83,6 +85,8 @@ def statement_pdf(
         ("所有者权益合计", "300", "240"),
         ("负债和所有者权益总计", "500", "400"),
     ]
+    if contract_row:
+        balance.insert(4, contract_row)
     heading("资产负债表", "2025年12月31日")
     if split:
         grid(balance[:9])
@@ -102,6 +106,7 @@ def statement_pdf(
             ("项目", flow_header, "2024年度"),
             ("营业收入", "1000", "900"),
             cost_row,
+            *([impairment_row] if impairment_row else []),
             ("归属于母公司股东的净利润", "90", "75"),
             ("净利润", "100", "80"),
         ]

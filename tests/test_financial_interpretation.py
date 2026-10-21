@@ -53,6 +53,28 @@ def test_missing_cells_form_one_gap_summary_but_preserve_available_relationships
     assert not any(row["category"] == "possible_change" for row in result["conclusions"])
 
 
+def test_contract_and_impairment_relationships_require_bound_cells_and_sign_qualifier(tmp_path):
+    data = bundle(report(tmp_path, contract_row=("合同资产", "200", "100"),
+                         impairment_row=("信用减值损失（损失以负数填列）", "-30", "5")))
+    before = copy.deepcopy(data)
+    result = by_key(build_financial_interpretation(data))
+    contracts = result["contract_asset_occupation"]
+    assert [item["result"] for item in contracts["calculations"][:3]] == ["260", "140", "120"]
+    assert "不同时间基准" in contracts["business_meaning"]
+    assert "不等于逾期" in contracts["limitations"][0]
+    impairment = result["credit_impairment_change"]
+    assert impairment["calculations"][0]["result"] == "-35"
+    assert "负数为损失" in impairment["conclusion"] and impairment["inputs"]
+    assert data == before
+
+
+def test_impairment_sign_unknown_does_not_invent_profit_direction(tmp_path):
+    result = build_financial_interpretation(bundle(report(tmp_path,
+        impairment_row=("信用减值损失", "30", "5"))))
+    assert "credit_impairment_change" not in by_key(result)
+    assert any("正负号" in angle["reason"] for gap in result["gaps"] for angle in gap.get("affected_angles", []))
+
+
 def test_unvalidated_numeric_mutation_is_not_used_and_refusal_is_local(tmp_path):
     data = bundle(report(tmp_path))
     for value in data["reports"][0]["dimensions"]["values"]:

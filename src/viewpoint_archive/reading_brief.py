@@ -25,6 +25,10 @@ def reading_metrics(brief):
     if brief.get("status_overview"):
         return brief["status_overview"]
     counts = brief.get("counts") or {}
+    if brief.get("mode") == "financial":
+        return [{"label": label, "count": counts.get(key, 0)} for key, label in (
+            ("core_total", "独立当期核心发现"), ("current_actual", "当期实际事实"),
+            ("derived", "派生关系另列"), ("historical", "历史对照另列"))]
     return [{"label": label, "count": counts.get(key, 0)} for key, label in (
         ("core_total", "独立当期核心发现"), ("current_actual", "当期实际事实"),
         ("current_forecast", "研报预测修订"), ("derived", "派生关系另列"))]
@@ -137,8 +141,8 @@ def build_reading_brief(model):
 
     risks = OrderedDict()
 
-    def risk(title, text, refs=()):
-        text = natural_text(text)
+    def risk(title, text, refs=(), *, verbatim=False):
+        text = natural_text(text, source_quote=verbatim)
         if text:
             key = (natural_text(title), text)
             if key not in risks:
@@ -150,7 +154,13 @@ def build_reading_brief(model):
         if row.get("category") in {"有冲突", "机构分歧", "原文披露不利事项"}:
             # Select the complete analytical conclusion.  A source paragraph is
             # not rewritten into a shorter apparently verbatim quotation.
-            risk(row.get("topic") or "重要分歧", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
+            note = row.get("module") == "附注分析"
+            risk(row.get("topic") or "重要分歧", row.get("conclusion") if note else row.get("display_conclusion") or row.get("conclusion"),
+                 [row.get("ref")], verbatim=note)
+        elif row.get("module") == "附注分析" and row.get("category") == "原文事项陈述":
+            text = row.get("conclusion") or ""
+            if re.search(r"计提|受限|受限制|未决诉讼|债务逾期|违约|重大不确定性", text):
+                risk("附注原文事项（尚非独立核实）", text, [row.get("ref")], verbatim=True)
         elif str(row.get("conclusion") or "").startswith(("来源版本差异待核。", "图表仍有具体未核范围。")):
             risk(row.get("topic") or "图表未核范围", row.get("display_conclusion") or row.get("conclusion"), [row.get("ref")])
         elif row.get("module") == "历史财务分析" and row.get("category") != "原记录列示观察":
@@ -209,9 +219,13 @@ def build_reading_brief(model):
     scope = (f"阅读版选列 {len(selected)} 项研究结论（关联 {len(selected_refs)} 条底稿），本次完整底稿共 {editorial.get('original_count', len(all_rows))} 条；"
              f"另保留 {len(compact_risks)} 类重要分歧或缺口、图表覆盖与来源。选择顺序为当期事实、预测修订、派生关系和其他判断；不是完整结论清单。"
              "工作台的完整附录版保留全部分类、附注线索、精确引文和证据索引；CSV／Excel保留全部结论行，JSON保留完整原始结果。")
+    records = editorial.get("record_counts") or {}
+    if records:
+        scope += (f"其中附注线索 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条，"
+                  "均不计作独立核心发现；同文重复不等于独立印证。")
     scope += "原格算术一致不等于经济口径、原因及未来可持续性均获证明。"
     return {"findings": selected, "risks": compact_risks, "coverage": coverage,
-            "counts": counts, "status_overview": editorial.get("status_overview") or [],
+            "counts": counts, "mode": model.get("mode"), "status_overview": editorial.get("status_overview") or [],
             "scope": scope, "sources": model.get("sources") or [],
             "evidence": [{"text": text, "refs": list(dict.fromkeys(refs))} for text, refs in evidence.items()],
             "selected_count": len(selected), "total_count": editorial.get("original_count", len(all_rows)),

@@ -203,6 +203,16 @@ def _complete_items(values):
     return [value for value in values if isinstance(value, Mapping)] if isinstance(values, list) else []
 
 
+def _evidence_working_note(row, view):
+    """Distinguish an unavailable input or note lead from an economic finding."""
+    meta = row.get("_fact") or {}
+    if view["module"] == "附注分析":
+        return view["category"] not in {"原文披露不利事项", "原文事项陈述"}
+    return (view["module"] in {"财报分析", "财务维度"}
+            and meta.get("status") in {"needs_evidence", "not_comparable"}
+            and not meta.get("proof") and not meta.get("vector"))
+
+
 def _capability_sections(snapshot):
     meaning = []
     financial = snapshot.get("financial_interpretation") or {}
@@ -283,11 +293,14 @@ def build_result_editorial(snapshot, rows=None):
     gap_groups = OrderedDict()
     for index, row in enumerate(unique.values()):
         view = _row_view(row)
-        if _working_note(view["text"]) or view["module"] == "范围与未完成事项":
+        evidence_note = _evidence_working_note(row, view)
+        if evidence_note or _working_note(view["text"]) or view["module"] == "范围与未完成事项":
             full_text = str(row.get("conclusion") or row.get("结论与原文") or "").strip()
-            view["hide_in_reading"] = full_text == str(row.get("_primary_text") or full_text).strip() and not re.search(r"\d", full_text)
+            view["hide_in_reading"] = evidence_note or (full_text == str(row.get("_primary_text") or full_text).strip() and not re.search(r"\d", full_text))
             working.append(view)
-            label = view["title"] if view["title"] != "分析结论" else view["module"]
+            label = ("附注线索（完整附录保留）" if view["module"] == "附注分析" else
+                     "财务原格取证缺口" if evidence_note else
+                     view["title"] if view["title"] != "分析结论" else view["module"])
             gap_groups.setdefault(label, []).append(view)
             continue
         # The brief promotes evidence-backed meaning and actual developments,
@@ -327,7 +340,11 @@ def build_result_editorial(snapshot, rows=None):
         row.pop("_order", None)
     questions = []
     for label, values in gap_groups.items():
-        first = next((value["text"] for value in values if value["text"]), "尚未形成可核验的结论。")
+        first = (f"保留{len(values)}条附注原文或主题线索，未列为独立经营结论；金额及完整引文可在附录复核。"
+                 if label == "附注线索（完整附录保留）" else
+                 f"{len(values)}项指标未绑定足够的原格，不能计算；需处理资料解析与期间、单位、主体证明，不能据此认定原文没有披露。"
+                 if label == "财务原格取证缺口" else
+                 next((value["text"] for value in values if value["text"]), "尚未形成可核验的结论。"))
         questions.append({"title": label, "text": first, "count": len(values),
                           "refs": [value["ref"] for value in values if value["ref"]]})
     if snapshot.get("legacy") and not snapshot.get("sources"):
@@ -376,6 +393,9 @@ def build_result_editorial(snapshot, rows=None):
             "working_notes": working, "questions": questions,
             "counts": dict(counts), "original_count": len(rows), "duplicate_count": duplicates,
             "conclusion_count": len(candidates), "working_note_count": len(working),
+            "record_counts": {"analytical_rows": len(candidates), "working_rows": len(working),
+                              "note_rows": sum(_row_view(row)["module"] == "附注分析" for row in rows),
+                              "evidence_gaps": sum(_evidence_working_note(row, _row_view(row)) and _row_view(row)["module"] != "附注分析" for row in rows)},
             "core_findings": core["items"], "finding_counts": core["counts"], "duplicate_corroborations": core["duplicates"],
             "status_overview": status_overview,
             "financial_meaning": meaning, "research_groups": research_groups,

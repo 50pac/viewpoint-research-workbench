@@ -278,16 +278,32 @@ def build_report_model(snapshot):
     elif not core_rows:
         notices.insert(0, "本记录尚无可导出的分类结论；只展示已经保存的分析、来源与缺口。")
     partial = snapshot.get("status") not in {"complete", "completed"}
+    reports = (snapshot.get("financial_result") or {}).get("reports") or []
+    unbound = [report for report in reports if isinstance(report.get("coverage"), dict)
+               and report["coverage"].get("bound_values") == 0]
+    binding_failed = bool(reports) and len(unbound) == len(reports)
+    if unbound and not binding_failed:
+        partial = True
+        notices.insert(0, f"所选财报中有 {len(unbound)} 份尚未绑定财务原格，其余已完成结果保留；未绑定范围不能视为通过。")
+    if binding_failed:
+        partial = True
+        notices.insert(0, "财报原件已保存，但关键财务原格尚未绑定；当前不能形成有效财务分析。附注线索和待补条目不等于研究结论，请重新分析或补充证据。")
     if partial:
         notices.insert(0, "本次分析尚未完整完成，当前为已保存的阶段结果；未完成范围须与结论一并阅读。")
     subtitle = "来源可查 · 分类结论 · 证据附录"
     if snapshot.get("single_report_result"):
         subtitle = "单篇解读 · 原文观点 · 事实核验"
+    metadata = metadata_lines(snapshot)
+    quality_label = "原格取证未完成" if binding_failed else "部分财报取证未完成" if unbound else ""
+    if quality_label:
+        metadata = [("状态：" + quality_label + "（原任务状态保留） · 结果版本：" + str(snapshot.get("result_version", 1)))
+                    if line.startswith("状态：") else line for line in metadata]
     return {"template_version": REPORT_TEMPLATE_VERSION, "title": _result_title(snapshot),
+            "mode": spec.get("mode") or snapshot.get("mode"),
             "company": report_company(snapshot), "subtitle": subtitle,
-            "status_label": STATUS_LABELS.get(snapshot.get("status"), snapshot.get("status") or "未知"),
+            "status_label": quality_label or STATUS_LABELS.get(snapshot.get("status"), snapshot.get("status") or "未知"),
             "partial": partial, "run_id": str(snapshot.get("id") or ""), "version": snapshot.get("result_version") or 1,
-            "metadata": metadata_lines(snapshot), "materials": materials, "counts": counts, "summary": summary,
+            "metadata": metadata, "materials": materials, "counts": counts, "summary": summary,
             "editorial": editorial,
             "sections": list(sections.values()), "topics": topics,
             "topics_title": "重要主题与限定词" if snapshot.get("single_report_result") else "重要主题必检",

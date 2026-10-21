@@ -202,6 +202,7 @@ def build_core_findings(snapshot, items):
     target_end, target_period = _target(snapshot, items)
     groups = OrderedDict()
     duplicates = []
+    text_repetitions = []
     latest_reports = set((snapshot.get("analysis_spec") or {}).get("report_document_ids") or [])
     if snapshot.get("new_document_id"):
         latest_reports = {snapshot["new_document_id"]}
@@ -244,15 +245,23 @@ def build_core_findings(snapshot, items):
         else:
             # Unknown semantics are never merged on a guessed metric or an
             # equal-looking number.  Exact text + exact evidence is safe.
-            identity = (item.get("module"), item.get("title"), item.get("text"), item.get("period"), item.get("category"), _json(item.get("evidence")))
+            identity = (item.get("module"), item.get("title"), item.get("text"),
+                        meta.get("period") or item.get("period"), item.get("category"),
+                        meta.get("subject"), meta.get("document_id") if not meta.get("proof") else "",
+                        _json(item.get("evidence")))
         if identity in groups:
             existing = groups[identity]
             if item.get("ref") and item["ref"] not in existing["related_refs"]:
                 existing["related_refs"].append(item["ref"])
-            fingerprint = hashlib.sha256(_json(meta.get("proof")).encode()).hexdigest()
-            if fingerprint not in existing["evidence_fingerprints"]:
-                existing["evidence_fingerprints"].append(fingerprint)
-            duplicates.append({"ref": item.get("ref", ""), "primary_ref": existing.get("ref", ""), "reason": "主体、指标、期间、量度与数值一致；各份原始证据作为重复印证保留。"})
+            if meta.get("proof"):
+                fingerprint = hashlib.sha256(_json(meta["proof"]).encode()).hexdigest()
+                if fingerprint not in existing["evidence_fingerprints"]:
+                    existing["evidence_fingerprints"].append(fingerprint)
+            corroborated = bool(meta.get("structured") and meta.get("proof") and meta.get("vector"))
+            target = duplicates if corroborated else text_repetitions
+            target.append({"ref": item.get("ref", ""), "primary_ref": existing.get("ref", ""),
+                           "reason": ("主体、指标、期间、量度与数值一致；保留对应原始证据。" if corroborated else
+                                      "同文记录合并展示；没有独立的数值与原格证明，不计作重复印证。")})
             continue
         row = {key: value for key, value in item.items() if key != "meta"}
         fact_kind = meta.get("fact_kind") or "judgment"
@@ -298,6 +307,6 @@ def build_core_findings(snapshot, items):
               "reconciliation", "legacy_observation", "reported_disclosure")
     result = {key: counts[key] for key in labels}
     result.update(core_total=counts["current_actual"] + counts["current_forecast"],
-                  duplicate_corroborations=len(duplicates), target_period=target_period,
+                  duplicate_corroborations=len(duplicates), text_repetitions=len(text_repetitions), target_period=target_period,
                   scope="独立当期核心发现仅计已核实的当期实际事实与已确认的研报预测修订；派生关系、勾稽对照、历史观察、原文披露、重复印证及待核判断分列。预测修订不代表业绩已实现；去重不提升原核验状态。")
-    return {"items": values, "counts": result, "duplicates": duplicates}
+    return {"items": values, "counts": result, "duplicates": duplicates, "text_repetitions": text_repetitions}

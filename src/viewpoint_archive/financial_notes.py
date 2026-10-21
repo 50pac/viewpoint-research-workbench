@@ -16,7 +16,7 @@ METHOD_SOURCES = (
     {"title": "CFA Institute · Financial Analysis Techniques", "url": "https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/financial-analysis-techniques"},
 )
 TOPICS = (
-    ("audit", "审计意见与持续经营", r"审计意见|无保留意见|保留意见|否定意见|无法表示意见|持续经营重大不确定性|持续经营", "核对完整审计意见、强调事项及持续经营相关披露，区分标准意见与附加事项。", "若存在非标准意见或持续经营重大不确定性，应重新评估财务信息可信度和融资假设。"),
+    ("audit", "审计意见与持续经营", r"审计意见|无保留意见|保留意见|否定意见|无法表示意见|持续经营重大不确定性|持续经营(?!净利润|净损益|损益|收益|利润)", "核对完整审计意见、强调事项及持续经营相关披露，区分标准意见与附加事项。", "若存在非标准意见或持续经营重大不确定性，应重新评估财务信息可信度和融资假设。"),
     ("accounting", "会计政策与重述", r"会计政策变更|会计估计变更|前期差错|追溯调整|重述", "核对变更原因、适用年度、追溯范围与量化影响，判断前后数据是否需要重列。", "政策、估计或重述的影响须从经营变化中分开，避免把口径变化解释为业务增长。"),
     ("impairment", "减值与资产质量", r"信用减值|资产减值|存货跌价|商誉减值|减值准备", "核对计提或转回金额、期初期末余额、账龄和回收假设，结合资产规模比较。", "若减值增长且回收假设恶化，可能影响利润质量与净资产价值；金额与原因需分别核实。"),
     ("liquidity", "受限资金与债务到期", r"受限资金|使用受限|受限制|到期期限|流动性风险|债务逾期", "核对受限原因、可用现金、债务到期结构与融资承诺，避免将全部货币资金视为可用。", "若可用现金不足以覆盖近期到期债务，需调整净债务、流动性与折现风险假设。"),
@@ -35,6 +35,30 @@ def rules_digest():
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
+def _topic_segments(text, topic):
+    for segment in re.finditer(r"[^。；;！？!?]+[。；;！？!?]?", text):
+        raw = segment.group()
+        if not topic.search(raw):
+            continue
+        if len(raw.strip()) <= 1200:
+            value = raw.strip()
+            yield value, segment.start() + len(raw) - len(raw.lstrip()), False
+            continue
+        # Punctuation-free table pages may exceed the quote boundary. Retain
+        # every hit's local context rather than always clipping the page head.
+        # Such windows remain leads, never certified complete statements.
+        covered = -1
+        for hit in topic.finditer(raw):
+            if hit.start() < covered:
+                continue
+            start = max(0, hit.start() - 350)
+            end = min(len(raw), start + 1200)
+            value = raw[start:end]
+            offset = segment.start() + start + len(value) - len(value.lstrip())
+            yield value.strip(), offset, True
+            covered = end - 100
+
+
 def analyze_notes(document, *, max_findings=300):
     """Inspect all text pages; any bound is disclosed instead of implying coverage."""
     findings, counts = [], {}
@@ -47,15 +71,8 @@ def analyze_notes(document, *, max_findings=300):
                 continue
             # Keep line breaks inside a sentence for table fragments; only complete
             # punctuation-delimited statements can receive substantive status.
-            for segment in re.finditer(r"[^。；;！？!?]+[。；;！？!?]?", page.text):
-                raw = segment.group()
-                if not topic.search(raw):
-                    continue
+            for text, offset, truncated in _topic_segments(page.text, topic):
                 observed += 1
-                text = raw.strip()
-                offset = segment.start()+len(raw)-len(raw.lstrip())
-                truncated = len(text) > 1200
-                text = text[:1200]
                 match = topic.search(text)
                 if match is None:
                     omitted += 1

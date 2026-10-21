@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from .domain import Quote, verify_quote
 
 VERSION = "critical-topics-v1"
-CURRENT_VERSION = "critical-topics-v3"
+CURRENT_VERSION = "critical-topics-v4"
 DISCLOSURE_VERSION = "critical-disclosures-v1"
 TOPICS = {
     "dividends": ("分红与股东回报", r"分红|现金股利|股息|派息|每股派"),
@@ -434,17 +434,30 @@ def _numeric_key(value):
         return value
 
 
+def _observe_v3(doc):
+    """Keep legacy observers intact; new targets carry their full identity."""
+    from .research_target_prices import target_price_observations
+
+    found = _observe_v2(doc)
+    found["valuation"] = [row for row in found["valuation"] if row["metric"] != "target_price"]
+    found["valuation"].extend(target_price_observations(doc))
+    return found
+
+
 def _comparison_signature(row):
     base = tuple(row[k] for k in ("company", "metric", "period", "unit", "relation", "modality"))
     if row["metric"] in {"dividend_per_share", "buyback_budget", "target_price"}:
-        return base + tuple(tuple(row.get(k, [])) if k == "announcement_dates" else row.get(k)
+        signature = base + tuple(tuple(row.get(k, [])) if k == "announcement_dates" else row.get(k)
             for k in ("currency", "scheme_identifier", "distribution_kind",
             "tax_basis", "security_class", "purpose_key", "announcement_dates"))
+        if row["metric"] == "target_price" and row.get("target_price_binding_version"):
+            signature += (row.get("scenario"), row.get("target_role"))
+        return signature
     return base
 
 
-def _build_review_v2(old, new):
-    values = {"old": _observe_v2(old), "new": _observe_v2(new)}
+def _build_review_v2(old, new, *, observer=_observe_v2):
+    values = {"old": observer(old), "new": observer(new)}
     review = {"schema_version": "critical-topics-v2",
         "checked_pages": {"old": [p.number for p in old.pages if p.status == "text"],
                           "new": [p.number for p in new.pages if p.status == "text"]},
@@ -522,7 +535,7 @@ _DISCLOSURE_METRICS = {
 }
 
 
-def _single_disclosures(topic):
+def _single_disclosures(topic, *, target_display=False):
     """Publish supported report statements without inventing a before/after change."""
     paired = {(side, comparison[side]["id"]) for comparison in topic["comparisons"]
               for side in ("old", "new")}
@@ -555,13 +568,20 @@ def _single_disclosures(topic):
                 unresolved.append("预算不等于实际投入，员工持股用途不等于注销。")
             if metric == "dividend_yield":
                 unresolved.append("股息率受价格时点影响，不能直接视为分红金额变化。")
+            metric_label = _DISCLOSURE_METRICS[metric]
+            if target_display and metric == "target_price":
+                from .research_target_prices import target_price_label
+
+                metric_label = target_price_label(observation)
+                if observation.get("security_class") == "not_stated":
+                    unresolved.append("原文未唯一绑定A股或H股，不按币种推断股类。")
             result.append({**observation, "id": "topic-disclosure-" + hashlib.sha256(
                 (side + observation["id"]).encode()).hexdigest()[:18],
                 "side": side, "status": "reported_disclosure", "category": "reported_disclosure",
                 "observation_id": observation["id"], "unresolved": unresolved,
                 "conclusion": f"{'本篇' if side == 'new' else '前篇'}研报披露："
                     f"{str(observation['period']) + '年' if re.fullmatch(r'20\d{2}', str(observation.get('period'))) else observation.get('period') or '期间未明确的'}"
-                    f"{_DISCLOSURE_METRICS[metric]}"
+                    f"{metric_label}"
                     f"{qualifier}为{value}{observation.get('unit') or ''}（{modality}）。"
                     "已核对原文；未形成可比前后变化。",
                 "scope": "仅确认本篇研报确有该项披露，不证明公司已实施、方案获批或预测将实现；"
@@ -569,21 +589,38 @@ def _single_disclosures(topic):
     return result
 
 
-def build_critical_topic_review(old, new):
+def _build_review_v3(old, new):
     review = _build_review_v2(old, new)
-    review["schema_version"] = CURRENT_VERSION
+    review["schema_version"] = "critical-topics-v3"
     for topic in review["topics"]:
         topic["disclosures"] = _single_disclosures(topic)
     return review
 
 
-def build_critical_disclosure_review(documents):
+def build_critical_topic_review(old, new):
+    review = _build_review_v2(old, new, observer=_observe_v3)
+    review["schema_version"] = CURRENT_VERSION
+    for topic in review["topics"]:
+        topic["disclosures"] = _single_disclosures(topic, target_display=True)
+        for comparison in topic["comparisons"]:
+            if comparison["metric"] == "target_price":
+                from .research_target_prices import target_price_label
+
+                before, after = comparison["old"], comparison["new"]
+                comparison["conclusion"] = (f"{before['period'] or '两期'}{target_price_label(before)}研报列示由"
+                    f"{before['value']}{before['unit']}变为{after['value']}{after['unit']}，"
+                    + ("表述有变化。" if comparison["status"] == "reported_change" else "未发生变化。"))
+    return review
+
+
+def _build_critical_disclosure_review(documents, *, legacy=False):
     """Single and multi-institution materials do not create an invented pair."""
     documents = sorted(documents, key=lambda doc: (str(doc.meta.published_at or ""), doc.id))
     if not documents or len({doc.id for doc in documents}) != len(documents):
         raise ValueError("重要披露必检需要不重复的研报原件")
     topics = []
-    by_document = {doc.id: _observe_v2(doc) for doc in documents}
+    observer = _observe_v2 if legacy else _observe_v3
+    by_document = {doc.id: observer(doc) for doc in documents}
     for key, (label, _) in TOPICS.items():
         rows = [{**observation, "institution": doc.meta.institution,
                  "report_title": doc.meta.title, "published_at": str(doc.meta.published_at or "")}
@@ -592,22 +629,35 @@ def build_critical_disclosure_review(documents):
             "old_state": "not_mentioned", "new_state": "identified" if rows else "not_mentioned",
             "observations": {"old": [], "new": rows}, "comparisons": [],
             "note": "按每份原件分别核对披露，不构造不存在的前后变化或跨机构同一方案。"}
-        topic["disclosures"] = _single_disclosures(topic)
+        topic["disclosures"] = _single_disclosures(topic, target_display=not legacy)
         topics.append(topic)
-    return {"schema_version": DISCLOSURE_VERSION, "review_mode": "single" if len(documents) == 1 else "collection",
+    result = {"schema_version": DISCLOSURE_VERSION, "review_mode": "single" if len(documents) == 1 else "collection",
         "source_document_ids": [doc.id for doc in documents], "topics": topics, "budget_independent": True,
         "checked_pages": {doc.id: [p.number for p in doc.pages if p.status == "text"] for doc in documents},
         "unread_pages": {doc.id: [p.number for p in doc.pages if p.status != "text"] for doc in documents},
         "scope": "逐篇全文必检，不受模型观点名额限制；仅核对研报原文披露，计划与预测不当作已实现，单篇与跨机构不制造前后变化。"}
+    if not legacy:
+        from .research_target_prices import TARGET_BINDING_VERSION
+
+        result["target_price_binding_version"] = TARGET_BINDING_VERSION
+    return result
+
+
+def build_critical_disclosure_review(documents):
+    return _build_critical_disclosure_review(documents)
 
 
 def verify_critical_disclosure_review(review, documents):
-    if review != build_critical_disclosure_review(documents):
+    from .research_target_prices import TARGET_BINDING_VERSION
+
+    version = review.get("target_price_binding_version")
+    if version not in {None, TARGET_BINDING_VERSION} or review != _build_critical_disclosure_review(documents, legacy=version is None):
         raise ValueError("重要披露记录与所选原件、机构或限定词不一致")
 
 
 def verify_critical_topic_review(review, old, new):
     builders = {VERSION: _build_review_v1, "critical-topics-v2": _build_review_v2,
+                "critical-topics-v3": _build_review_v3,
                 CURRENT_VERSION: build_critical_topic_review}
     builder = builders.get(review.get("schema_version"))
     if builder is None or review != builder(old, new):

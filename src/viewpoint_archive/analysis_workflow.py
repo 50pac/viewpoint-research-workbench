@@ -833,14 +833,14 @@ def _eligible_documents(archive, spec, selected):
 
 
 def single_research(archive, snapshot, spec, docs, deadline):
-    from .critical_topics import _observe_v2, build_critical_disclosure_review
+    from .critical_topics import _observe_v3, build_critical_disclosure_review
     from .fact_registry import attach_fact_checks
     from .shared_evidence import attach_shared_evidence
     document = docs[spec["report_document_ids"][0]]
     snapshot["critical_topic_review"] = build_critical_disclosure_review([document])
     snapshot["stage"] = "单篇研报：抽取观点、依据及重要主题"
     snapshot.setdefault("single_report_result", {"document_id": document.id, "findings": [],
-        "important_topics": _observe_v2(document), "groups": {"verified_fact": [], "possible_judgment": []},
+        "important_topics": _observe_v3(document), "groups": {"verified_fact": [], "possible_judgment": []},
         "scope": "单篇解读仅区分已核实事实与可能判断；没有第二份报告，不生成观点前后变化。"})
     archive._save(snapshot)
     if spec.get("finding_id"):
@@ -934,7 +934,7 @@ def finalize_collection(snapshot):
 
 def collection_research(archive, snapshot, spec, docs, deadline):
     """Extract each original first, then assess with that report's own cutoff."""
-    from .critical_topics import _observe_v2, build_critical_disclosure_review
+    from .critical_topics import _observe_v3, build_critical_disclosure_review
     from .fact_registry import attach_fact_checks
     from .shared_evidence import attach_shared_evidence
     reports = [docs[key] for key in spec["report_document_ids"]]
@@ -944,7 +944,7 @@ def collection_research(archive, snapshot, spec, docs, deadline):
         "scope": "按每篇研报的机构、发表日及原文分别分析，再综合同口径认识与分歧；所选机构不代表全市场。"})
     result["reports"] = [{"document_id": document.id, "institution": document.meta.institution,
         "title": document.meta.title, "published_at": str(document.meta.published_at)} for document in reports]
-    result["important_topics"] = {document.id: _observe_v2(document) for document in reports}
+    result["important_topics"] = {document.id: _observe_v3(document) for document in reports}
     archive._save(snapshot)
     if spec.get("finding_id"):
         parent = archive.replay(spec["parent"])

@@ -44,7 +44,12 @@ def test_paired_topic_is_not_repeated_as_unpaired_disclosure_and_v2_replays():
     verify_critical_topic_review(legacy, old, new)
     result = build_critical_topic_review(old, new)
     assert not topic(result, "valuation")["disclosures"]
-    assert topic(result, "valuation")["comparisons"] == topic(legacy, "valuation")["comparisons"]
+    current_rows = topic(result, "valuation")["comparisons"]
+    legacy_rows = topic(legacy, "valuation")["comparisons"]
+    assert [(row["metric"], row["period"], row["old"]["value"], row["new"]["value"], row["status"])
+            for row in current_rows] == [(row["metric"], row["period"], row["old"]["value"], row["new"]["value"], row["status"])
+            for row in legacy_rows]
+    assert current_rows[0]["unit"] == "元/股（币种未注明）"
     assert legacy == original and legacy["schema_version"] == "critical-topics-v2"
 
 

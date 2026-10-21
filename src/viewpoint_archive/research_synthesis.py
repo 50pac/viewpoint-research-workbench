@@ -22,7 +22,7 @@ def rules_digest():
     """Fingerprint interpretation dependencies for replay compatibility."""
     root = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in ("research_synthesis.py", "research_table_facts.py", "critical_topics.py", "research_review.py", "domain.py"):
+    for name in ("research_synthesis.py", "research_table_facts.py", "research_target_prices.py", "critical_topics.py", "research_review.py", "domain.py"):
         digest.update(name.encode("utf-8"))
         digest.update((root / name).read_bytes())
     return digest.hexdigest()
@@ -42,7 +42,8 @@ _DIRECTIONS = {"positive": "积极", "optimistic": "积极", "bullish": "积极"
 _LABELS = {"company": "公司", "subject": "业务对象", "period": "分析期间", "nature": "事实或预测属性",
            "measure": "金额、增速或比率", "scope": "统计范围", "basis": "调整口径",
            "period_type": "单季或累计口径", "unit": "单位", "constraint": "预测限定条件",
-           "data_as_of": "资料所对应的信息时点"}
+           "data_as_of": "资料所对应的信息时点", "currency": "目标价币种",
+           "security_class": "目标价股类", "scenario": "目标价情景"}
 _VARIABLES = {
     "收入": "核对销量、产品价格、业务结构与汇率对收入的影响。",
     "利润": "核对收入、毛利率、费用率、税率及非经常性损益假设。",
@@ -227,9 +228,9 @@ def _topic_points(document):
     empty. A published number can be displayed without pretending its economic
     scope and accounting adjustments have already been established.
     """
-    from .critical_topics import _observe_v2
+    from .critical_topics import _observe_v3
 
-    for candidates in _observe_v2(document).values():
+    for candidates in _observe_v3(document).values():
         for row in candidates:
             if row.get("value") is None or row.get("metric") not in {
                     *_TOPIC_METRICS, "归母净利润", "归母利润"}:
@@ -254,6 +255,8 @@ def _topic_points(document):
                    "quantity": quantity, "relation": row.get("relation"), "source_binding": "重要主题原文绑定",
                    "reported_nature": nature, "reported_value": str(row["value"]),
                    "reported_upper": row.get("upper"), "comparison_blockers": row.get("comparison_blockers", []),
+                   **{key: row.get(key, "") for key in ("currency", "security_class", "scenario", "target_role", "target_binding")
+                      if row["metric"] == "target_price"},
                    "claim": {"kind": kind, "subject": "公司整体", "metric": metric,
                              "raw_metric": row["metric"], "period": row.get("period"),
                              "measure": "amount" if numeric and row.get("unit") != "%" else
@@ -331,6 +334,19 @@ def _observation(point, assessments, finding_id, document, quote):
             literal.add("上升" if verb in {"增长", "上升", "提升"} else "下降" if verb != "持平" else "持平")
         if len(literal) == 1:
             direction, direction_basis = next(iter(literal)), "同一指标原文明示的升降方向"
+    target_identity = {"currency": "", "security_class": "", "scenario": "", "target_role": ""}
+    target_blockers = []
+    if metric == "目标价":
+        from .research_target_prices import _currency, _scenario_binding, _security
+
+        currency = _text(point.get("currency") or quantity.get("currency")) or _currency(quote["text"])
+        scenario, _ = _scenario_binding(quote["text"], raw_value, currency) if _finite(raw_value) is not None else ("scenario_unresolved", None)
+        target_identity = {"currency": currency,
+            "security_class": _text(point.get("security_class") or quantity.get("security_class")) or _security(quote["text"]),
+            "scenario": _text(point.get("scenario")) or scenario,
+            "target_role": _text(point.get("target_role")) or ("main_target" if scenario == "main_target" else "scenario_target")}
+        if re.search(r"取消|撤销|撤回|终止|不再|未获通过|否决|未计划|不计划", quote["text"]):
+            target_blockers.append("negated_or_cancelled")
     return {"document_id": document.id, "finding_id": finding_id, "point_id": _text(point.get("id")),
             "company": company, "institution": _text(document.meta.institution), "title": document.meta.title,
             "published_at": str(document.meta.published_at or ""), "date_conflict": document.meta.date_conflict,
@@ -353,14 +369,18 @@ def _observation(point, assessments, finding_id, document, quote):
             "rating_benchmark": _normal(point.get("rating_benchmark")),
             "data_as_of": _text(point.get("data_as_of")), "source_binding": point.get("source_binding", "已抽取观点原文"),
             "reported_value": point.get("reported_value", ""), "reported_upper": point.get("reported_upper"),
-            "comparison_blockers": list(point.get("comparison_blockers") or []),
-            "table_binding": point.get("table_binding")}
+            "comparison_blockers": list(dict.fromkeys([*(point.get("comparison_blockers") or []), *target_blockers])),
+            "table_binding": point.get("table_binding"), **target_identity,
+            **({"target_binding": point["target_binding"]} if point.get("target_binding") else {})}
 
 
 def _key(observation):
     fields = ("company", "subject", "metric", "nature", "measure", "period", "period_type",
               "scope", "basis", "unit", "constraint", "data_as_of")
-    return tuple(observation.get(k, "") for k in fields)
+    key = tuple(observation.get(k, "") for k in fields)
+    if observation.get("metric") == "目标价":
+        key += tuple(observation.get(k, "") for k in ("currency", "security_class", "scenario", "target_role"))
+    return key
 
 
 def _latest_per_institution(rows):
@@ -396,6 +416,22 @@ def _numeric_problems(rows):
         problems.append("金额记录与观点的实际数／预测属性不一致。")
     if any(r["constraint"] not in {"point", "exact"} for r in rows):
         problems.append("原文含上下限、约数、区间或条件，不能当作普通点预测求差。")
+    problems.extend(_target_problems(rows))
+    return problems
+
+
+def _target_problems(rows):
+    if rows[0]["metric"] != "目标价":
+        return []
+    problems = []
+    if any(row.get("currency") not in {"CNY", "HKD", "USD"} for row in rows):
+        problems.append("目标价币种未明确，未换汇或跨币种求差。")
+    if any(row.get("security_class") not in {"A", "H"} for row in rows):
+        problems.append("目标价未明确绑定A股或H股，不按币种推断股类。")
+    if any(row.get("scenario") in {None, "", "scenario_unresolved"} for row in rows):
+        problems.append("目标价的情景未唯一绑定，不把乐观或悲观情景当作主目标价。")
+    if any(row.get("comparison_blockers") or row.get("target_role") == "scenario_target" for row in rows):
+        problems.append("目标价带条件、情景、撤回或其他限制，未按普通主目标价求差。")
     return problems
 
 
@@ -416,7 +452,7 @@ def _reported_forecast_comparison(rows):
             or any(_finite(r["value"]) is None for r in rows)
             or any(not r["numeric_located"] for r in rows)
             or any(r["quantity_company"] != r["company"] or r["quantity_nature"] != "forecast" for r in rows)
-            or any(r.get("comparison_blockers") for r in rows)):
+            or any(r.get("comparison_blockers") for r in rows) or _target_problems(rows)):
         return None
     grouped = defaultdict(set)
     for row in rows:
@@ -425,10 +461,16 @@ def _reported_forecast_comparison(rows):
         return None
     values = [next(iter(v)) for v in grouped.values()]
     low, high, unit, metric = min(values), max(values), rows[0]["unit"], rows[0]["metric"]
+    if metric == "目标价":
+        from .research_target_prices import target_price_label
+
+        metric = target_price_label(rows[0])
     same = low == high
+    attributed = "、".join(f"{institution}为{next(iter(grouped[institution]))}{unit}"
+        for institution in sorted(grouped, key=lambda name: (next(iter(grouped[name])), name)))
     conclusion = (f"{len(grouped)}家机构对{rows[0]['period']}的{metric}列示点预测一致，为{low}{unit}。"
                   if same else f"{len(grouped)}家机构对{rows[0]['period']}的{metric}列示点预测存在分歧："
-                  f"最低{low}{unit}、最高{high}{unit}，列示差额{high-low}{unit}。")
+                  f"{attributed}；最低{low}{unit}、最高{high}{unit}，列示差额{high-low}{unit}。")
     result = _row(rows, "consensus" if same else "disagreements", conclusion +
                   "结论确认的是原文预测表述，未裁决未来实现或哪家机构更准确。",
                   differences=[] if same else [{"type": "reported_numeric", "label": "研报列示预测分歧",
@@ -467,6 +509,10 @@ def _row(rows, classification, conclusion, *, differences=(), reasons=()):
 def _classify(rows):
     institutions = {r["institution"] for r in rows if r["institution"]}
     metric = rows[0]["metric"] or "该主题"
+    if metric == "目标价":
+        from .research_target_prices import target_price_label
+
+        metric = target_price_label(rows[0])
     if not all(r["institution"] for r in rows):
         return _row(rows, "incomparable", f"{metric}有来源未明确发布机构，未计入跨机构共识或分歧。",
                     reasons=["发布机构未明确。"])

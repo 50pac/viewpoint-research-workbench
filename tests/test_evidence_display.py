@@ -48,6 +48,20 @@ def test_nested_comparison_hash_overrides_inherited_new_document_and_unknown_has
     assert value == before
 
 
+def test_pdf_native_table_descriptors_use_physical_pages_without_word_or_zero_based_indexes():
+    snapshot = {"sources": {"s": {"title": "半年度报告", "sha256": "pdf-hash", "format": "pdf"}}}
+    value = {"document_id": "s", "pdf_sha256": "pdf-hash", "table": {"row_id": "internal"},
+             "proof": {"table": {"bbox": [1, 2, 3, 4]}, "evidence": [
+                 {"physical_page": 127, "row": 3, "column": 0, "role": "value",
+                  "exact_text": "477.38", "bbox": [10, 20, 30, 40]}]}}
+    original = deepcopy(value)
+    text = format_evidence(snapshot, value)
+    assert "第 127 页（PDF物理页）" in text and "原格值 477.38" in text
+    assert "10.00,20.00,30.00,40.00" in text
+    assert "Word" not in text and "第 0 列" not in text and "定位结构待核" not in text
+    assert value == original
+
+
 def test_native_locations_stay_native_and_nested_coordinates_never_print_as_dictionaries():
     snapshot = {"sources": {"x": {"title": "经营明细", "format": "xlsx"}, "w": {"title": "管理层说明", "format": "docx"},
                             "t": {"title": "访谈纪要", "format": "txt"}}}

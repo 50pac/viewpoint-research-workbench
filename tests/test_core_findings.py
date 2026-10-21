@@ -55,6 +55,19 @@ def test_cross_original_comparison_displays_both_periods_without_changing_counti
     assert same_report == "2026-03-31 至 2026-03-31"
 
 
+def test_single_quarter_derivation_is_not_relabelled_as_its_cumulative_input_period():
+    row = conclusion("quarter-profit-cash-direction")
+    row.update(fact_type="financial_operating_context", current_period="2026年4—6月")
+    sample = snapshot([row])
+    before = deepcopy(sample)
+    item = build_result_editorial(sample)["core_findings"][0]
+    assert item["period"] == "2026年4—6月" and item["target_scope"] == "derived"
+    assert sample == before
+    # An inconsistent declaration cannot displace the actual source endpoint.
+    row["current_period"] = "2027年4—6月"
+    assert "2026-06-30" in build_result_editorial(snapshot([row]))["core_findings"][0]["period"]
+
+
 def test_legacy_non_mapping_comparison_does_not_change_period_or_raise():
     baseline = build_result_editorial(snapshot([conclusion()]))["core_findings"][0]["period"]
     for legacy in ("原文比较", ["old", "new"], {"old": "旧侧记录", "new": []}):

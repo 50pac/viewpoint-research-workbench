@@ -231,6 +231,12 @@ def _native_location(item, source):
     if data.get("label"):
         return natural_location_label(data["label"])
     number = number if number is not None else data.get("physical_page", data.get("page"))
+    explicit_native = any(key in data for key in ("sheet", "worksheet", "cell", "paragraph", "line", "line_start", "line_end"))
+    if source.get("format") == "pdf" and not explicit_native:
+        # PDF proof graphs also contain internal table/row descriptors and
+        # zero-based cell indexes. They are not Word table numbers. Native
+        # physical pages and the appended exact value/bbox remain inspectable.
+        return "第 " + str(number) + " 页（PDF物理页）" if number is not None else ""
     parts = []
     sheet = data.get("sheet") or data.get("worksheet")
     if sheet:

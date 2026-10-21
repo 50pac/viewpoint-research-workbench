@@ -131,7 +131,14 @@ def finding_metadata(raw, module, snapshot, *, kind="", period="", inherited_per
     endpoint, grain = _period(target_period)
     if endpoints:
         endpoint = max(endpoints)
-        target_period = next((row.get("start", "") + " 至 " + row["end"] for row in current_intervals if row.get("end") == endpoint), target_period)
+        # Adjacent cumulative filings are inputs to a derived single-quarter
+        # finding. Their January start must not relabel April-June as H1.
+        explicit_end, _ = _period(raw.get("current_period"))
+        derived_period = (kind == "financial_interpretation"
+                          and raw.get("fact_type") == "financial_operating_context"
+                          and explicit_end == endpoint)
+        if not derived_period:
+            target_period = next((row.get("start", "") + " 至 " + row["end"] for row in current_intervals if row.get("end") == endpoint), target_period)
     # Counting targets the current endpoint, but the reading card must retain
     # both periods of an explicit comparison between different originals.
     display_period = ""

@@ -179,9 +179,51 @@ def database_fingerprint(connection):
     return result
 
 
-def backup_database(source, target):
+def _configure_fingerprint_temp(connection, memory_bytes):
+    if memory_bytes is None:
+        return
+    connection.execute("PRAGMA temp_store=MEMORY")
+    storage = connection.execute("PRAGMA temp_store").fetchone()
+    limit = connection.execute("PRAGMA hard_heap_limit=" + str(memory_bytes)).fetchone()
+    connection.execute("PRAGMA threads=0")
+    if not storage or storage[0] != 2 or not limit or not 0 < limit[0] <= memory_bytes:
+        raise ValueError("SQLite fingerprint memory policy could not be enforced")
+
+
+def _database_source_bytes(source):
+    result = {}
+    for role, path in (("database", source), ("wal", Path(str(source) + "-wal"))):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError("Linked SQLite source or WAL cannot be snapshotted")
+        if not path.exists():
+            result[role] = {"exists": False}
+            continue
+        before = path.stat()
+        fingerprint = digest(path)
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            raise ValueError("SQLite source bytes changed while fingerprinted")
+        result[role] = {"exists": True, "bytes": after.st_size, "sha256": fingerprint}
+    return result
+
+
+def _same_database_source_bytes(before, after):
+    # SQLite may create an empty WAL when opening a normally closed WAL-mode
+    # database read-only. Both states contain zero commit bytes. Raw existence
+    # observations remain in the manifest; never normalize a non-empty WAL.
+    def wal_state(value):
+        wal = value.get("wal") or {}
+        if not wal.get("exists") or wal.get("bytes") == 0 and wal.get("sha256") == hashlib.sha256(b"").hexdigest():
+            return ("empty",)
+        return wal
+    return before.get("database") == after.get("database") and wal_state(before) == wal_state(after)
+
+
+def backup_database(source, target, *, fingerprint_memory_bytes=None):
     # Connection.__exit__ ends a transaction but does not close its Windows file handle.
     with closing(sqlite3.connect(_readonly_database_uri(source), uri=True, timeout=30)) as original:
+        original.execute("PRAGMA query_only=ON")
+        _configure_fingerprint_temp(original, fingerprint_memory_bytes)
         tables = {row[0] for row in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table in sorted(tables & {"runs", "material_jobs", "jobs", "uploads", "import_jobs", "material_tasks", "online_analysis_jobs"}):
             quoted = '"' + table + '"'
@@ -191,6 +233,7 @@ def backup_database(source, target):
                     raise ValueError("Wait for active analysis/import jobs before creating a snapshot: " + str(source))
         before = database_fingerprint(original)
         with closing(sqlite3.connect(target)) as copied:
+            _configure_fingerprint_temp(copied, fingerprint_memory_bytes)
             original.backup(copied)
             copied.execute("PRAGMA journal_mode=DELETE")
             if copied.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -204,6 +247,62 @@ def _validate_volume_bytes(volume_bytes):
     if (isinstance(volume_bytes, bool) or not isinstance(volume_bytes, int)
             or not 0 < volume_bytes < RELEASE_ASSET_LIMIT):
         raise ValueError("Each volume must be a positive integer smaller than the GitHub Release asset limit")
+
+
+def _write_volume_artifacts(archive, expected_sha256, parts, total):
+    volumes = {"schema_version": "workbench-snapshot-volumes-v1", "output_name": archive.name,
+               "output_bytes": total, "output_sha256": expected_sha256, "parts": parts}
+    artifacts = {
+        VOLUME_MANIFEST: json.dumps(volumes, ensure_ascii=False, indent=2).encode("utf-8"),
+        ASSEMBLY_SCRIPT: (Path(__file__).resolve().parent / ASSEMBLY_SCRIPT).read_bytes(),
+    }
+    for name, data in artifacts.items():
+        path = archive.parent / name
+        if len(data) >= RELEASE_ASSET_LIMIT:
+            raise ValueError("Snapshot metadata exceeds the GitHub Release asset limit")
+        if path.exists() or path.is_symlink():
+            if path.is_symlink() or path.is_junction() or path.read_bytes() != data:
+                raise ValueError("Refusing to overwrite different snapshot metadata: " + name)
+        else:
+            with path.open("xb") as stream:
+                stream.write(data)
+    return volumes
+
+
+def plan_snapshot_volumes(archive, expected_sha256, *, volume_bytes):
+    """Verify every ZIP range and its union without persisting a second copy.
+
+    The standard manifest and assembler are unchanged. A publisher must verify
+    each staged range against this plan and confirm the remote SHA before
+    releasing its single local part. This does not publish anything.
+    """
+    _validate_volume_bytes(volume_bytes)
+    archive = Path(archive)
+    if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,160}\.zip", archive.name)
+            or archive.is_symlink() or archive.is_junction()):
+        raise ValueError("Volume archives need a plain ASCII .zip filename and cannot be links")
+    parts, whole, total = [], hashlib.sha256(), 0
+    expected_bytes = archive.stat().st_size
+    with archive.open("rb") as source:
+        while total < expected_bytes:
+            size, fingerprint = 0, hashlib.sha256()
+            while size < volume_bytes:
+                block = source.read(min(1024 * 1024, volume_bytes - size))
+                if not block:
+                    break
+                fingerprint.update(block)
+                whole.update(block)
+                size += len(block)
+            if not 0 < size < RELEASE_ASSET_LIMIT:
+                raise ValueError("Snapshot range size exceeds the Release asset limit")
+            parts.append({"name": archive.name + f".part{len(parts) + 1:02d}",
+                          "bytes": size, "sha256": fingerprint.hexdigest()})
+            total += size
+        if source.read(1):
+            raise ValueError("Snapshot grew while planning verified ranges")
+    if total != expected_bytes or whole.hexdigest() != expected_sha256 or digest(archive) != expected_sha256:
+        raise ValueError("Snapshot changed while planning verified ranges")
+    return _write_volume_artifacts(archive, expected_sha256, parts, total)
 
 
 def prepare_snapshot_volumes(archive, expected_sha256, *, volume_bytes):
@@ -259,26 +358,17 @@ def prepare_snapshot_volumes(archive, expected_sha256, *, volume_bytes):
                 temporary.unlink(missing_ok=True)
     if total != archive.stat().st_size or whole.hexdigest() != expected_sha256 or digest(archive) != expected_sha256:
         raise ValueError("Snapshot changed while preparing verified volumes")
-    volumes = {"schema_version": "workbench-snapshot-volumes-v1", "output_name": archive.name,
-               "output_bytes": total, "output_sha256": expected_sha256, "parts": parts}
-    artifacts = {
-        VOLUME_MANIFEST: json.dumps(volumes, ensure_ascii=False, indent=2).encode("utf-8"),
-        ASSEMBLY_SCRIPT: (Path(__file__).resolve().parent / ASSEMBLY_SCRIPT).read_bytes(),
-    }
-    for name, data in artifacts.items():
-        path = archive.parent / name
-        if len(data) >= RELEASE_ASSET_LIMIT:
-            raise ValueError("Snapshot metadata exceeds the GitHub Release asset limit")
-        if path.exists() or path.is_symlink():
-            if path.is_symlink() or path.is_junction() or path.read_bytes() != data:
-                raise ValueError("Refusing to overwrite different snapshot metadata: " + name)
-        else:
-            with path.open("xb") as stream:
-                stream.write(data)
-    return volumes
+    return _write_volume_artifacts(archive, expected_sha256, parts, total)
 
 
-def build(root, output, *, context=False, volume_bytes=None):
+def build(root, output, *, context=False, volume_bytes=None, volume_manifest_only=False,
+          manifest_limit_bytes=None, fingerprint_memory_bytes=None):
+    if fingerprint_memory_bytes is not None and (type(fingerprint_memory_bytes) is not int or fingerprint_memory_bytes <= 0):
+        raise ValueError("SQLite fingerprint heap limit must be a positive byte count")
+    if manifest_limit_bytes is not None and (type(manifest_limit_bytes) is not int or not 0 < manifest_limit_bytes < RELEASE_ASSET_LIMIT):
+        raise ValueError("Manifest limit must be a positive byte count below the asset limit")
+    if volume_manifest_only and volume_bytes is None:
+        raise ValueError("Manifest-only publication requires an explicit volume size")
     if volume_bytes is not None:
         _validate_volume_bytes(volume_bytes)
     root, output = _windows_long_path(root), output.resolve()
@@ -288,6 +378,9 @@ def build(root, output, *, context=False, volume_bytes=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_suffix(".zip.partial")
     entries, database_receipts = [], {}
+    database_final_source_bytes = {}
+    database_source_bytes = {relative: _database_source_bytes(source) for relative, source, _ in selected
+                             if source.suffix.lower() in {".sqlite3", ".db"}}
     with tempfile.TemporaryDirectory(prefix="github-snapshot-", dir=root / "tmp") as temporary:
         temporary = Path(temporary)
         prepared = []
@@ -295,7 +388,8 @@ def build(root, output, *, context=False, volume_bytes=None):
             path = source
             if source.suffix.lower() in {".sqlite3", ".db"}:
                 path = temporary / f"database-{index}.sqlite3"
-                database_receipts[relative] = backup_database(source, path)
+                database_receipts[relative] = (backup_database(source, path) if fingerprint_memory_bytes is None else
+                    backup_database(source, path, fingerprint_memory_bytes=fingerprint_memory_bytes))
             findings = secret_findings(path)
             if findings:
                 report = {"path": relative, "rules": findings, "note": "Matched values are never printed or published."}
@@ -306,12 +400,27 @@ def build(root, output, *, context=False, volume_bytes=None):
             prepared.append((relative, source, path, fingerprint))
             if (index + 1) % 500 == 0:
                 print(json.dumps({"prepared": index + 1, "total": len(selected)}), flush=True)
+        # Finish every SQL ORDER BY fingerprint before a ZIP coexists with all
+        # backups. Under the opt-in policy, temporary sorting is memory-only
+        # and SQLite's process heap is hard-limited; exhaustion fails safely.
+        for relative, source, path, _ in prepared:
+            if path != source:
+                with closing(sqlite3.connect(_readonly_database_uri(source), uri=True)) as connection:
+                    connection.execute("PRAGMA query_only=ON")
+                    _configure_fingerprint_temp(connection, fingerprint_memory_bytes)
+                    if database_fingerprint(connection) != database_receipts[relative]:
+                        raise ValueError("Database changed after its verified backup: " + relative)
+                if not _same_database_source_bytes(database_source_bytes[relative], _database_source_bytes(source)):
+                    raise ValueError("Database source or WAL bytes changed before ZIP creation: " + relative)
         manifest = {"schema_version": "github-private-project-snapshot-v1", "created_at": datetime.now(timezone.utc).isoformat(),
             "repository": "50pac/viewpoint-research-workbench", "files": entries, "excluded": excluded,
-            "sqlite_backups": database_receipts, "source_control": "git files are versioned; runtime files are restored from this private snapshot",
+            "sqlite_backups": database_receipts, "sqlite_source_byte_fingerprints": database_source_bytes,
+            "sqlite_empty_wal_rule": "Absent WAL and verified zero-byte WAL are equivalent; nonempty WAL changes are rejected.", "source_control": "git files are versioned; runtime files are restored from this private snapshot",
             "credential_scan": "private key/provider token/JWT patterns; never share per-device login credentials",
             "history": "No source originals or archived results are rewritten. Database physical bytes may differ after a verified SQLite backup."}
         encoded_manifest = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+        if manifest_limit_bytes is not None and len(encoded_manifest) > manifest_limit_bytes:
+            raise ValueError("Snapshot manifest exceeds the explicit publication metadata limit")
         with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
             for index, (relative, source, path, expected) in enumerate(prepared):
                 archive.write(path, relative)
@@ -323,6 +432,14 @@ def build(root, output, *, context=False, volume_bytes=None):
         with zipfile.ZipFile(partial) as archive:
             if archive.testzip() is not None or set(archive.namelist()) != {entry["path"] for entry in entries} | {MANIFEST}:
                 raise ValueError("ZIP CRC or exact file-set verification failed")
+            for entry in entries:
+                fingerprint, size = hashlib.sha256(), 0
+                with archive.open(entry["path"]) as member:
+                    for block in iter(lambda: member.read(1024 * 1024), b""):
+                        fingerprint.update(block)
+                        size += len(block)
+                if size != entry["bytes"] or fingerprint.hexdigest() != entry["sha256"]:
+                    raise ValueError("ZIP member size or SHA256 verification failed: " + entry["path"])
         # A second inventory makes a late-added source or evidence file visible.
         after, _ = inventory(root, include_context=context)
         if [(r, str(s), c) for r, s, c in after] != [(r, str(s), c) for r, s, c in selected]:
@@ -332,9 +449,12 @@ def build(root, output, *, context=False, volume_bytes=None):
                 if digest(source) != expected:
                     raise ValueError("Source content changed after being archived: " + relative)
             else:
-                with closing(sqlite3.connect(_readonly_database_uri(source), uri=True)) as connection:
-                    if database_fingerprint(connection) != database_receipts[relative]:
-                        raise ValueError("Database changed after its verified backup: " + relative)
+                final_bytes = _database_source_bytes(source)
+                if not _same_database_source_bytes(database_source_bytes[relative], final_bytes):
+                    # Logical source/copy equality was proved before writing ZIP;
+                    # unchanged commit bytes preserve it without late SQL sorting.
+                    raise ValueError("Database source or WAL bytes changed during ZIP creation: " + relative)
+                database_final_source_bytes[relative] = final_bytes
         if volume_bytes is None and partial.stat().st_size >= RELEASE_ASSET_LIMIT:
             raise ValueError("Snapshot exceeds GitHub Release asset limit; rerun with --volume-size-mib 64")
         _publish_new_file(partial, output)
@@ -344,13 +464,19 @@ def build(root, output, *, context=False, volume_bytes=None):
     receipt = {"zip": str(output), "bytes": output.stat().st_size, "sha256": sha, "files": len(entries),
         "git_files": sum(e["channel"] == "git" for e in entries), "runtime_files": sum(e["channel"] == "runtime" for e in entries),
         "sqlite_backups": len(database_receipts), "uncompressed_bytes": sum(e["bytes"] for e in entries),
-        "secret_pattern_findings": 0, "zip_crc": "passed", "file_set": "passed"}
+        "secret_pattern_findings": 0, "zip_crc": "passed", "file_set": "passed", "zip_member_sha256": "passed",
+        "sqlite_fingerprint_temp": {"storage": "memory", "heap_limit_bytes": fingerprint_memory_bytes}
+            if fingerprint_memory_bytes is not None else {"storage": "sqlite_default"},
+        "sqlite_source_byte_verification": "before/after DB+WAL SHA256 passed; empty WAL equivalence",
+        "sqlite_source_final_byte_fingerprints": database_final_source_bytes}
     if volume_bytes is not None:
-        volumes = prepare_snapshot_volumes(output, sha, volume_bytes=volume_bytes)
+        prepare = plan_snapshot_volumes if volume_manifest_only else prepare_snapshot_volumes
+        volumes = prepare(output, sha, volume_bytes=volume_bytes)
         receipt.update({"publication_mode": "volumes", "volume_bytes": volume_bytes,
                         "volume_count": len(volumes["parts"]), "volume_manifest": VOLUME_MANIFEST,
                         "release_asset_limit_bytes": RELEASE_ASSET_LIMIT,
-                        "volume_verification": "per-part and reconstructed ZIP SHA256 passed"})
+                        "volume_verification": "per-part and reconstructed ZIP SHA256 passed",
+                        "volume_storage": "zip_ranges" if volume_manifest_only else "materialized_parts"})
     (output.parent / "build-receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
     return receipt
 
@@ -361,11 +487,19 @@ def main():
     parser.add_argument("--include-project-context", action="store_true")
     parser.add_argument("--volume-size-mib", type=int,
                         help="Prepare verified Release volumes (for example 64); the full ZIP may exceed 2 GiB")
+    parser.add_argument("--volume-manifest-only", action="store_true",
+                        help="Verify ZIP ranges and write standard volume metadata without saving all parts")
+    parser.add_argument("--manifest-limit-mib", type=int, help="Optional explicit upper bound for snapshot manifest size")
+    parser.add_argument("--sqlite-temp-memory-mib", type=int,
+                        help="Optional memory-only SQLite fingerprint sorting with a process heap hard limit")
     args = parser.parse_args()
     volume_bytes = args.volume_size_mib * 1024**2 if args.volume_size_mib is not None else None
     (ROOT / "tmp").mkdir(exist_ok=True)
     print(json.dumps(build(ROOT, args.output, context=args.include_project_context,
-                           volume_bytes=volume_bytes), ensure_ascii=False, indent=2))
+                           volume_bytes=volume_bytes, volume_manifest_only=args.volume_manifest_only,
+                           manifest_limit_bytes=args.manifest_limit_mib * 1024**2 if args.manifest_limit_mib is not None else None,
+                           fingerprint_memory_bytes=args.sqlite_temp_memory_mib * 1024**2 if args.sqlite_temp_memory_mib is not None else None),
+                     ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

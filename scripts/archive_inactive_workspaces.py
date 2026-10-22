@@ -131,14 +131,20 @@ def load_plan(plan_path):
     protected = [checked_path(p, must_exist=False) for p in plan.get("protected_paths", [])]
     if not candidates:
         raise ValueError("No candidate files or directories")
-    for index, candidate in enumerate(candidates):
+    candidate_set = set(candidates)
+    if len(candidate_set) != len(candidates):
+        raise ValueError("Candidate paths overlap: duplicate candidate")
+    protected_set = set(protected)
+    protected_ancestors = {parent for path in protected for parent in path.parents}
+    for candidate in candidates:
         mode = candidate.lstat().st_mode
         if (candidate == root or not within(candidate, root)
                 or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))):
             raise ValueError("Candidate must be a regular file or directory strictly within workspace_root: " + str(candidate))
-        if any(overlaps(candidate, p) for p in protected):
+        ancestors = set(candidate.parents)
+        if candidate in protected_set or candidate in protected_ancestors or ancestors & protected_set:
             raise ValueError("Candidate overlaps a protected path: " + str(candidate))
-        if any(overlaps(candidate, other) for other in candidates[:index]):
+        if ancestors & candidate_set:
             raise ValueError("Candidate paths overlap: " + str(candidate))
     normalized = {
         "workspace_root": str(root), "candidates": [{"path": str(p)} for p in candidates],
@@ -188,12 +194,19 @@ def open_source(path, expected):
     try:
         opened_identity = identity(os.fstat(descriptor))
         comparable = dict(opened_identity)
+        expected_comparable = dict(expected)
         if os.name == "nt":
             # Python 3.12 Windows lstat reports creation time here whereas
             # fstat reports the handle's change time. Compare like with like;
             # retain the actual handle change time for the after-read check.
             comparable["ctime_ns"] = expected["ctime_ns"]
-        if comparable != expected:
+            # lstat derives execute bits from .cmd/.exe names; fstat has no
+            # filename. Ignore only those synthetic bits for this comparison.
+            # File type/read-write bits remain strict, as does the raw handle
+            # identity before and after content reads.
+            comparable["mode"] &= ~0o111
+            expected_comparable["mode"] &= ~0o111
+        if comparable != expected_comparable:
             raise ValueError("Source identity changed while opening: " + str(path))
         checked_path(path)
         if identity(path.lstat()) != expected:
@@ -391,6 +404,13 @@ def build(plan_path, archive_path):
         if os.path.lexists(output):
             raise ValueError("Refusing to overwrite an existing output: " + str(output))
     entries = scan(plan)
+    # Catch platform/path metadata incompatibility before spending time or disk
+    # space compressing any data. This opens every file read-only without
+    # reading its body; normal write-time and final hash checks still follow.
+    for entry in entries:
+        if entry["type"] == "file":
+            with open_source(root / entry["path"], entry["metadata"]):
+                pass
     manifest = {"schema": SCHEMA, "created_utc": datetime.now(timezone.utc).isoformat(),
                 "plan": plan, "plan_sha256": plan_sha256, "entries": entries}
     archive_path.parent.mkdir(parents=True, exist_ok=True)

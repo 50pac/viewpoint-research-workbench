@@ -303,3 +303,52 @@ def test_ntfs_directory_size_change_is_ignored_but_mtime_change_is_refused(works
     with pytest.raises(ValueError, match="Source directory changed while scanning"):
         cold.build(w.plan, w.archive.with_name("must-refuse-changed-directory.zip"))
     assert not w.archive.with_name("must-refuse-changed-directory.zip").exists()
+
+
+def test_cmd_and_opaque_exe_round_trip_and_early_handle_preflight(workspace, monkeypatch):
+    w = workspace
+    cmd = w.source / "Start-Background.cmd"
+    executable = w.source / "opaque.exe"
+    cmd.write_bytes(b"@echo off\r\necho isolated archive fixture\r\n")
+    executable.write_bytes(b"MZ\x00opaque executable bytes, never executed\xff")
+    cold.build(w.plan, w.archive)
+    destination = w.tmp / "windows-executable-name-restore"
+    cold.restore(w.archive, destination)
+    assert (destination / cmd.relative_to(w.root)).read_bytes() == cmd.read_bytes()
+    assert (destination / executable.relative_to(w.root)).read_bytes() == executable.read_bytes()
+
+    real_open = cold.open_source
+    opened = []
+    second_archive = w.archive.with_name("preflight-refused.zip")
+
+    def refuse_late_file(path, expected):
+        opened.append(path)
+        assert not Path(str(second_archive) + ".part").exists()
+        if path == executable:
+            raise ValueError("Synthetic handle incompatibility before body reads")
+        return real_open(path, expected)
+
+    def unexpected_write(*args):
+        pytest.fail("Compression must not start before all handle preflight checks pass")
+
+    monkeypatch.setattr(cold, "open_source", refuse_late_file)
+    monkeypatch.setattr(cold, "write_source", unexpected_write)
+    with pytest.raises(ValueError, match="before body reads"):
+        cold.build(w.plan, second_archive)
+    assert executable in opened and cmd in opened
+    assert not second_archive.exists()
+    assert not Path(str(second_archive) + ".part").exists()
+
+
+@pytest.mark.parametrize("selection", ["duplicate", "parent-first", "child-first"])
+def test_candidate_overlap_is_refused_in_either_order(workspace, selection):
+    w = workspace
+    parent, child = str(w.source), str(w.source / "nested")
+    paths = {"duplicate": [parent, parent], "parent-first": [parent, child],
+             "child-first": [child, parent]}[selection]
+    plan = json.loads(w.plan.read_text(encoding="utf-8"))
+    plan["candidates"] = [{"path": path} for path in paths]
+    w.plan.write_text(json.dumps(plan), encoding="utf-8")
+    with pytest.raises(ValueError, match="Candidate paths overlap"):
+        cold.build(w.plan, w.archive)
+    assert not w.archive.exists()

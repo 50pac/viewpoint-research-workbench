@@ -1240,17 +1240,36 @@ def _history_summaries(archive):
             return copy.deepcopy(cached[1])
         fields = ("mode", "company", "created_at", "parent", "supersedes", "result_version", "research_submode",
                   "old_document_id", "new_document_id", "stage", "revision_reason", "cutoff")
-        projections = ",".join(f"json_extract(s.value,'$.{field}')" for field in fields)
-        records = db.execute("SELECT r.id,r.status," + projections + ",json_extract(d.value,'$.meta.company') "
+        # One multi-path call returns only a small JSON array. Separate calls
+        # repeatedly walk the same potentially very large snapshot on a cold read.
+        paths = ",".join(f"'$.{field}'" for field in fields)
+        records = db.execute("SELECT r.id,r.status,json_extract(s.value," + paths + ") "
             "FROM runs r JOIN snapshots s ON s.seq=(SELECT MAX(seq) FROM snapshots WHERE run_id=r.id) "
-            "LEFT JOIN documents d ON d.id=json_extract(s.value,'$.new_document_id') ORDER BY r.rowid DESC").fetchall()
-    summaries = []
-    for record in records:
-        row = {"id": record[0], "status": record[1], **dict(zip(fields, record[2:-1], strict=True))}
-        if row.get("company"):
-            row["company"] = json.loads(row["company"])
-        row["legacy_company"] = record[-1]
-        summaries.append(row)
+            "ORDER BY r.rowid DESC").fetchall()
+        summaries = []
+        for record in records:
+            projected = json.loads(record[2])
+            row = {"id": record[0], "status": record[1], **dict(zip(fields, projected, strict=True))}
+            # JSON objects are already decoded by the multi-path array. Preserve
+            # older explicitly encoded company JSON without decoding objects twice.
+            if row.get("company") and isinstance(row["company"], str):
+                row["company"] = json.loads(row["company"])
+            row["legacy_company"] = None
+            summaries.append(row)
+        # Only pre-workflow results need their company from the source metadata.
+        # Looking it up after projection avoids a second snapshot JSON walk for
+        # every modern task; batches retain all history without a SQL limit.
+        legacy_ids = list(dict.fromkeys(row["new_document_id"] for row in summaries
+            if not row.get("mode") and row.get("new_document_id")))
+        legacy_companies = {}
+        for offset in range(0, len(legacy_ids), 900):
+            batch = legacy_ids[offset:offset + 900]
+            marks = ",".join("?" for _ in batch)
+            legacy_companies.update(db.execute("SELECT id,json_extract(value,'$.meta.company') "
+                "FROM documents WHERE id IN (" + marks + ")", batch))
+        for row in summaries:
+            if not row.get("mode"):
+                row["legacy_company"] = legacy_companies.get(row.get("new_document_id"))
     summaries.extend(legacy_financial_runs(archive))
     # A fresh check avoids retaining a projection if a background stage was
     # saved while the slow query ran. The next read will retry against that stage.

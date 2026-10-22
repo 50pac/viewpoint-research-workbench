@@ -398,7 +398,7 @@ def _verify_zip_member(archive, entry):
         raise ValueError("ZIP member size or SHA256 verification failed: " + entry["path"])
 
 
-def _write_sequential_member(archive, path, relative, expected):
+def _write_sequential_member(archive, path, relative, expected, *, compressed_limit=None):
     # ZipInfo.from_file/ZipFile.write normalize the stored filename on Windows
     # but can retain backslashes in orig_filename until a fresh reopen. Build
     # the slash-only identity explicitly so same-writer verification is valid.
@@ -408,7 +408,14 @@ def _write_sequential_member(archive, path, relative, expected):
     info._compresslevel = archive.compresslevel
     info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
     with path.open("rb") as stream, archive.open(info, "w", force_zip64=True) as member:
+        if compressed_limit is not None:
+            from sqlite_snapshot_plan import BoundedCompressor
+            member._compressor = BoundedCompressor(member._compressor, compressed_limit)
+        size = 0
         for block in iter(lambda: stream.read(1024 * 1024), b""):
+            size += len(block)
+            if compressed_limit is not None and size > expected["bytes"]:
+                raise ValueError("SQLite member grew beyond its exact uncompressed bound")
             member.write(block)
 
 
@@ -466,7 +473,8 @@ def _verify_sequential_sources(root, selected, initial, source_sql, context):
 
 
 def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_only,
-                      manifest_limit_bytes, fingerprint_memory_bytes):
+                      manifest_limit_bytes, fingerprint_memory_bytes,
+                      sqlite_compression_plan=None, sqlite_compression_plan_sha256=None):
     if fingerprint_memory_bytes not in (None, SEQUENTIAL_SQLITE_MEMORY_BYTES) or isinstance(fingerprint_memory_bytes, bool):
         raise ValueError("Sequential SQLite backups require the 512 MiB memory-only fingerprint policy")
     memory_bytes = SEQUENTIAL_SQLITE_MEMORY_BYTES
@@ -505,6 +513,21 @@ def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_on
     sql = sorted((row for row in selected if row[0] in source_sql), key=lambda row: (
         -sum(item.get("bytes", 0) for item in source_sql[row[0]].values()), row[0]))
     non_sql = [row for row in selected if row[0] not in source_sql]
+    exact_plan, exact_proof, package_view = None, {}, None
+    if sqlite_compression_plan is not None:
+        from types import SimpleNamespace
+
+        from sqlite_snapshot_plan import SCHEMA, load_sqlite_compression_plan
+        package_view = SimpleNamespace(**globals())
+        exact_plan = load_sqlite_compression_plan(root, sqlite_compression_plan,
+            sqlite_compression_plan_sha256, package_view, context=context,
+            selected=selected, initial=initial, source_sql=source_sql)
+        by_name = {row[0]: row for row in sql}
+        sql = [by_name[name] for name in exact_plan["sqlite_backup_order"]]
+        exact_proof = {"sqlite_exact_compression_policy": SCHEMA,
+            "sqlite_compression_plan_sha256": sqlite_compression_plan_sha256,
+            "sqlite_exact_compression_members": {name: row["backup"] for name, row in exact_plan["databases"].items()},
+            "sqlite_exact_compression_verification": "rebuilt bytes/SHA256/logical records and full deflate recount matched before member write; actual compressed bytes matched"}
     upper = {relative:sum(item.get("bytes", 0) for item in source_sql[relative].values()) for relative, _, _ in sql}
     output.parent.mkdir(parents=True, exist_ok=True)
     (root / "tmp").mkdir(exist_ok=True)
@@ -546,7 +569,18 @@ def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_on
             if not _same_database_source_bytes(source_sql[relative], _database_source_bytes(source)):
                 raise ValueError("Database source or WAL bytes changed during backup: " + relative)
             entry = {"path":relative, **expected, "channel":kind}
-            _write_sequential_member(archive, path, relative, expected)
+            if exact_plan is not None:
+                from sqlite_snapshot_plan import verify_planned_backup
+                planned = exact_plan["databases"][relative]
+                verify_planned_backup(path, database_receipts[relative], planned, package_view)
+                _write_sequential_member(archive, path, relative, expected,
+                    compressed_limit=planned["backup"]["deflate_bytes"])
+                info = archive.getinfo(relative)
+                if (info.compress_type != zipfile.ZIP_DEFLATED or info.file_size != expected["bytes"]
+                        or info.compress_size != planned["backup"]["deflate_bytes"]):
+                    raise ValueError("SQLite ZIP member compressed bytes differ from its exact plan")
+            else:
+                _write_sequential_member(archive, path, relative, expected)
             _verify_zip_member(archive, entry)
             if not _same_database_source_bytes(source_sql[relative], _database_source_bytes(source)):
                 raise ValueError("Database source or WAL bytes changed during member verification: " + relative)
@@ -571,6 +605,7 @@ def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_on
             "source_control":"git files are versioned; runtime files are restored from this private snapshot",
             "credential_scan":"private key/provider token/JWT patterns; never share per-device login credentials",
             "history":"No source originals or archived results are rewritten. Database physical bytes may differ after a verified SQLite backup."}
+        manifest.update(exact_proof)
         encoded_manifest = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
         if len(encoded_manifest) > manifest_limit_bytes:
             raise ValueError("Snapshot manifest exceeds the explicit publication metadata limit")
@@ -591,6 +626,10 @@ def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_on
     # Range verification can be long. Do not certify the earlier source check
     # as final if an original changed while the ZIP ranges were being read.
     final_sql = _verify_sequential_sources(root, selected, initial, source_sql, context)
+    if exact_plan is not None:
+        _reject_reparse_ancestors(sqlite_compression_plan)
+        if digest(sqlite_compression_plan) != sqlite_compression_plan_sha256:
+            raise ValueError("Exact SQLite compression plan changed during the build")
     # Publish external metadata only after source and whole-ZIP checks. Existing
     # metadata is never overwritten, including metadata from another ZIP name.
     with (output.parent / MANIFEST).open("xb") as stream:
@@ -615,6 +654,7 @@ def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_on
         "sqlite_fingerprint_temp":{"storage":"memory", "heap_limit_bytes":memory_bytes},
         "sqlite_source_byte_verification":"before/after DB+WAL SHA256 passed; empty WAL equivalence",
         "sqlite_source_final_byte_fingerprints":final_sql}
+    receipt.update(exact_proof)
     if volumes is not None:
         receipt.update({"publication_mode":"volumes", "volume_bytes":volume_bytes,
             "volume_count":len(volumes["parts"]), "volume_manifest":VOLUME_MANIFEST,
@@ -657,13 +697,24 @@ def _build_sequential(root, output, *, context, volume_bytes, volume_manifest_on
 
 
 def build(root, output, *, context=False, volume_bytes=None, volume_manifest_only=False,
-          manifest_limit_bytes=None, fingerprint_memory_bytes=None, sequential_sqlite_backups=False):
+          manifest_limit_bytes=None, fingerprint_memory_bytes=None, sequential_sqlite_backups=False,
+          sqlite_compression_plan=None, sqlite_compression_plan_sha256=None):
     if type(sequential_sqlite_backups) is not bool:
         raise ValueError("Sequential SQLite backup mode must be explicitly enabled with a boolean")
+    if ((sqlite_compression_plan is None) != (sqlite_compression_plan_sha256 is None)
+            or sqlite_compression_plan is not None and not sequential_sqlite_backups):
+        raise ValueError("An exact SQLite compression plan and trusted SHA256 require each other and sequential mode")
+    if sqlite_compression_plan is not None:
+        if (not isinstance(sqlite_compression_plan_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", sqlite_compression_plan_sha256)):
+            raise ValueError("Exact SQLite compression requires an independently pinned plan SHA256")
+        sqlite_compression_plan = Path(sqlite_compression_plan)
     if sequential_sqlite_backups:
         return _build_sequential(root, output, context=context, volume_bytes=volume_bytes,
             volume_manifest_only=volume_manifest_only, manifest_limit_bytes=manifest_limit_bytes,
-            fingerprint_memory_bytes=fingerprint_memory_bytes)
+            fingerprint_memory_bytes=fingerprint_memory_bytes,
+            sqlite_compression_plan=sqlite_compression_plan,
+            sqlite_compression_plan_sha256=sqlite_compression_plan_sha256)
     if fingerprint_memory_bytes is not None and (type(fingerprint_memory_bytes) is not int or fingerprint_memory_bytes <= 0):
         raise ValueError("SQLite fingerprint heap limit must be a positive byte count")
     if manifest_limit_bytes is not None and (type(manifest_limit_bytes) is not int or not 0 < manifest_limit_bytes < RELEASE_ASSET_LIMIT):
@@ -795,6 +846,10 @@ def main():
                         help="Optional memory-only SQLite fingerprint sorting with a process heap hard limit")
     parser.add_argument("--sequential-sqlite-backups", action="store_true",
                         help="Opt-in single-backup mode; requires 512 MiB SQLite memory and manifest-only volumes")
+    parser.add_argument("--sqlite-compression-plan", type=Path,
+                        help="Optional source-bound exact SQLite compression plan; sequential mode only")
+    parser.add_argument("--sqlite-compression-plan-sha256",
+                        help="Independently pinned SHA256 returned when the exact plan was created")
     args = parser.parse_args()
     volume_bytes = args.volume_size_mib * 1024**2 if args.volume_size_mib is not None else None
     (ROOT / "tmp").mkdir(exist_ok=True)
@@ -802,7 +857,9 @@ def main():
                            volume_bytes=volume_bytes, volume_manifest_only=args.volume_manifest_only,
                            manifest_limit_bytes=args.manifest_limit_mib * 1024**2 if args.manifest_limit_mib is not None else None,
                            fingerprint_memory_bytes=args.sqlite_temp_memory_mib * 1024**2 if args.sqlite_temp_memory_mib is not None else None,
-                           sequential_sqlite_backups=args.sequential_sqlite_backups),
+                           sequential_sqlite_backups=args.sequential_sqlite_backups,
+                           sqlite_compression_plan=args.sqlite_compression_plan,
+                           sqlite_compression_plan_sha256=args.sqlite_compression_plan_sha256),
                      ensure_ascii=False, indent=2))
 
 

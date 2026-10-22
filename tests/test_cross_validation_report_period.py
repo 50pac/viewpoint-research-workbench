@@ -1,12 +1,12 @@
 """Report publication time is separate from an unbound claim's period."""
-from copy import deepcopy
 import io
 import zipfile
+from copy import deepcopy
 from xml.etree import ElementTree as ET
 
 import pytest
-
 from test_report_exports import report_fixture
+
 from viewpoint_archive.report_exports import export_report, report_rows
 from viewpoint_archive.report_presentation import build_report_model
 

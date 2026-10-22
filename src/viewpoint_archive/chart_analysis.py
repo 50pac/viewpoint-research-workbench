@@ -19,6 +19,7 @@ from .domain import Record
 
 CHART_READING_VERSION = "chart-reading-v2"
 NATIVE_AXIS_POLICY = "native-axis-witness-v1"
+NATIVE_CANDIDATE_POLICY = "native-bulleted-chart-candidates-v1"
 ChartMetric = Literal["revenue", "parent_profit", "gross_margin", "consolidated_net_margin",
     "parent_net_margin", "research_expense", "research_expense_ratio", "selling_expense_ratio",
     "admin_expense_ratio", "finance_expense_ratio", "revenue_yoy", "parent_profit_yoy", "other"]
@@ -153,7 +154,7 @@ _UNNUMBERED = re.compile(r"^(?:(?:公司)?近[一二三123]年|公司)?(?:市场
     r"行情走势|盈利能力|营收及增速|收入及增速|利润及增速|财务趋势|业绩趋势)(?:[（(][^）)]{0,20}[）)])?$")
 
 
-def _extra_regions(page, text, numbered):
+def _extra_regions(page, text, numbered, *, candidate_policy=None):
     """Inventory unnumbered chart-like layouts, without recognizing numbers.
 
     A short chart label alone is insufficient. A raster image or a cluster of
@@ -173,9 +174,18 @@ def _extra_regions(page, text, numbered):
             # never promoted to a figure heading.
             for end in range(index + 1, min(index + 5, len(ordered)) + 1):
                 title = "".join(w["text"] for w in ordered[index:end]).strip()
-                if not _UNNUMBERED.fullmatch(title):
+                if not (_UNNUMBERED.fullmatch(title) or
+                        candidate_policy == NATIVE_CANDIDATE_POLICY and title == "走势比较"):
                     continue
                 left, top = max(0, word["x0"] - 4), word["top"]
+                if candidate_policy == NATIVE_CANDIDATE_POLICY and index:
+                    marker = ordered[index - 1]
+                    if (re.fullmatch(r"[■◼▪●•◆◇]", marker["text"])
+                            and 0 <= word["x0"] - marker["x1"] < 24):
+                        # A bullet indents the title relative to its plot. Keep
+                        # the native column's left edge, rather than clipping
+                        # axis/series strokes which begin left of the text.
+                        left = max(0, marker["x0"] - 4)
                 right = min(page.width - 15, max(ordered[end - 1]["x1"] + 165, left + 180))
                 next_columns = [w["x0"] - 8 for w in words if abs(w["top"] - top) < 8
                     and w["x0"] > ordered[end - 1]["x1"] + 20]
@@ -256,7 +266,8 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
                     "title": region["title"], "bbox": region["bbox"], "kind": "native_table",
                     "reason": "原生年份表头与多行数值列对齐，保留为研究表格，不占视觉数据图预算。"} for region in tables)
                 regions = [region for region in regions if region not in tables]
-                regions.extend(_extra_regions(native, page.text, regions))
+                regions.extend(_extra_regions(native, page.text, regions,
+                    candidate_policy=NATIVE_CANDIDATE_POLICY))
                 if regions:
                     regions_by_page[(document.id, page.number)] = regions
                     candidates.append((page, [region["title"] for region in regions]))
@@ -323,6 +334,7 @@ def prepare_charts(root: Path, documents, checkpoint=lambda: None):
                                     "reason": "每页最多四幅图，其余保留原件待核。"})
     return {"schema_version": CHART_READING_VERSION,
             "inventory_version": "native-layout-inventory-v2",
+            "inventory_candidate_policy": NATIVE_CANDIDATE_POLICY,
             "point_identity_version": "chart-series-identity-v1",
             "status": "prepared" if charts else "partial" if omitted or inventory_gaps else "not_required",
             "inventory_gaps": inventory_gaps,

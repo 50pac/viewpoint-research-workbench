@@ -15,6 +15,7 @@ from .domain import Quote, verify_quote
 VERSION = "critical-topics-v1"
 CURRENT_VERSION = "critical-topics-v4"
 DISCLOSURE_VERSION = "critical-disclosures-v1"
+CONTENT_SCOPE_POLICY = "reference-title-and-risk-scope-v1"
 TOPICS = {
     "dividends": ("分红与股东回报", r"分红|现金股利|股息|派息|每股派"),
     "buybacks": ("股份回购", r"回购"),
@@ -444,6 +445,55 @@ def _observe_v3(doc):
     return found
 
 
+def _reference_title_hit(text, start, end):
+    """Recognize only an explicit dated reference-title tail, not its column.
+
+    Native reading can interleave a bibliography title with current prose. Do
+    not discard the whole angle-bracket span or everything after the related
+    research heading: those ranges may also contain real current disclosures.
+    """
+    before, after = text[max(0, start - 240):start], text[end:end + 90]
+    opened = list(re.finditer(r"<<|《", before))
+    if not opened or re.search(r">>|》", before[opened[-1].end():]):
+        return False
+    close = r">>" if opened[-1][0] == "<<" else "》"
+    closed = re.search(close + r"\s*[-—–]*\s*20\d{2}(?:[-年/.]|\b)", after)
+    if closed is None:
+        return False
+    tail = after[:closed.start()]
+    # A current numerical disclosure interleaved before the closing title is
+    # not proven to belong to the bibliography. Keep it for normal checking.
+    return not re.search(r"[。；;！？!?\d%％]|每股|同比|亿元|派发|公司拟|计划分配", tail)
+
+
+def _symbol_only(value):
+    return not re.search(r"[A-Za-z0-9\u4e00-\u9fff]", value or "")
+
+
+def observe_current_topics(doc):
+    """New optional scope policy; legacy observers remain byte compatible."""
+    found = _observe_v3(doc)
+    for topic, rows in found.items():
+        retained = []
+        for row in rows:
+            if row["metric"] == topic and row["value"] is None:
+                quote, term = row["quote"], row["exact_term"]
+                hits = [quote["start"] + match.start() for match in re.finditer(re.escape(term), quote["text"])]
+                page = next(page for page in doc.pages if page.number == quote["page"])
+                if hits and all(_reference_title_hit(page.text, start, start + len(term)) for start in hits):
+                    continue
+            if row["metric"] == "disclosed_risk_item" and _symbol_only(row.get("value")):
+                continue
+            if row["metric"] == "disclosed_risk_list":
+                items = [item for item in row.get("risk_items", []) if not _symbol_only(item)]
+                if not items:
+                    continue
+                row = {**row, "risk_items": items, "value": "；".join(items)}
+            retained.append(row)
+        found[topic] = retained
+    return found
+
+
 def _comparison_signature(row):
     base = tuple(row[k] for k in ("company", "metric", "period", "unit", "relation", "modality"))
     if row["metric"] in {"dividend_per_share", "buyback_budget", "target_price"}:
@@ -597,8 +647,8 @@ def _build_review_v3(old, new):
     return review
 
 
-def build_critical_topic_review(old, new):
-    review = _build_review_v2(old, new, observer=_observe_v3)
+def _build_current_review(old, new, *, content_scope=False):
+    review = _build_review_v2(old, new, observer=observe_current_topics if content_scope else _observe_v3)
     review["schema_version"] = CURRENT_VERSION
     for topic in review["topics"]:
         topic["disclosures"] = _single_disclosures(topic, target_display=True)
@@ -610,16 +660,22 @@ def build_critical_topic_review(old, new):
                 comparison["conclusion"] = (f"{before['period'] or '两期'}{target_price_label(before)}研报列示由"
                     f"{before['value']}{before['unit']}变为{after['value']}{after['unit']}，"
                     + ("表述有变化。" if comparison["status"] == "reported_change" else "未发生变化。"))
+    if content_scope:
+        review["content_scope_policy"] = CONTENT_SCOPE_POLICY
     return review
 
 
-def _build_critical_disclosure_review(documents, *, legacy=False):
+def build_critical_topic_review(old, new):
+    return _build_current_review(old, new, content_scope=True)
+
+
+def _build_critical_disclosure_review(documents, *, legacy=False, content_scope=False):
     """Single and multi-institution materials do not create an invented pair."""
     documents = sorted(documents, key=lambda doc: (str(doc.meta.published_at or ""), doc.id))
     if not documents or len({doc.id for doc in documents}) != len(documents):
         raise ValueError("重要披露必检需要不重复的研报原件")
     topics = []
-    observer = _observe_v2 if legacy else _observe_v3
+    observer = _observe_v2 if legacy else observe_current_topics if content_scope else _observe_v3
     by_document = {doc.id: observer(doc) for doc in documents}
     for key, (label, _) in TOPICS.items():
         rows = [{**observation, "institution": doc.meta.institution,
@@ -640,25 +696,35 @@ def _build_critical_disclosure_review(documents, *, legacy=False):
         from .research_target_prices import TARGET_BINDING_VERSION
 
         result["target_price_binding_version"] = TARGET_BINDING_VERSION
+    if content_scope:
+        result["content_scope_policy"] = CONTENT_SCOPE_POLICY
     return result
 
 
 def build_critical_disclosure_review(documents):
-    return _build_critical_disclosure_review(documents)
+    return _build_critical_disclosure_review(documents, content_scope=True)
 
 
 def verify_critical_disclosure_review(review, documents):
     from .research_target_prices import TARGET_BINDING_VERSION
 
     version = review.get("target_price_binding_version")
-    if version not in {None, TARGET_BINDING_VERSION} or review != _build_critical_disclosure_review(documents, legacy=version is None):
+    policy = review.get("content_scope_policy")
+    if (policy not in {None, CONTENT_SCOPE_POLICY} or version not in {None, TARGET_BINDING_VERSION}
+            or policy is not None and version is None
+            or review != _build_critical_disclosure_review(documents, legacy=version is None,
+                content_scope=policy == CONTENT_SCOPE_POLICY)):
         raise ValueError("重要披露记录与所选原件、机构或限定词不一致")
 
 
 def verify_critical_topic_review(review, old, new):
     builders = {VERSION: _build_review_v1, "critical-topics-v2": _build_review_v2,
                 "critical-topics-v3": _build_review_v3,
-                CURRENT_VERSION: build_critical_topic_review}
+                CURRENT_VERSION: _build_current_review}
     builder = builders.get(review.get("schema_version"))
-    if builder is None or review != builder(old, new):
+    policy = review.get("content_scope_policy")
+    if policy is not None and (policy != CONTENT_SCOPE_POLICY or review.get("schema_version") != CURRENT_VERSION):
+        raise ValueError("重要主题内容范围策略无法识别")
+    expected = builder(old, new, content_scope=policy == CONTENT_SCOPE_POLICY) if builder == _build_current_review else builder(old, new) if builder else None
+    if builder is None or review != expected:
         raise ValueError("重要主题必检记录与冻结原文或限定词不一致")

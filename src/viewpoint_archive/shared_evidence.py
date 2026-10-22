@@ -143,8 +143,8 @@ def _numeric(value):
 
 
 def _income_components_for_original(snapshot, report, document, components):
-    from .financial_income_components import rebind_income_components, validate_income_components
     from .filing_intake import _encode
+    from .financial_income_components import rebind_income_components, validate_income_components
 
     if components.get("document_id") == document.id:
         validate_income_components(components, document)
@@ -184,7 +184,7 @@ def _income_components_for_original(snapshot, report, document, components):
     return rebound
 
 
-def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION, context_policy=None):
+def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION, context_policy=None, literal_policy=None):
     from .chart_grounding import _quarter_values
 
     bundle = snapshot.get("financial_analysis") or {}
@@ -199,6 +199,7 @@ def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION, con
     expanded = {**snapshot, "financial_analysis": {**bundle, "reports": reports}}
     registry = build_fact_registry(expanded, documents)
     facts = registry["facts"]
+    income_gaps = []
     if rules_version == RULES_VERSION:
         from .financial_income_components import validate_income_components
         source_ids = set(snapshot.get("source_ids") or [])
@@ -211,6 +212,20 @@ def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION, con
             if (identifier not in source_ids or document is None or document.meta.kind != "disclosure"
                     or document.sha256 != report.get("pdf_sha256")):
                 raise ValueError("非息原格不在本任务冻结发行人原件内")
+            if literal_policy is not None and components.get("values") == []:
+                from .literal_income_review import POLICY as LITERAL_POLICY
+                from .literal_income_review import validate_empty_income_gap
+                if literal_policy != LITERAL_POLICY or components.get("pdf_sha256") != document.sha256:
+                    raise ValueError("空非息原格缺口与本次策略或原件不一致")
+                # A genuine empty derivation needs no issuer-alias projection:
+                # it registers no fact. Replay its native capture nevertheless,
+                # so deleting real values cannot bypass their strict binding.
+                validate_empty_income_gap(components, document)
+                income_gaps.append({"document_id": identifier, "source_sha256": document.sha256,
+                    "prepared_document_id": components.get("document_id"), "status": "no_registered_income_values",
+                    "original_proof_sha256": _digest(components), "refusals": copy.deepcopy(components.get("refusals", [])),
+                    "scope": "未形成可注册的非息原格，仅保留原拒绝原因；未进行公司别名重绑定，也不证明财报未披露。"})
+                continue
             components = _income_components_for_original(snapshot, report, document, components)
             values = validate_income_components(components, document)
             projection = {**report, "analysis": {"comparisons": [{"current": value} for value in values]}, "extended": {}}
@@ -228,6 +243,10 @@ def build_shared_ledger(snapshot, documents, *, rules_version=RULES_VERSION, con
         facts = sorted({fact["id"]: fact for fact in facts}.values(), key=lambda fact: fact["id"])
     ledger = {"schema_version": VERSION, "rules_version": rules_version, "facts": facts, "digest": _digest(facts),
         "scope": "统一复用财报原格、已验证季度原格和派生公式；本期水平、同比和因果分开核验。"}
+    if income_gaps:
+        ledger["income_component_gaps"] = income_gaps
+    if literal_policy is not None:
+        ledger["literal_numeric_review_policy"] = literal_policy
     if context_policy is not None:
         from .research_period_context import POLICY
         if rules_version != RULES_VERSION or context_policy != POLICY:
@@ -684,10 +703,21 @@ def _restore_blocked_legacy_evidence(finding):
             evidence["explanation"] = (base + " " + note).strip()
 
 
-def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules_version=RULES_VERSION, context_policy=None):
+def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules_version=RULES_VERSION, context_policy=None, literal_policy=None):
     from .analysis_planning import fact_statement_scope_gaps
-
-    ledger = build_shared_ledger(snapshot, documents, rules_version=rules_version, context_policy=context_policy)
+    from .literal_income_review import required_policy
+    required_literal_policy = required_policy(snapshot)
+    active_literal_policy = literal_policy
+    if literal_policy is not None:
+        from .literal_income_review import POLICY as LITERAL_POLICY
+        from .literal_income_review import eligible
+        if literal_policy != LITERAL_POLICY:
+            raise ValueError("独立原文数字核对策略无法校验")
+        active_literal_policy = literal_policy if eligible(snapshot) or required_literal_policy else None
+    elif required_literal_policy is not None:
+        active_literal_policy = required_literal_policy
+    ledger = build_shared_ledger(snapshot, documents, rules_version=rules_version, context_policy=context_policy,
+        literal_policy=active_literal_policy)
     snapshot["shared_fact_ledger"] = ledger
     for finding in snapshot.get("findings") or []:
         reviews = [_report_review(finding[side], side, ledger, documents)
@@ -722,6 +752,16 @@ def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules
             observation["registered_point_checks"] = checks
         if blocks or "registered_point_blocks" in observation:
             observation["registered_point_blocks"] = blocks
+    if active_literal_policy is not None:
+        from .literal_income_review import POLICY, POLICY_FIELD, REVIEW_FIELD, build_literal_income_review
+        if active_literal_policy != POLICY or rules_version != RULES_VERSION:
+            raise ValueError("独立原文数字核对策略无法校验")
+        literal_review = build_literal_income_review(snapshot, ledger, documents)
+        if literal_review is not None:
+            snapshot[POLICY_FIELD], snapshot[REVIEW_FIELD] = active_literal_policy, literal_review
+        else:
+            snapshot.pop(POLICY_FIELD, None)
+            snapshot.pop(REVIEW_FIELD, None)
     if rules_version == RULES_VERSION:
         from .research_source_identity import restrict_research_findings
         restrict_research_findings(snapshot)
@@ -730,11 +770,17 @@ def _attach_shared_evidence(snapshot, documents, *, statement_scope_guard, rules
 
 def attach_shared_evidence(snapshot, documents):
     """New analysis always uses the complete-statement guard and records it."""
+    from .literal_income_review import POLICY as LITERAL_POLICY
+    from .literal_income_review import validate_required_records
     from .research_period_context import POLICY
-    return _attach_shared_evidence(snapshot, documents, statement_scope_guard=True, context_policy=POLICY)
+    validate_required_records(snapshot, allow_unbuilt=True)
+    return _attach_shared_evidence(snapshot, documents, statement_scope_guard=True, context_policy=POLICY,
+        literal_policy=LITERAL_POLICY)
 
 
 def verify_shared_evidence(snapshot, documents):
+    from .literal_income_review import validate_required_records
+    validate_required_records(snapshot)
     ledger = snapshot.get("shared_fact_ledger", {})
     if ledger.get("schema_version") != VERSION:
         raise ValueError("统一证据层版本无法校验")
@@ -745,6 +791,18 @@ def verify_shared_evidence(snapshot, documents):
         from .research_period_context import POLICY
         if ledger.get("rules_version") != RULES_VERSION or context_policy != POLICY:
             raise ValueError("统一证据报告期上下文规则无法校验")
+    from .literal_income_review import POLICY as LITERAL_POLICY
+    from .literal_income_review import POLICY_FIELD, REVIEW_FIELD
+    literal_policy = snapshot.get(POLICY_FIELD)
+    if ledger.get(POLICY_FIELD) != literal_policy or (POLICY_FIELD in ledger) != (POLICY_FIELD in snapshot):
+        raise ValueError("独立原文数字核对策略与冻结证据台账不一致")
+    if POLICY_FIELD in snapshot:
+        if (literal_policy != LITERAL_POLICY or ledger.get("rules_version") != RULES_VERSION
+                or not isinstance(snapshot.get(REVIEW_FIELD), dict)
+                or snapshot[REVIEW_FIELD].get("schema_version") != LITERAL_POLICY):
+            raise ValueError("独立原文数字核对策略或记录无法校验")
+    elif REVIEW_FIELD in snapshot:
+        raise ValueError("独立原文数字核对记录缺少明确策略")
     revision = snapshot.get("analysis_revision") or {}
     legacy = "rules_version" not in ledger and (
         revision.get("version"), revision.get("rules_sha256")) in _LEGACY_RULE_REVISIONS
@@ -771,7 +829,8 @@ def verify_shared_evidence(snapshot, documents):
                 evidence.pop("statement_scope_guard")
                 evidence.pop("statement_scope_original")
     _attach_shared_evidence(expected, documents, statement_scope_guard=not legacy,
-        rules_version=ledger.get("rules_version", _PREVIOUS_RULES_VERSION), context_policy=context_policy)
+        rules_version=ledger.get("rules_version", _PREVIOUS_RULES_VERSION), context_policy=context_policy,
+        literal_policy=literal_policy)
     if "rules_version" not in ledger:
         # Missing markers are historical data, never added during replay.
         expected["shared_fact_ledger"].pop("rules_version")
@@ -786,5 +845,7 @@ def verify_shared_evidence(snapshot, documents):
         or [f.get("shared_fact_blocks") or [] for f in snapshot.get("findings") or []] != [f.get("shared_fact_blocks") or [] for f in expected["findings"]]
         or actual_points != [o.get("registered_point_checks") or [] for o in expected["chart_review"]["observations"]]
         or [o.get("registered_point_blocks") or [] for o in (snapshot.get("chart_review") or {}).get("observations") or []] != [o.get("registered_point_blocks") or [] for o in expected["chart_review"]["observations"]]
-        or evidence_state(snapshot) != evidence_state(expected)):
+        or evidence_state(snapshot) != evidence_state(expected)
+        or snapshot.get(POLICY_FIELD) != expected.get(POLICY_FIELD)
+        or snapshot.get(REVIEW_FIELD) != expected.get(REVIEW_FIELD)):
         raise ValueError("统一证据复用记录与原格、期间或公式不一致")

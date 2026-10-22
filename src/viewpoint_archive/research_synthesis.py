@@ -221,16 +221,19 @@ def _iter_points(snapshot):
                     yield point, [], ""
 
 
-def _topic_points(document):
+def _topic_points(document, *, content_scope_policy=None):
     """Use the existing exact-span annual-vector and important-theme binders.
 
     This path matters when selected-extraction deliberately leaves quantity
     empty. A published number can be displayed without pretending its economic
     scope and accounting adjustments have already been established.
     """
-    from .critical_topics import _observe_v3
+    from .critical_topics import CONTENT_SCOPE_POLICY, _observe_v3, observe_current_topics
 
-    for candidates in _observe_v3(document).values():
+    if content_scope_policy not in (None, CONTENT_SCOPE_POLICY):
+        raise ValueError("综合分析的重要主题内容范围策略无法识别")
+    observer = observe_current_topics if content_scope_policy == CONTENT_SCOPE_POLICY else _observe_v3
+    for candidates in observer(document).values():
         for row in candidates:
             if row.get("value") is None or row.get("metric") not in {
                     *_TOPIC_METRICS, "归母净利润", "归母利润"}:
@@ -617,15 +620,21 @@ def build_research_synthesis(snapshot, docs) -> dict:
     findings share a task. ``analysis_spec.report_document_ids`` limits eligible
     originals when present. Do not merge assessment sides between documents.
     """
+    from .critical_topics import CONTENT_SCOPE_POLICY
     from .research_identity_view import validate_task_source_identity_review
     from .research_source_identity import restrict_observation
     validate_task_source_identity_review(snapshot, docs)
+    content_scope_policy = (snapshot.get("critical_topic_review") or {}).get("content_scope_policy")
+    if content_scope_policy not in (None, CONTENT_SCOPE_POLICY):
+        raise ValueError("综合分析的重要主题内容范围策略无法识别")
     result = {"version": SYNTHESIS_VERSION, "rules_sha256": rules_digest(), "mode": "single", "company": "", "summary": "",
               "consensus": [], "disagreements": [], "incomparable": [], "unique_views": [],
               "observations": [], "history": [], "exclusions": [], "coverage": {}, "reports": [], "topics": [], "table_gaps": [],
               "notes": ["共识仅表示本次所选机构材料一致，不能代替事实核验，也不代表整个市场共识。",
                         "跨机构不同意见称为分歧；同机构不同日期的前后变化仍由原有研报比较流程处理。",
                         "保留未提及和依据不足范围，不把未提及认定为否定或撤回。"]}
+    if content_scope_policy is not None:
+        result["content_scope_policy"] = content_scope_policy
     spec = snapshot.get("analysis_spec") or snapshot.get("spec") or {}
     chosen = spec.get("report_document_ids")
     cutoff = _date(spec.get("cutoff") or spec.get("cutoff_date") or snapshot.get("cutoff"))
@@ -648,7 +657,8 @@ def build_research_synthesis(snapshot, docs) -> dict:
     point_candidates = list(_iter_points(snapshot))
     for doc in documents.values():
         if valid_documents[doc.id]:
-            point_candidates.extend((point, [], "") for point in _topic_points(doc))
+            point_candidates.extend((point, [], "") for point in _topic_points(doc,
+                content_scope_policy=content_scope_policy))
             table_points, table_gaps = _table_points(doc)
             point_candidates.extend((point, [], "") for point in table_points)
             result["table_gaps"].extend(table_gaps)

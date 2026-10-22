@@ -369,9 +369,10 @@ def _group_gaps(gaps):
 def build_comprehensive_interpretation(snapshot, docs=None) -> dict:
     """Create bounded, source-linked decisions without editing the saved inputs."""
     sources, originals = _sources(snapshot, docs)
-    from .research_source_identity import identity_risks, validate_source_identity_review
+    from .research_identity_view import validate_task_source_identity_review
+    from .research_source_identity import identity_risks
     if originals:
-        validate_source_identity_review(snapshot, originals)
+        validate_task_source_identity_review(snapshot, originals)
     facts = {f["id"]: f for f in (snapshot.get("fact_registry") or {}).get("facts", []) if f.get("id")}
     conclusions, gaps, groups = [], [], defaultdict(list)
     for row in _rows(snapshot, sources):

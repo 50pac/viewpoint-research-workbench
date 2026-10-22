@@ -617,8 +617,9 @@ def build_research_synthesis(snapshot, docs) -> dict:
     findings share a task. ``analysis_spec.report_document_ids`` limits eligible
     originals when present. Do not merge assessment sides between documents.
     """
-    from .research_source_identity import restrict_observation, validate_source_identity_review
-    validate_source_identity_review(snapshot, docs)
+    from .research_identity_view import validate_task_source_identity_review
+    from .research_source_identity import restrict_observation
+    validate_task_source_identity_review(snapshot, docs)
     result = {"version": SYNTHESIS_VERSION, "rules_sha256": rules_digest(), "mode": "single", "company": "", "summary": "",
               "consensus": [], "disagreements": [], "incomparable": [], "unique_views": [],
               "observations": [], "history": [], "exclusions": [], "coverage": {}, "reports": [], "topics": [], "table_gaps": [],

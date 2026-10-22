@@ -6,8 +6,8 @@ The caller supplies already source-checked, task-canonicalized Documents.
 """
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import re
 from decimal import Decimal, localcontext
 
@@ -226,8 +226,8 @@ def validate_analysis_interpretations(snapshot, docs) -> dict:
 
     documents = {key: value if isinstance(value, Document) else Document.model_validate(value)
                  for key, value in docs.items()}
-    from .research_source_identity import validate_source_identity_review
-    validate_source_identity_review(snapshot, documents)
+    from .research_identity_view import validate_task_source_identity_review
+    validate_task_source_identity_review(snapshot, documents)
     if any(key != value.id for key, value in documents.items()):
         raise ValueError("资料目录编号与原件身份不一致")
     receipt = {"schema_version": "derived-analysis-replay-v1", "checked_fields": [], "recomputed_fields": [],
@@ -281,9 +281,9 @@ def validate_analysis_interpretations(snapshot, docs) -> dict:
         if not (path == "financial_interpretation.conclusions[].inputs[]" and isinstance(proof, dict)
                 and str(proof.get("schema_version", "")).startswith("bank-primary-word-dimensions-")):
             return False
-        from .financial_bank_statements import VERSION
-        from .financial_applicability import resolve_financial_profile
         from .filing_intake import _encode
+        from .financial_applicability import resolve_financial_profile
+        from .financial_bank_statements import VERSION
 
         if proof.get("schema_version") != VERSION:
             raise ValueError("银行原格内部阅读编号的证明版本不受支持")

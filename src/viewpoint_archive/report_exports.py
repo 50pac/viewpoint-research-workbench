@@ -297,9 +297,14 @@ def report_rows(snapshot, *, presentation=False):
                       for item in [*snapshot.get("findings", []), *single.get("findings", [])]}
     for row in (snapshot.get("cross_validation") or {}).get("rows", []):
         topic = row.get("topic") or finding_topics.get(row.get("finding_id")) or "研报观点核验"
+        period = _text(row.get("claim_period")).strip() or "期间未明确"
+        report_context = "研报日期：" + (_text(row.get("report_cutoff")).strip() or "未记录") + "（资料时点，不代表业绩期间）"
+        if row.get("report_title") or row.get("institution"):
+            report_context += "\n研报来源：" + _text(row.get("institution")) + (
+                "《" + _text(row["report_title"]) + "》" if row.get("report_title") else "")
         add("综合交叉验证", row.get("status", "insufficient"), topic,
-            row.get("conclusion", "") + "\n" + row.get("business_meaning", ""), row.get("report_cutoff"), row,
-            _text(row.get("remaining", [])))
+            row.get("conclusion", "") + "\n" + row.get("business_meaning", ""), period, row,
+            "\n".join(filter(None, (_text(row.get("remaining", [])), report_context))))
     for row in (snapshot.get("comprehensive_interpretation") or {}).get("conclusions", []):
         add("综合证据研判", row.get("category_label") or row.get("category") or "综合研判",
             row.get("title", "综合结论"), row.get("conclusion", ""), row.get("period"), row,

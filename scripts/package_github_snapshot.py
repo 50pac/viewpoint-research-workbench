@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from package_handoff import SECRET_PATTERNS, skip_directory, skip_file
+from sqlite_secret_scan import MAGIC as SQLITE_MAGIC, scan_sqlite_secret_findings_isolated as scan_sqlite_secret_findings
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "snapshot-manifest.json"
@@ -153,7 +154,12 @@ def stream_secret_rules(stream):
 
 def secret_findings(path):
     with path.open("rb") as stream:
-        findings = [{"rule": rule} for rule in stream_secret_rules(stream)]
+        sqlite_file = stream.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC
+        if sqlite_file:
+            findings = scan_sqlite_secret_findings(path, SECRET_PATTERNS)["findings"]
+        else:
+            stream.seek(0)
+            findings = [{"rule": rule} for rule in stream_secret_rules(stream)]
     if path.suffix.lower() in {".zip", ".docx", ".xlsx"}:
         with zipfile.ZipFile(path) as archive:
             for entry in archive.infolist():

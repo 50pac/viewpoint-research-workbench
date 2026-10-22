@@ -261,3 +261,45 @@ def test_mixed_file_and_directory_candidates_preserve_protected_sibling(workspac
     assert (destination / selected_directory.relative_to(w.root) / "空目录").is_dir()
     assert not (destination / protected_sibling.relative_to(w.root)).exists()
     assert protected_sibling.exists()
+
+
+def test_ntfs_directory_size_change_is_ignored_but_mtime_change_is_refused(workspace, monkeypatch):
+    w = workspace
+    empty = w.source / "nested" / "空目录"
+    enumerated = set()
+    real_lstat = Path.lstat
+    real_scandir = os.scandir
+
+    def directory_size_after_enumeration(path):
+        details = real_lstat(path)
+        if path == empty:
+            attrs = {name: getattr(details, name) for name in dir(details) if name.startswith("st_")}
+            attrs["st_size"] = 16384 if path in enumerated else 0
+            return SimpleNamespace(**attrs)
+        return details
+
+    def enumerate_directory(path):
+        enumerated.add(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(Path, "lstat", directory_size_after_enumeration)
+    monkeypatch.setattr(os, "scandir", enumerate_directory)
+    cold.build(w.plan, w.archive)
+    verified = cold.verify(w.archive, w.plan, check_sources=True)
+    assert all(e["metadata"]["size"] == 0 for e in verified["manifest"]["entries"]
+               if e["type"] == "directory")
+    destination = w.tmp / "directory-size-restore"
+    cold.restore(w.archive, destination)
+    assert (destination / empty.relative_to(w.root)).is_dir()
+    assert (destination / "旧副本" / "archive.sqlite3").read_bytes() == (w.source / "archive.sqlite3").read_bytes()
+
+    def mutate_directory_mtime(path):
+        if Path(path) == empty:
+            before = real_lstat(empty)
+            os.utime(empty, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", mutate_directory_mtime)
+    with pytest.raises(ValueError, match="Source directory changed while scanning"):
+        cold.build(w.plan, w.archive.with_name("must-refuse-changed-directory.zip"))
+    assert not w.archive.with_name("must-refuse-changed-directory.zip").exists()

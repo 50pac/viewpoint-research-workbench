@@ -88,7 +88,11 @@ def not_in_git_tree(path):
 def identity(details):
     return {
         "dev": details.st_dev, "ino": details.st_ino, "mode": details.st_mode,
-        "size": details.st_size, "mtime_ns": details.st_mtime_ns,
+        # NTFS can change the reported directory allocation size after scandir
+        # without changing its identity, times, attributes or children. A
+        # directory ZIP entry contains no payload; keep its canonical size zero.
+        "size": 0 if stat.S_ISDIR(details.st_mode) else details.st_size,
+        "mtime_ns": details.st_mtime_ns,
         "ctime_ns": details.st_ctime_ns, "nlink": details.st_nlink,
         "file_attributes": getattr(details, "st_file_attributes", 0),
     }

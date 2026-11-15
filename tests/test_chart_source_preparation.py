@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import copy
+import sqlite3
 from datetime import date
 from types import SimpleNamespace
 
@@ -36,7 +38,9 @@ def test_research_references_are_prepared_without_creating_financial_main_result
     assert calls == ["past"]
     assert "financial_result" not in snapshot
     assert snapshot["financial_analysis"]["reports"][0]["available_before"] == ["old", "new"]
-    assert "晚于" in snapshot["limitations"][0]
+    # The prepared filing also reports its unbound extended statement, so the order is not fixed.
+    assert any("《future》晚于" in gap for gap in snapshot["limitations"])
+    assert not any("《past》晚于" in gap for gap in snapshot["limitations"])
     assert snapshot["financial_analysis"]["proof"]["sha256"]
 
 
@@ -192,7 +196,16 @@ def test_normalized_workflow_alias_reaches_strict_grounding_without_widening_ide
                 kind=kind, published_at=date.fromisoformat(day)))
     docs = {"annual": original("annual", "目标股份有限公司", "disclosure", "2026-03-27", "a" * 64),
         "r": original("r", "目标公司", "report", "2026-04-04", "b" * 64)}
-    selected = normalize_spec(SimpleNamespace(documents=lambda **kwargs: list(docs.values())),
+    @contextlib.contextmanager
+    def no_frozen_request():
+        # normalize_spec looks up an earlier run of the same request to keep its frozen policy.
+        connection = sqlite3.connect(":memory:")
+        connection.execute("CREATE TABLE runs(id TEXT, request_id TEXT, spec TEXT)")
+        try:
+            yield connection
+        finally:
+            connection.close()
+    selected = normalize_spec(SimpleNamespace(documents=lambda **kwargs: list(docs.values()), _db=no_frozen_request),
         {"mode": "research", "request_id": "alias-chart", "company": {
             "name": "目标股份有限公司", "short_name": "目标公司", "code": "600690"},
          "report_document_ids": ["r"], "supporting_document_ids": ["annual"], "cutoff": "2026-10-20"})

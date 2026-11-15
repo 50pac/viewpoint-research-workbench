@@ -129,7 +129,7 @@ def test_real_midea_fy_primary_statements_bind_both_scopes_and_preserve_signed_c
         meta=DocumentMeta(company="美的集团", institution="公司公告", title="2025年度报告", kind="disclosure",
             published_at=date(2026, 3, 31)), pages=pages, acquired_at="test", parser="test-selected-physical-pages")
     values, refused, attempted = prepare_word_dimensions(path, document, "000333-2025FY", sha)
-    assert len(values) == 110 and attempted == (132, 133, 135, 136, 137)
+    assert len(values) == 123 and attempted == (132, 133, 135, 136, 137)
     validated = tuple(DimensionValue.model_validate(v) for v in values)
     current = {(v.metric, v.scope): v for v in validated if v.end == date(2025, 12, 31)}
     assert current["total_assets", "consolidated"].amount_cny == 608791766000

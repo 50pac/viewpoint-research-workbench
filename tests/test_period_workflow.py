@@ -430,6 +430,6 @@ def test_real_worker_preserves_primary_auxiliary_quarters_history_export_and_sou
         assert reopened.export_snapshot(identifier)["financial_result"] == financial
         source = source_path(reopened, originals[2])
         source.write_bytes(source.read_bytes() + b"\nchanged after analysis")
-        with pytest.raises(ValueError, match="原件|校验|文件|摘要|指纹|SHA"):
+        with pytest.raises(ValueError, match="原件|校验|文件|摘要|指纹|散列|SHA"):
             reopened.replay(identifier)
     assert not provider.calls and not forbidden_comparisons

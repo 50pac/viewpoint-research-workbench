@@ -133,7 +133,7 @@ def test_compile_cli_saves_selected_source_versions_and_structured_plan_paths(tm
     for path, value in zip(paths, [old, new], strict=True):
         path.write_bytes(tracking.encoded(value))
     module = load_cli(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, "ArchiveReader", lambda root: reader_for(old["cases"][0], new["cases"][1]))
+    monkeypatch.setattr(module, "ArchiveReader", lambda root, **options: reader_for(old["cases"][0], new["cases"][1]))
     patch_source_and_analysis(monkeypatch)
     monkeypatch.setattr(sys, "argv", ["track_cases.py", "compile", "--plan", str(paths[0]), "--plan", str(paths[1])])
     module.main()
@@ -158,7 +158,7 @@ def test_ambiguous_cli_keeps_existing_exports_untouched(tmp_path, monkeypatch):
     page = output / "材料与主题复核.html"
     page.write_bytes(b"previous review")
     module = load_cli(monkeypatch, tmp_path)
-    monkeypatch.setattr(module, "ArchiveReader", lambda root: reader_for(old["cases"][0], new["cases"][0]))
+    monkeypatch.setattr(module, "ArchiveReader", lambda root, **options: reader_for(old["cases"][0], new["cases"][0]))
     monkeypatch.setattr(sys, "argv", ["track_cases.py", "compile", "--plan", str(paths[0]), "--plan", str(paths[1])])
     with pytest.raises(SystemExit) as error:
         module.main()

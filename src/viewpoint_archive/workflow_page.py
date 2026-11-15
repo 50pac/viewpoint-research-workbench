@@ -161,7 +161,10 @@ def _online_company_ready(company, store):
 def _progress_snapshot(archive, identifier):
     """The live card never needs the report's full evidence and export payload."""
     method = getattr(archive, "analysis_progress", None)
-    return method(identifier) if method else archive.read(identifier)
+    if not method:
+        return archive.read(identifier)
+    from .result_cache import finished_progress
+    return finished_progress(archive, identifier, lambda: method(identifier))
 
 
 def _set_progress_polling(key, active):
@@ -1283,8 +1286,10 @@ def _result_panel(archive, company, mode, store, key, callbacks):
     store.save(key, selected_run=chosen)
     snapshot = None
     try:
+        derived = None
         if by_id[chosen].get("status") in TERMINAL:
-            snapshot = archive.read(chosen)
+            from .result_cache import read_finished_result
+            snapshot, derived = read_finished_result(archive, chosen)
             progress = snapshot
         else:
             progress = _progress_snapshot(archive, chosen)
@@ -1303,7 +1308,7 @@ def _result_panel(archive, company, mode, store, key, callbacks):
     except Exception as exc:
         st.error(f"这份结果暂时无法读取：{exc}。可选择其他历史记录。")
         return
-    _display_result(archive, snapshot, key, callbacks, rows, store=store)
+    _display_result(archive, snapshot, key, callbacks, rows, store=store, derived=derived)
 
 
 def _claim_reasons(archive, snapshot, documents):
@@ -1359,7 +1364,7 @@ def _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report
     show_gap_fill(summary, key=key, widget=widget, maximum=14, origin=origin, store=store)
 
 
-def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None):
+def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None, derived=None):
     """One result renderer for scoped history, global search, and readonly trials."""
     chosen = snapshot["id"]
     mode = snapshot.get("mode") or "research"
@@ -1423,7 +1428,9 @@ def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None)
     documents = _task_documents(archive, snapshot)
     context = with_source_documents(snapshot, documents)
     from .result_brief_page import render_result_brief
-    if not render_result_brief(context, key_prefix=chosen):
+    from .result_cache import documents_token
+    if not render_result_brief(context, key_prefix=chosen, cache=derived,
+                               cache_token=documents_token(documents) if derived is not None else None):
         return
     if snapshot.get("cross_validation"):
         reasons = _claim_reasons(archive, snapshot, documents)
@@ -1569,8 +1576,10 @@ def _query_results(archive, store, callbacks, reports_only=False):
     owner, row = indexed[selected_id]
     snapshot = None
     try:
+        derived = None
         if row.get("status") in TERMINAL:
-            snapshot = owner.read(row["id"])
+            from .result_cache import read_finished_result
+            snapshot, derived = read_finished_result(owner, row["id"])
             progress = snapshot
         else:
             progress = _progress_snapshot(owner, row["id"])
@@ -1591,7 +1600,7 @@ def _query_results(archive, store, callbacks, reports_only=False):
         return
     # Use the selected archive for immutable evidence; UI preferences stay in the user's main archive.
     _display_result(owner, snapshot, scope, callbacks,
-                    [item for candidate, item in entries if candidate is owner], store=store)
+                    [item for candidate, item in entries if candidate is owner], store=store, derived=derived)
 
 
 def workflow_page(archive, callbacks):

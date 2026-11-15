@@ -46,16 +46,24 @@ def _show_item(item, *, key):
                     st.write(value)
 
 
-def render_result_brief(snapshot, *, key_prefix=""):
+def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None):
     """Render the default brief; return True only when full review is requested.
 
     Calling code retains original detailed result/correction widgets. There is
     no second mutable 'current result' and no analysis or source I/O here.
+    ``cache`` belongs to one immutable finished checkpoint; the brief built
+    from it is reused while the joined source metadata stays the same.
     """
-    brief = build_result_editorial(snapshot)
+    cached = cache.get("brief") if cache is not None else None
+    if cached is not None and cached[0] == cache_token:
+        brief, binding = cached[1], cached[2]
+    else:
+        brief = build_result_editorial(snapshot)
+        binding = financial_binding_quality(snapshot)
+        if cache is not None:
+            cache["brief"] = (cache_token, brief, binding)
     key = key_prefix or str(snapshot.get("id") or "result")
     st.subheader("本次分析要点")
-    binding = financial_binding_quality(snapshot)
     if binding["notice"]:
         st.warning(binding["notice"])
     counts = brief["finding_counts"]

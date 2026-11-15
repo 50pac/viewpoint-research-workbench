@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import re
+import sqlite3
 import time
 import uuid
 from datetime import date, datetime, timezone
@@ -1236,6 +1237,45 @@ def _history_revision(archive, db):
     return database_identity, snapshots, runs, documents, config
 
 
+_HISTORY_MEMO_KEY = "history_projection_v1"
+
+
+def _history_memo(archive, db, fields):
+    """Small per-run projections keyed by the immutable checkpoint sequence."""
+    memo = getattr(archive, "_history_memo", None)
+    if memo is not None:
+        return memo
+    memo = {}
+    try:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_index_state'").fetchone():
+            saved = db.execute("SELECT value FROM workflow_index_state WHERE key=?", (_HISTORY_MEMO_KEY,)).fetchone()
+            saved = json.loads(saved[0]) if saved else {}
+            if saved.get("fields") == list(fields):
+                for identifier, (seq, projected) in saved["rows"].items():
+                    if type(seq) is int and isinstance(projected, list) and len(projected) == len(fields):
+                        memo[identifier] = (seq, projected)
+    except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
+        # The saved index is only a shortcut; an unreadable one is rebuilt.
+        memo = {}
+    return memo
+
+
+def _store_history_memo(archive, fields, memo):
+    """Keep the shortcut across restarts. Read-only archives stay untouched."""
+    if getattr(archive, "read_only", False) or getattr(archive, "readonly", False):
+        return
+    try:
+        with archive._db() as db:
+            if db.execute("PRAGMA query_only").fetchone()[0]:
+                return
+            db.execute("CREATE TABLE IF NOT EXISTS workflow_index_state (key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+            db.execute("INSERT OR REPLACE INTO workflow_index_state VALUES(?,?)", (_HISTORY_MEMO_KEY, json.dumps(
+                {"fields": list(fields), "rows": {key: [seq, projected] for key, (seq, projected) in memo.items()}},
+                ensure_ascii=False)))
+    except sqlite3.Error:
+        pass
+
+
 def _history_summaries(archive):
     with archive._db() as db:
         revision = _history_revision(archive, db)
@@ -1247,13 +1287,30 @@ def _history_summaries(archive):
         # One multi-path call returns only a small JSON array. Separate calls
         # repeatedly walk the same potentially very large snapshot on a cold read.
         paths = ",".join(f"'$.{field}'" for field in fields)
-        records = db.execute("SELECT r.id,r.status,json_extract(s.value," + paths + ") "
+        projection = "json_extract(s.value," + paths + ")"
+        # A checkpoint never changes after it is stored, so a projection taken
+        # from (run, seq) stays valid. Only checkpoints not seen before are
+        # walked again; a service start or one new stage no longer re-parses
+        # every large result in the archive.
+        memo = _history_memo(archive, db, fields)
+        known = sorted({seq for seq, _ in memo.values()})
+        if known:
+            projection = ("CASE WHEN s.seq IN (" + ",".join(str(seq) for seq in known)
+                          + ") THEN NULL ELSE " + projection + " END")
+        records = db.execute("SELECT r.id,r.status," + projection + ",s.seq "
             "FROM runs r JOIN snapshots s ON s.seq=(SELECT MAX(seq) FROM snapshots WHERE run_id=r.id) "
             "ORDER BY r.rowid DESC").fetchall()
-        summaries = []
-        for record in records:
-            projected = json.loads(record[2])
-            row = {"id": record[0], "status": record[1], **dict(zip(fields, projected, strict=True))}
+        summaries, current = [], {}
+        for identifier, status, raw, seq in records:
+            if raw is not None:
+                projected = json.loads(raw)
+            elif memo.get(identifier, (None, None))[0] == seq:
+                projected = memo[identifier][1]
+            else:
+                projected = json.loads(db.execute("SELECT json_extract(value," + paths + ") FROM snapshots "
+                                                  "WHERE seq=?", (seq,)).fetchone()[0])
+            current[identifier] = (seq, projected)
+            row = {"id": identifier, "status": status, **dict(zip(fields, copy.deepcopy(projected), strict=True))}
             # JSON objects are already decoded by the multi-path array. Preserve
             # older explicitly encoded company JSON without decoding objects twice.
             if row.get("company") and isinstance(row["company"], str):
@@ -1274,6 +1331,9 @@ def _history_summaries(archive):
         for row in summaries:
             if not row.get("mode"):
                 row["legacy_company"] = legacy_companies.get(row.get("new_document_id"))
+    if current != memo:
+        archive._history_memo = current
+        _store_history_memo(archive, fields, current)
     summaries.extend(legacy_financial_runs(archive))
     # A fresh check avoids retaining a projection if a background stage was
     # saved while the slow query ran. The next read will retry against that stage.

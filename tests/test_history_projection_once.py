@@ -103,7 +103,8 @@ def test_one_native_json_projection_replaces_fourteen_calls_and_keeps_latest(tmp
     assert len(old_functions) == 14 and len(new_functions) == 1
     assert [row["id"] for row in actual] == ["run-2", "run-1", "run-0"]
     assert next(row for row in actual if row["id"] == "run-1")["result_version"] == 2
-    assert all(len(row) == 3 and len(row[2]) < 1000 for row in projected)
+    # id, status, the small projected array, and the checkpoint sequence that keys the per-run memo.
+    assert all(len(row) == 4 and len(row[2]) < 1000 and isinstance(row[3], int) for row in projected)
     assert all("irrelevant_body" not in row for row in actual)
 
 

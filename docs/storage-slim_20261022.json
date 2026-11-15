@@ -1,0 +1,168 @@
+{
+  "schema_version": "workbench-storage-slim-review-v1",
+  "date": "2026-10-22",
+  "scope": "E:/观点变迁投研工作台",
+  "business_source_commit": "e883e32d507291032af21a4f1185a14d6c6da7bd",
+  "application_source_changed": false,
+  "production_database_rewritten": false,
+  "conclusion": "No cleanup-induced core regression found in the checked scope; one existing message assertion remains failed.",
+  "storage": {
+    "before_bytes": 55918454267,
+    "after_bytes": 42430561073,
+    "reduction_bytes": 13487893194,
+    "reduction_percent": 24.120647415606076,
+    "before_files": 138067,
+    "after_files": 43788,
+    "before_directories": 65790,
+    "after_directories": 9821,
+    "measurement": "Logical bytes; after inventory taken before this report and source-control upload. Not a claim of net physical disk-space release.",
+    "removed_fixture_roots": 11264,
+    "removed_individual_files": 354
+  },
+  "protection": {
+    "unchanged_files": 4209,
+    "unchanged_bytes": 7056246920,
+    "ui_catalog_matches_migration_manifest": true,
+    "originals": 32,
+    "reading_packets": 26,
+    "analysis_runs": 22,
+    "snapshot_index_entries": 237,
+    "all_production_content_matches_baseline": true,
+    "unique_old_clone_history_retained": true,
+    "canonical_runtime_environment_retained": true
+  },
+  "self_check": {
+    "unique_test_cases": 556,
+    "final_passed": 555,
+    "final_failed": 1,
+    "remaining_failures": [
+      {
+        "test": "tests.test_period_workflow::test_real_worker_preserves_primary_auxiliary_quarters_history_export_and_source_integrity",
+        "passed": false,
+        "failure": "AssertionError: Regex pattern did not match.\n  Expected regex: '原件|校验|文件|摘要|指纹|SHA'\n  Actual message: '本次原格准备证明核验失败，未替换历史结果：注册记录或原PDF散列不一致'"
+      }
+    ],
+    "rounds": [
+      {
+        "file": "regression.xml",
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "21",
+            "skipped": "0",
+            "tests": "556",
+            "time": "617.400",
+            "timestamp": "2026-10-22T21:29:13.030705+08:00",
+            "hostname": "LAPTOP-FU3STBID"
+          }
+        ]
+      },
+      {
+        "file": "ui-retry.xml",
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "1",
+            "skipped": "0",
+            "tests": "20",
+            "time": "53.445",
+            "timestamp": "2026-10-22T21:45:33.455781+08:00",
+            "hostname": "LAPTOP-FU3STBID"
+          }
+        ]
+      },
+      {
+        "file": "export-warm-retry.xml",
+        "suites": [
+          {
+            "name": "pytest",
+            "errors": "0",
+            "failures": "0",
+            "skipped": "0",
+            "tests": "1",
+            "time": "5.418",
+            "timestamp": "2026-10-22T21:47:44.957125+08:00",
+            "hostname": "LAPTOP-FU3STBID"
+          }
+        ]
+      }
+    ],
+    "history_replays_passed": 22,
+    "legacy_receipts_passed": 5,
+    "exports_passed": 18,
+    "sqlite_quick_check": [
+      "ok"
+    ],
+    "service_health_passed": true,
+    "provider_login_ready": true,
+    "real_model_analysis_rerun": false,
+    "isolated_cache_used_for_ui_retry": true,
+    "cold_export_test_three_second_timeout_observed": true,
+    "warm_export_retry_passed": true
+  },
+  "retained_audit_artifacts": {
+    "reason": "own_fixture_cleanup_rejected_before_execution_by_automatic_review",
+    "artifacts": {
+      "tmp-regression": {
+        "files": 1921,
+        "bytes": 793993354,
+        "reparse": 0,
+        "retained": true
+      },
+      "tmp-regression-ui": {
+        "files": 0,
+        "bytes": 0,
+        "reparse": 0,
+        "retained": true
+      },
+      "tmp-export-warm-retry": {
+        "files": 0,
+        "bytes": 0,
+        "reparse": 0,
+        "retained": true
+      },
+      "history-exports-after": {
+        "files": 18,
+        "bytes": 225412032,
+        "reparse": 0,
+        "retained": true
+      }
+    }
+  },
+  "automatic_review_rejections": [
+    {
+      "action": "remove relocated Python bytecode and edit test assertion",
+      "outcome": "rejected before execution",
+      "reason": "blocked by policy; no detailed reason provided"
+    },
+    {
+      "action": "remove own completed regression fixtures under separate audit directory",
+      "outcome": "rejected before execution",
+      "reason": "blocked by policy; no detailed reason provided"
+    }
+  ],
+  "limits": [
+    "No new live-model financial/research/comprehensive analysis was submitted.",
+    "No repeated physical 200MB/1200-page pressure test or full browser manual click-through.",
+    "The retained existing research partial status and chart-certification gaps remain unchanged.",
+    "Logical-byte reduction is not net physical free space: sparse files and separately retained audit outputs matter."
+  ],
+  "audit_directory": "E:\\workbench-slim-audit-20261022",
+  "proof_sha256": {
+    "approved-cleanup-plan.json": "e66596e1929610c51515b057877f7c62f81c85a7f180c13d60d930a3e4015bde",
+    "cleanup-execution.json": "bfc86763931539441abf9af531d2c1dbbd6132e6e344dee29c034e784927ac54",
+    "protected-before.json": "7cd776f7f9619ace344def9815b8f67468842f5bfc8b4a4afa00cba200cc64c6",
+    "protected-after.json": "9f4427918886adfcdab55dc2b311eca0dc7c5b31e0d5a025f049148ff6b9817e",
+    "ui-catalog-baseline.json": "713ee86b0accae3df7f3a2e340f6ffd11d65db8c7fa2f0d4eab0b4e86563b086",
+    "history-readonly-baseline.json": "d7bd49247fd2d7987e8e5ff2773d3e6d90e54734b4e4ca34b174e378307447e8",
+    "history-readonly-after.json": "1ba6b35281f894026f9c6dde22d5a6ea122918ca3f8132aee79172aa687025b9",
+    "service-readiness.json": "b7f4f2d0588dd25dd1af4bbf14e21fb8ca2d434d5ca587da45906c84565340ef",
+    "provider-readiness.json": "c4e9cbf73b6b93b7c4cd171edb7f10d57c70c611561dfeea6c46901c727370cc",
+    "retained-self-test-artifacts.json": "f6b27c42fa1db656286ede969aa7d48a682a47ad08eaa27716dcef019ee305cf",
+    "regression.xml": "d1307f4e6cf4207abe757b0f7005ff3f74e6973eb5dcf278b5ad86c6eebcb4c1",
+    "ui-retry.xml": "ba0eab4250d3b71673e7296aef62ba45e2887cba4a46b6491f2884477ef0bb3b",
+    "export-warm-retry.xml": "69adc93d710407983a71311fb9a9a6134a7a66875e985b0163c1900f4fcf98f2"
+  }
+}

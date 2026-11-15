@@ -205,7 +205,10 @@ def test_comprehensive_collection_with_real_financial_fixture_keeps_cross_identi
         request = _spec(reports, support, mode="comprehensive", company="样本")
         request["cutoff"] = "2026-07-01"
         request["financial_document_ids"] = [filing.id]
-        result = finish(archive, archive.submit_analysis(request))
+        # Native three-statement preparation took 15.56 s on the Windows audit
+        # host. Only extend this fixture's polling allowance; the task deadline
+        # and shared model budget are unchanged.
+        result = finish(archive, archive.submit_analysis(request), timeout=30)
         assert result["status"] == "completed", result["errors"]
         assert result["mode"] == "comprehensive" and result["research_submode"] == "synthesis"
         financial = result["financial_result"]["reports"][0]

@@ -39,3 +39,5 @@ data/midea-validation/
 data/pairing-review-*/
 data/raw/
 data/download_status.json
+
+cold_archive/

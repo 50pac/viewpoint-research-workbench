@@ -98,9 +98,17 @@ def prepare_chart_financial_sources(archive, snapshot, spec, docs, checkpoint):
                     target["extended"] = _extended(archive, row, document, checkpoint)
                 except (OSError, ValueError, KeyError) as error:
                     gaps.append(f"《{document.meta.title}》扩展利润表原格未齐：{error}")
+            extension = target.get("extended") or {}
+            extension_values = extension.get("values") or []
+            extension_refusals = extension.get("refusals") or []
+            if not extension_values:
+                gaps.append(f"《{document.meta.title}》扩展利润表未形成新增可核验原格；已完成的主表原格与结论继续保留。")
+            for refusal in extension_refusals:
+                gaps.append(f"《{document.meta.title}》扩展读取缺口（物理页{refusal.get('physical_page', '未记录')}）：{refusal.get('reason', '未完成原格绑定')}")
             prepared.append({"document_id": identifier, "filing_id": row.get("filing_id"),
                 "available_before": available, "bound_values": len(row.get("dimensions", {}).get("values", [])),
-                "extended_values": len(target.get("extended", {}).get("values", []))})
+                "extended_values": len(extension_values),
+                "extended_status": ("partial" if extension_refusals else "bound") if extension_values else "not_bound"})
             gaps.extend(f"《{document.meta.title}》参考核验：{issue}" for issue in row.get("issues", []))
             if (row.get("filing_id") or "").endswith("FY") and not any(
                     item["pdf_sha256"] == document.sha256 for item in bundle.get("quarterly_facts", [])):

@@ -27,10 +27,11 @@ BANK_METHOD_SOURCES = (
      "url": "https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/analysis-of-financial-institutions"},
 )
 _LABELS = {
-    "bank_loans": ("发放贷款和垫款", "发放贷款及垫款", "客户贷款和垫款", "客户贷款及垫款"),
+    "bank_loans": ("发放贷款和垫款", "发放贷款及垫款", "客户贷款和垫款", "客户贷款及垫款",
+                   "贷款和垫款", "贷款及垫款"),
     "bank_deposits": ("吸收存款", "客户存款"),
     "bank_net_interest": ("利息净收入", "净利息收入"),
-    "bank_net_fee": ("手续费及佣金净收入",),
+    "bank_net_fee": ("手续费及佣金净收入", "净手续费及佣金收入"),
 }
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _STATEMENT = re.compile(r"合并(?:及|和)?(?:本行|银行|公司)?(?:资产负债表|财务状况表)")

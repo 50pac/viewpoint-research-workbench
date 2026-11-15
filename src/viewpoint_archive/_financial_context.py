@@ -18,7 +18,7 @@ from viewpoint_archive.financial_facts import Source
 
 ContextMetric = Literal["revenue", "total_revenue", "parent_profit",
                         "parent_profit_ex_nonrecurring", "operating_cash_flow"]
-ContextScale = Literal["元", "千元", "万元", "亿元"]
+ContextScale = Literal["元", "千元", "万元", "百万元", "亿元"]
 
 
 class UnitProof(Record):
@@ -191,7 +191,7 @@ def _compact(text: str) -> str:
 
 def _scale(number: Decimal, scale: ContextScale) -> Decimal:
     sign, digits, exponent = number.as_tuple()
-    return Decimal((sign, digits, exponent + {"元": 0, "千元": 3, "万元": 4, "亿元": 8}[scale]))
+    return Decimal((sign, digits, exponent + {"元": 0, "千元": 3, "万元": 4, "百万元": 6, "亿元": 8}[scale]))
 
 
 def _numeric(raw: str) -> tuple[str, Decimal | None]:

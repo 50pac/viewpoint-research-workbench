@@ -63,6 +63,13 @@ def _hash(path):
 
 def normalize_spec(archive, supplied):
     spec = copy.deepcopy(supplied)
+    from .literal_income_review import POLICY as literal_policy
+    from .literal_income_review import POLICY_FIELD as literal_field
+    if literal_field in spec and spec[literal_field] != literal_policy:
+        raise ValueError("\u539f\u6587\u6570\u5b57\u6838\u5bf9\u7b56\u7565\u65e0\u6cd5\u8bc6\u522b")
+    from .research_source_identity import SCHEMA as source_identity_policy
+    if spec.get("research_source_identity_policy") not in {None, source_identity_policy}:
+        raise ValueError("研报页级身份检查策略无法识别")
     mode = spec.get("mode")
     if mode not in MODES:
         raise ValueError("请选择财报分析、研报分析或综合分析")
@@ -226,6 +233,20 @@ def normalize_spec(archive, supplied):
         from .evidence_gap import normalize_confirmations
         # Display-only audit of user-confirmed gap-fill additions; never selects material.
         normalized["evidence_gap_confirmations"] = normalize_confirmations(spec["evidence_gap_confirmations"])
+    if reports:
+        normalized["research_source_identity_policy"] = source_identity_policy
+        required_literal = literal_policy
+        if parent and spec.get("finding_id"):
+            required_literal = (original.get("analysis_spec") or {}).get(literal_field)
+        else:
+            with archive._db() as db:
+                frozen_request = db.execute("SELECT spec FROM runs WHERE request_id=?", (request,)).fetchone()
+            if frozen_request is not None:
+                required_literal = json.loads(frozen_request[0]).get(literal_field)
+        if required_literal is not None:
+            if required_literal != literal_policy:
+                raise ValueError("\u5df2\u51bb\u7ed3\u7684\u539f\u6587\u6570\u5b57\u6838\u5bf9\u7b56\u7565\u65e0\u6cd5\u8bc6\u522b")
+            normalized[literal_field] = required_literal
     if compatibility and (policy == "range_analysis" or len(supporting) > 12):
         freeze_marker(compatibility, normalized, financial_limit=legacy_financial_limit,
             migrated=policy == "range_analysis")
@@ -283,6 +304,9 @@ def submit_analysis(archive, spec):
             budget_root = db.execute("SELECT budget_root FROM runs WHERE id=?", (spec["parent"],)).fetchone()[0]
         reports = spec["report_document_ids"]
         selected = spec["financial_document_ids"] + reports + spec["supporting_document_ids"]
+        from .analysis_deadlines import execution_time_plan
+        timeout_seconds, time_plan = execution_time_plan(spec, archive.documents(ids=selected), archive.timeout,
+            parent=archive.read(spec["parent"]) if spec.get("finding_id") else None)
         version = archive.read(spec["parent"]).get("result_version", 1) + 1 if spec["parent"] else 1
         snapshot = {"id": identifier, "status": "queued", "stage": "等待分析", "mode": spec["mode"],
             "company": spec["company"], "cutoff": spec["cutoff"], "analysis_spec": spec,
@@ -294,11 +318,13 @@ def submit_analysis(archive, spec):
             "model_new_attempts": 0, "model_cache_hits": 0, "model_cache_tasks": [],
             "budget_limit": model_attempt_limit(spec),
             "created_at": _now(), "model": archive.provider.model,
-            "timeout_seconds": archive.timeout * max(1, len(reports)),
+            "timeout_seconds": timeout_seconds,
             "alignment_strategy": archive.alignment_strategy, "source_ids": selected,
             "schema_version": 4, "viewpoint_contract": "atomic-v2", "pairing_rejections": [],
             "source_checks": [], "limitations": [], "stages": {}, "supersedes": None,
             "analysis_revision": analysis_revision()}
+        if time_plan is not None:
+            snapshot["execution_time_plan"] = time_plan
         if spec.get("legacy_workflow_compatibility"):
             snapshot["limitations"].append("本次沿用旧任务的全部选材、原件版本和截止日；混合期间财报按期间分组，全年与中期金额不直接计算同比。")
         if spec.get("online_acquisition"):
@@ -837,14 +863,14 @@ def _eligible_documents(archive, spec, selected):
 
 
 def single_research(archive, snapshot, spec, docs, deadline):
-    from .critical_topics import _observe_v3, build_critical_disclosure_review
+    from .critical_topics import build_critical_disclosure_review, observe_current_topics
     from .fact_registry import attach_fact_checks
     from .shared_evidence import attach_shared_evidence
     document = docs[spec["report_document_ids"][0]]
     snapshot["critical_topic_review"] = build_critical_disclosure_review([document])
     snapshot["stage"] = "单篇研报：抽取观点、依据及重要主题"
     snapshot.setdefault("single_report_result", {"document_id": document.id, "findings": [],
-        "important_topics": _observe_v3(document), "groups": {"verified_fact": [], "possible_judgment": []},
+        "important_topics": observe_current_topics(document), "groups": {"verified_fact": [], "possible_judgment": []},
         "scope": "单篇解读仅区分已核实事实与可能判断；没有第二份报告，不生成观点前后变化。"})
     archive._save(snapshot)
     if spec.get("finding_id"):
@@ -924,6 +950,8 @@ def _finalize_report_findings(snapshot, result, comparison_note):
         # A numeric component does not prove the forecast, cause, or remaining sentence.
         if any(e.get("fact_reuse", {}).get("unproven_components") for e in evidence):
             supported = False
+        if finding.get("source_identity", {}).get("status") == "page_identity_unresolved":
+            supported = False
         finding["category"] = "verified_fact" if supported else "possible_judgment"
         finding["conclusion"] = {"comparison": comparison_note, "statement": point.get("statement", ""),
             "evidence": "已取得本条事实依据。" if supported else "保留原文判断及其尚未闭合的依据。"}
@@ -938,7 +966,7 @@ def finalize_collection(snapshot):
 
 def collection_research(archive, snapshot, spec, docs, deadline):
     """Extract each original first, then assess with that report's own cutoff."""
-    from .critical_topics import _observe_v3, build_critical_disclosure_review
+    from .critical_topics import build_critical_disclosure_review, observe_current_topics
     from .fact_registry import attach_fact_checks
     from .shared_evidence import attach_shared_evidence
     reports = [docs[key] for key in spec["report_document_ids"]]
@@ -948,7 +976,7 @@ def collection_research(archive, snapshot, spec, docs, deadline):
         "scope": "按每篇研报的机构、发表日及原文分别分析，再综合同口径认识与分歧；所选机构不代表全市场。"})
     result["reports"] = [{"document_id": document.id, "institution": document.meta.institution,
         "title": document.meta.title, "published_at": str(document.meta.published_at)} for document in reports]
-    result["important_topics"] = {document.id: _observe_v3(document) for document in reports}
+    result["important_topics"] = {document.id: observe_current_topics(document) for document in reports}
     archive._save(snapshot)
     if spec.get("finding_id"):
         parent = archive.replay(spec["parent"])
@@ -1003,6 +1031,8 @@ def collection_research(archive, snapshot, spec, docs, deadline):
 
 def enrich_analysis(snapshot, docs):
     """Publish versioned, source-derived interpretations inside this new task."""
+    from .research_source_identity import restrict_research_findings
+    restrict_research_findings(snapshot)
     if snapshot.get("financial_result"):
         from .financial_interpretation import build_financial_interpretation
         snapshot["financial_interpretation"] = build_financial_interpretation(snapshot["financial_result"])
@@ -1068,6 +1098,9 @@ def work(archive, identifier, spec):
         snapshot["source_ids"] = list(docs)
         for document in docs.values():
             archive._check_source(document, identifier)
+        if spec["report_document_ids"]:
+            from .research_source_identity import build_source_identity_review
+            snapshot["research_source_identity_review"] = build_source_identity_review(docs, spec["report_document_ids"])
         snapshot["status"] = "running"
         archive._save(snapshot)
         if spec.get("finding_id"):
@@ -1094,6 +1127,7 @@ def work(archive, identifier, spec):
                 from .chart_financial_sources import prepare_chart_financial_sources
                 prepare_chart_financial_sources(archive, snapshot, spec, docs, checkpoint)
             docs = task_documents(snapshot, docs)
+            archive._save(snapshot)
             checkpoint()
             if spec.get("research_submode") == "synthesis":
                 collection_research(archive, snapshot, spec, docs, deadline)
@@ -1145,6 +1179,8 @@ def work(archive, identifier, spec):
         snapshot["errors"].append(f"{type(error).__name__}: {error}")
         snapshot["stage"] = "流程部分未完成，已有结果仍保留"
     finally:
+        from .research_source_identity import restrict_research_findings
+        restrict_research_findings(snapshot)
         finalize_single(snapshot)
         finalize_collection(snapshot)
         try:
@@ -1208,17 +1244,36 @@ def _history_summaries(archive):
             return copy.deepcopy(cached[1])
         fields = ("mode", "company", "created_at", "parent", "supersedes", "result_version", "research_submode",
                   "old_document_id", "new_document_id", "stage", "revision_reason", "cutoff")
-        projections = ",".join(f"json_extract(s.value,'$.{field}')" for field in fields)
-        records = db.execute("SELECT r.id,r.status," + projections + ",json_extract(d.value,'$.meta.company') "
+        # One multi-path call returns only a small JSON array. Separate calls
+        # repeatedly walk the same potentially very large snapshot on a cold read.
+        paths = ",".join(f"'$.{field}'" for field in fields)
+        records = db.execute("SELECT r.id,r.status,json_extract(s.value," + paths + ") "
             "FROM runs r JOIN snapshots s ON s.seq=(SELECT MAX(seq) FROM snapshots WHERE run_id=r.id) "
-            "LEFT JOIN documents d ON d.id=json_extract(s.value,'$.new_document_id') ORDER BY r.rowid DESC").fetchall()
-    summaries = []
-    for record in records:
-        row = {"id": record[0], "status": record[1], **dict(zip(fields, record[2:-1], strict=True))}
-        if row.get("company"):
-            row["company"] = json.loads(row["company"])
-        row["legacy_company"] = record[-1]
-        summaries.append(row)
+            "ORDER BY r.rowid DESC").fetchall()
+        summaries = []
+        for record in records:
+            projected = json.loads(record[2])
+            row = {"id": record[0], "status": record[1], **dict(zip(fields, projected, strict=True))}
+            # JSON objects are already decoded by the multi-path array. Preserve
+            # older explicitly encoded company JSON without decoding objects twice.
+            if row.get("company") and isinstance(row["company"], str):
+                row["company"] = json.loads(row["company"])
+            row["legacy_company"] = None
+            summaries.append(row)
+        # Only pre-workflow results need their company from the source metadata.
+        # Looking it up after projection avoids a second snapshot JSON walk for
+        # every modern task; batches retain all history without a SQL limit.
+        legacy_ids = list(dict.fromkeys(row["new_document_id"] for row in summaries
+            if not row.get("mode") and row.get("new_document_id")))
+        legacy_companies = {}
+        for offset in range(0, len(legacy_ids), 900):
+            batch = legacy_ids[offset:offset + 900]
+            marks = ",".join("?" for _ in batch)
+            legacy_companies.update(db.execute("SELECT id,json_extract(value,'$.meta.company') "
+                "FROM documents WHERE id IN (" + marks + ")", batch))
+        for row in summaries:
+            if not row.get("mode"):
+                row["legacy_company"] = legacy_companies.get(row.get("new_document_id"))
     summaries.extend(legacy_financial_runs(archive))
     # A fresh check avoids retaining a projection if a background stage was
     # saved while the slow query ran. The next read will retry against that stage.

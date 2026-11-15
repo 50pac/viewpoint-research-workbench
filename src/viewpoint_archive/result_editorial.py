@@ -109,6 +109,127 @@ def verified_fact_statement(finding):
             "metric": metric, "period": period, "assessment_count": len(checks)}
 
 
+def _numeric_conflict_inputs(snapshot):
+    """Presentation inputs remain separate from model findings."""
+    from .literal_income_review import POLICY, POLICY_FIELD, REVIEW_FIELD
+    review = snapshot.get(REVIEW_FIELD) or {}
+    if snapshot.get(POLICY_FIELD) == POLICY and review.get("schema_version") == POLICY:
+        sources = {row.get("document_id"): row for row in review.get("sources", [])}
+        for observation in review.get("observations", []):
+            quote = observation.get("quote") or {}
+            source = sources.get(quote.get("document_id")) or {}
+            checks = observation.get("checks") or []
+            if (observation.get("origin") != "source_literal_numeric_check" or observation.get("source_identity")
+                    or quote.get("source_sha256") != source.get("sha256")
+                    or quote.get("text_sha256") != source.get("text_sha256")
+                    or not observation.get("period_binding")
+                    or any(check.get("period_binding") != observation["period_binding"] for check in checks)):
+                continue
+            yield {"point": {"verified_quote": quote}, "checks": checks,
+                "raw_metric": observation.get("raw_metric"), "identity_blocked": False,
+                "literal": True, "observation_id": observation.get("id")}
+    for finding in snapshot.get("findings") or []:
+        if finding.get("review_status") == "pending":
+            continue
+        identity = finding.get("source_identity") or {}
+        for side in ("old", "new"):
+            if not finding.get(side):
+                continue
+            point = finding[side]
+            blocked = (identity.get("sides", {}).get(side) or identity and not identity.get("sides")
+                or any(row.get("side") == side and row.get("source_identity_restriction")
+                       for row in finding.get("evidence") or []))
+            yield {"point": point, "checks": [row for row in finding.get("shared_fact_checks") or [] if row.get("side") == side],
+                "raw_metric": (point.get("claim") or {}).get("raw_metric"), "identity_blocked": bool(blocked),
+                "literal": False}
+
+
+def shared_numeric_conflict_rows(snapshot):
+    """Expose only source-bound numerical conflicts, never a whole-page verdict."""
+    ledger = snapshot.get("shared_fact_ledger") or {}
+    if ledger.get("rules_version") != "shared-evidence-rules-v3":
+        return []
+    facts = {row["id"]: row for row in ledger.get("facts", [])}
+    source_ids = set(snapshot.get("source_ids") or [])
+    rows, seen, literal_keys = [], set(), set()
+    for record in _numeric_conflict_inputs(snapshot):
+        for check in record["checks"]:
+            if check.get("status") != "conflict" or check.get("component") not in {"numeric_level", "year_on_year"}:
+                continue
+            side = check.get("side")
+            point = record["point"]
+            quote = point.get("verified_quote") or {}
+            if record["identity_blocked"] or quote.get("document_id") not in source_ids:
+                continue
+            bindings = check.get("source_bindings") or []
+            identifiers = set(check.get("fact_ids") or [])
+            if not bindings or identifiers != {row.get("fact_id") for row in bindings}:
+                continue
+            valid = True
+            for binding in bindings:
+                fact = facts.get(binding.get("fact_id")) or {}
+                proof = fact.get("income_component_proof") or {}
+                row_quote = binding.get("row_quote") or {}
+                if (not proof or binding.get("document_id") not in source_ids
+                        or binding.get("value_cny") != fact.get("value")
+                        or fact.get("key", {}).get("metric") != check.get("metric")
+                        or row_quote != proof.get("row_quote") or binding.get("scope_quote") != proof.get("scope_quote")
+                        or row_quote.get("document_id") != fact.get("document_id")
+                        or row_quote.get("source_sha256") != fact.get("key", {}).get("pdf_sha256")):
+                    valid = False
+                    break
+            key = (side, check.get("metric"), check.get("period"), check.get("component"),
+                   check.get("reported_display"), tuple(sorted(identifiers)), quote.get("document_id"))
+            value_quote = check.get("value_binding_quote") or next((row.get("value_binding_quote") or {}
+                for row in record["checks"] if row.get("component") == "numeric_level"), {})
+            literal_key = (quote.get("document_id"), check.get("metric"), check.get("period"), check.get("component"),
+                           check.get("reported_display"), tuple(sorted(identifiers)), value_quote.get("start"), value_quote.get("end"))
+            if not valid or key in seen or not record["literal"] and literal_key in literal_keys:
+                continue
+            seen.add(key)
+            if record["literal"]:
+                literal_keys.add(literal_key)
+            raw = record["raw_metric"] or "所列指标"
+            component = "同比" if check["component"] == "year_on_year" else "金额"
+            primary = check.get("conclusion") or "所列数字与同口径原格不符。"
+            matched_level = next((row for row in record["checks"]
+                if row.get("side") == side and row.get("metric") == check["metric"]
+                and row.get("period") == check.get("period") and row.get("component") == "numeric_level"
+                and row.get("status") == "supported"), None)
+            if component == "同比" and matched_level:
+                unit = {"100000000": "亿元", "1000000": "百万元", "10000": "万元", "1": "元"}.get(
+                    matched_level.get("display_scale"), "（按原句单位）")
+                primary += f" 同句金额{matched_level['reported_display']}{unit}与原格一致；冲突仅针对同比数字。"
+            limitations = list(dict.fromkeys(check.get("unproven_components") or []))
+            scope = "只核验本指标、本期间及所列数字；不将整段研报、经营原因或其他观点一并判为错误。"
+            if limitations:
+                scope += " 未决范围：" + "；".join(limitations) + "。"
+            if check.get("rounding_policy"):
+                scope += " " + check["rounding_policy"]
+            if check.get("formula"):
+                scope += " 公式：" + check["formula"] + "。"
+            originals = [quote, *[binding["row_quote"] for binding in bindings],
+                         *[binding["scope_quote"] for binding in bindings]]
+            context = check.get("period_binding") or {}
+            if context.get("method") == "same_page_current_report_event_and_title":
+                anchors = [context.get(key) for key in ("title_quote", "event_quote", "report_issuer_code_quote",
+                    "financial_issuer_quote", "financial_code_quote", "legal_alias_quote")]
+                originals.extend(anchor for anchor in anchors if anchor)
+                scope += " 期间依据（同页原文）：" + "；".join(
+                    context[key]["text"] for key in ("title_quote", "event_quote"))
+                scope += " 仅将同句‘报告期’绑定至上述期间，不扩展核实范围。"
+            if record["literal"]:
+                scope = "来源原句的独立规则核对，不是模型新增观点或独立经营变化。 " + scope
+            rows.append({"title": ("原文数字交叉核对：" if record["literal"] else "") + raw + component,
+                "period": check.get("period"), "primary": primary,
+                "conclusion": primary + "\n" + scope + "\n研报原句（仅核验所列数字）：" + quote.get("text", ""),
+                "scope": scope, "proof": {"metric": check["metric"], "period": check.get("period"),
+                    "status": "conflict", "quotes": originals, "formula": check.get("formula", ""),
+                    **({"origin": "source_literal_numeric_check", "observation_id": record["observation_id"]}
+                       if record["literal"] else {})}})
+    return rows
+
+
 def _saved_text(row):
     """Use a whole stored conclusion/line, without cutting a sentence to fit."""
     value = row.get("_primary_text") or row.get("display_conclusion") or row.get("conclusion") or row.get("结论与原文") or ""

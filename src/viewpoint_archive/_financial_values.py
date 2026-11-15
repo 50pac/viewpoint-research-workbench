@@ -19,7 +19,7 @@ Role = Literal["value", "label", "header", "unit", "period", "scope", "adjustmen
 Adjustment = Literal["adjusted", "unadjusted", "restated", "not_stated"]
 ValueState = Literal["numeric", "blank", "dash", "not_applicable", "invalid"]
 Scope = Literal["consolidated", "company"]
-_SHIFT = {"元": 0, "千元": 3, "万元": 4, "亿元": 8}
+_SHIFT = {"元": 0, "千元": 3, "万元": 4, "百万元": 6, "亿元": 8}
 
 
 class EvidencePiece(Record):

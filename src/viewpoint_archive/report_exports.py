@@ -104,6 +104,10 @@ def report_rows(snapshot, *, presentation=False):
         rows.append(row)
         return row
 
+    from .result_editorial import shared_numeric_conflict_rows
+    for row in shared_numeric_conflict_rows(snapshot):
+        add("数字交叉核对", "有冲突", row["title"], row["conclusion"], row["period"], row["proof"], row["scope"],
+            kind="shared_numeric_conflict", primary=row["primary"])
     financial = snapshot.get("financial_result") or {}
     reports_by_id = {report.get("document_id"): report for report in financial.get("reports", [])}
     selected_range = financial.get("range_analysis") or {}
@@ -295,10 +299,15 @@ def report_rows(snapshot, *, presentation=False):
     gap_tags = snapshot_reasons(snapshot)
     for row in (snapshot.get("cross_validation") or {}).get("rows", []):
         topic = row.get("topic") or finding_topics.get(row.get("finding_id")) or "研报观点核验"
+        period = _text(row.get("claim_period")).strip() or "期间未明确"
+        report_context = "研报日期：" + (_text(row.get("report_cutoff")).strip() or "未记录") + "（资料时点，不代表业绩期间）"
+        if row.get("report_title") or row.get("institution"):
+            report_context += "\n研报来源：" + _text(row.get("institution")) + (
+                "《" + _text(row["report_title"]) + "》" if row.get("report_title") else "")
         reason = reason_text(gap_tags.get(f"{row.get('finding_id', '')}:{row.get('side', '')}"))
         add("综合交叉验证", row.get("status", "insufficient"), topic,
-            row.get("conclusion", "") + "\n" + row.get("business_meaning", ""), row.get("report_cutoff"), row,
-            "\n".join(filter(None, (_text(row.get("remaining", [])), reason))))
+            row.get("conclusion", "") + "\n" + row.get("business_meaning", ""), period, row,
+            "\n".join(filter(None, (_text(row.get("remaining", [])), report_context, reason))))
     for row in (snapshot.get("analysis_spec") or {}).get("evidence_gap_confirmations", []):
         add("依据不足补齐", "用户确认补入", row["title"], confirmation_text(row), row["period"], {},
             "补齐建议只提示，由用户确认后加入；本次分析对补入财报重新核验，预计条数不是核验结果。")

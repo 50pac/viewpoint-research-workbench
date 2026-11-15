@@ -22,7 +22,7 @@ def rules_digest():
     """Fingerprint interpretation dependencies for replay compatibility."""
     root = Path(__file__).parent
     digest = hashlib.sha256()
-    for name in ("research_synthesis.py", "research_table_facts.py", "research_target_prices.py", "critical_topics.py", "research_review.py", "domain.py"):
+    for name in ("research_synthesis.py", "research_table_facts.py", "research_target_prices.py", "research_source_identity.py", "critical_topics.py", "research_review.py", "domain.py"):
         digest.update(name.encode("utf-8"))
         digest.update((root / name).read_bytes())
     return digest.hexdigest()
@@ -221,16 +221,19 @@ def _iter_points(snapshot):
                     yield point, [], ""
 
 
-def _topic_points(document):
+def _topic_points(document, *, content_scope_policy=None):
     """Use the existing exact-span annual-vector and important-theme binders.
 
     This path matters when selected-extraction deliberately leaves quantity
     empty. A published number can be displayed without pretending its economic
     scope and accounting adjustments have already been established.
     """
-    from .critical_topics import _observe_v3
+    from .critical_topics import CONTENT_SCOPE_POLICY, _observe_v3, observe_current_topics
 
-    for candidates in _observe_v3(document).values():
+    if content_scope_policy not in (None, CONTENT_SCOPE_POLICY):
+        raise ValueError("综合分析的重要主题内容范围策略无法识别")
+    observer = observe_current_topics if content_scope_policy == CONTENT_SCOPE_POLICY else _observe_v3
+    for candidates in observer(document).values():
         for row in candidates:
             if row.get("value") is None or row.get("metric") not in {
                     *_TOPIC_METRICS, "归母净利润", "归母利润"}:
@@ -509,6 +512,9 @@ def _row(rows, classification, conclusion, *, differences=(), reasons=()):
 def _classify(rows):
     institutions = {r["institution"] for r in rows if r["institution"]}
     metric = rows[0]["metric"] or "该主题"
+    if any(row.get("source_identity") for row in rows):
+        return _row(rows, "incomparable", f"{metric}的部分原文页出现与封面不一致的公司标题；保留各家观点，"
+                    "暂不认定机构共识、分歧或计算差额。", reasons=["先核对原件异常页的公司归属。"])
     if metric == "目标价":
         from .research_target_prices import target_price_label
 
@@ -614,12 +620,21 @@ def build_research_synthesis(snapshot, docs) -> dict:
     findings share a task. ``analysis_spec.report_document_ids`` limits eligible
     originals when present. Do not merge assessment sides between documents.
     """
+    from .critical_topics import CONTENT_SCOPE_POLICY
+    from .research_identity_view import validate_task_source_identity_review
+    from .research_source_identity import restrict_observation
+    validate_task_source_identity_review(snapshot, docs)
+    content_scope_policy = (snapshot.get("critical_topic_review") or {}).get("content_scope_policy")
+    if content_scope_policy not in (None, CONTENT_SCOPE_POLICY):
+        raise ValueError("综合分析的重要主题内容范围策略无法识别")
     result = {"version": SYNTHESIS_VERSION, "rules_sha256": rules_digest(), "mode": "single", "company": "", "summary": "",
               "consensus": [], "disagreements": [], "incomparable": [], "unique_views": [],
               "observations": [], "history": [], "exclusions": [], "coverage": {}, "reports": [], "topics": [], "table_gaps": [],
               "notes": ["共识仅表示本次所选机构材料一致，不能代替事实核验，也不代表整个市场共识。",
                         "跨机构不同意见称为分歧；同机构不同日期的前后变化仍由原有研报比较流程处理。",
                         "保留未提及和依据不足范围，不把未提及认定为否定或撤回。"]}
+    if content_scope_policy is not None:
+        result["content_scope_policy"] = content_scope_policy
     spec = snapshot.get("analysis_spec") or snapshot.get("spec") or {}
     chosen = spec.get("report_document_ids")
     cutoff = _date(spec.get("cutoff") or spec.get("cutoff_date") or snapshot.get("cutoff"))
@@ -642,7 +657,8 @@ def build_research_synthesis(snapshot, docs) -> dict:
     point_candidates = list(_iter_points(snapshot))
     for doc in documents.values():
         if valid_documents[doc.id]:
-            point_candidates.extend((point, [], "") for point in _topic_points(doc))
+            point_candidates.extend((point, [], "") for point in _topic_points(doc,
+                content_scope_policy=content_scope_policy))
             table_points, table_gaps = _table_points(doc)
             point_candidates.extend((point, [], "") for point in table_points)
             result["table_gaps"].extend(table_gaps)
@@ -662,7 +678,7 @@ def build_research_synthesis(snapshot, docs) -> dict:
         if identity in seen:
             continue
         seen.add(identity)
-        observations.append(_observation(point, assessments, finding_id, doc, bound))
+        observations.append(restrict_observation(snapshot, _observation(point, assessments, finding_id, doc, bound)))
     result["observations"] = observations
     groups = defaultdict(list)
     for row in observations:
@@ -676,7 +692,7 @@ def build_research_synthesis(snapshot, docs) -> dict:
         result[group["classification"]].append(group)
     all_groups = [group for category in ("consensus", "disagreements", "incomparable", "unique_views")
                   for group in result[category]]
-    result["incomparable"].extend(_cross_basis_rows(current, all_groups))
+    result["incomparable"].extend(_cross_basis_rows([row for row in current if not row.get("source_identity")], all_groups))
     if len(companies) > 1:
         result["notes"].append("所选材料包含不同公司；只在同一公司内部对齐，不形成跨公司共识。")
     for category in ("consensus", "disagreements", "incomparable", "unique_views"):

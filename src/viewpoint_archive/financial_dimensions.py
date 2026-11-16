@@ -640,12 +640,25 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
         for title in [r for r in lines if _title_key(r.exact_text) in _TITLES]:
             statement, scope = _TITLES[_title_key(title.exact_text)]
             candidates = [t for t in page.tables if t.bbox[1] > title.bbox[3]]
-            if not candidates:
-                refusals.append(f"第{page.physical_page}页：主表没有同页原生格槽")
-                continue
-            table = min(candidates, key=lambda t: t.bbox[1])
-            try:
+            tpage, tregions = page, regions
+            if candidates:
+                table = min(candidates, key=lambda t: t.bbox[1])
                 context = [r for r in lines if title.bbox[3] <= r.bbox[1] < table.bbox[1]]
+            else:
+                # The title sits at the foot of a page and its table opens the next
+                # one. Everything between them on both pages is the context; only
+                # running headers and page numbers are set aside, so any other
+                # statement, note or sentence in the gap still refuses below.
+                following = next((p for p in evidence.pages if p.physical_page == page.physical_page + 1), None)
+                if following is None or not following.tables:
+                    refusals.append(f"第{page.physical_page}页：主表没有同页原生格槽")
+                    continue
+                table = min(following.tables, key=lambda t: t.bbox[1])
+                tpage, tregions = following, {r.id: r for r in following.regions}
+                context = [r for r in lines if r.bbox[1] >= title.bbox[3] and not _furniture(r, page)]
+                context += [r for r in following.regions if r.kind == "line" and r.bbox[3] <= table.bbox[1]
+                            and not _furniture(r, following)]
+            try:
                 units = [r for r in context if _UNIT.fullmatch(_compact(r.exact_text))]
                 captions = [
                     r
@@ -662,9 +675,9 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                     raise ValueError("主表标题与格槽之间有未解释正文")
                 if _BAD.search("\n".join(r.exact_text for r in context)):
                     raise ValueError("主表存在预测或特殊口径")
-                table, column_bounds, header_proof = _statement_grid(table, regions)
-                lanes = _lanes(table, regions)
-                headers = [regions[table.grid[0][c]] for c in lanes]
+                table, column_bounds, header_proof = _statement_grid(table, tregions)
+                lanes = _lanes(table, tregions)
+                headers = [tregions[table.grid[0][c]] for c in lanes]
                 periods = [_period(h.exact_text, target, statement) for h in headers]
                 if any(p is None for p in periods):
                     raise ValueError("年度列头期间未明确")
@@ -681,10 +694,10 @@ def derive_values(evidence: PdfEvidence, filing_id: str):
                     raise ValueError("流量表不是本期与上年同期列")
                 scale = _UNIT.fullmatch(_compact(units[0].exact_text))[1]
                 try:
-                    chain = _chain(evidence, page, table, regions, statement, title, column_bounds)
+                    chain = _chain(evidence, tpage, table, tregions, statement, title, column_bounds)
                 except ValueError as exc:
-                    chain = [(table, regions)]
-                    refusals.append(f"第{page.physical_page}页续表未接通：{exc}；仅保留直接头下原格")
+                    chain = [(table, tregions)]
+                    refusals.append(f"第{tpage.physical_page}页续表未接通：{exc}；仅保留直接头下原格")
                 if statement == "balance" and len(chain) > 1:
                     # Complete section sequence prevents borrowing a geometrically similar note table.
                     labels = [_compact(rs[row[0]].exact_text) for t, rs in chain for row in t.grid if row[0]]
@@ -1284,7 +1297,7 @@ def prepare_dimensions(
         if re.search(r"(?:合并|母公司)(?:资产负债表|利润表|现金流量表)20\d{2}年", text):
             starts.append(page.number)
         elif filing_id.endswith(("Q1", "Q3", "H1", "FY")) and re.search(
-            r"(?:\d+[、.])?合并(?:资产负债表|利润表|现金流量表)", text
+            r"(?:\d+[、.])?合并(?:年初到报告期末)?(?:资产负债表|利润表|现金流量表)", text
         ) and ("期末余额" in text or "本期发生额" in text or "单位：元" in text):
             # Quarter statements may use relative periods and put their header
             # on the next page. The adapter still requires dated original proof.
@@ -1313,6 +1326,14 @@ def prepare_dimensions(
     for number in sorted(summary_pages):
         if selected and len(selected) < page_limit:
             selected.add(number)
+    if selected and quarter_context and len(selected | quarter_context) <= page_limit:
+        # Relative-column quarterly statements ("期末余额／本期发生额") are proved by
+        # the report title, security code and restatement answer on the opening
+        # pages. Those pages must be in the same evidence as the statements, or the
+        # adapter has nothing to prove the period with and binds no cell at all.
+        # Statement windows keep priority: the opening pages join only when the
+        # combined capture still fits the fixed page limit.
+        selected.update(quarter_context)
     if not selected:
         if any(
             re.search(r"合并(?:及|和)公司(?:资产负债表|利润表|现金流量表)", _compact(p.text))

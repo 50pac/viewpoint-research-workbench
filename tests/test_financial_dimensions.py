@@ -40,6 +40,7 @@ def statement_pdf(
     quarter_summary=False,
     summary_next_other_table=False,
     cash_bridge=None,
+    income_title_at_foot=None,
 ):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
@@ -106,6 +107,14 @@ def statement_pdf(
         grid(balance)
     pdf.showPage()
     heading("利润表", "2025年1—3月" if quarter_summary else "2025年1—12月")
+    if income_title_at_foot is not None:
+        # Title, period and unit end one page; the grid opens the next.
+        pdf.drawString(280, 30, "2/4")
+        pdf.showPage()
+        pdf.setFont("STSong-Light", 8)
+        pdf.drawString(40, 790, "样本股份有限公司2025年年度报告")
+        if income_title_at_foot:
+            pdf.drawString(40, 760, income_title_at_foot)
     grid(
         [
             ("项目", flow_header, "2024年1—3月" if quarter_summary else "2024年度"),
@@ -154,7 +163,7 @@ def statement_pdf(
             grid([("项目","期末股本","期初股本"),("股份总数","100","90")])
     pdf.save()
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    return capture_pdf(path, expected_sha256=sha, pages=tuple(range(1, (5 if split else 4)+(accounting_summary is not None)+summary_next_other_table)))
+    return capture_pdf(path, expected_sha256=sha, pages=tuple(range(1, (5 if split else 4)+(accounting_summary is not None)+summary_next_other_table+(income_title_at_foot is not None))))
 
 
 def report(tmp_path, **kwargs):
@@ -167,6 +176,21 @@ def test_subpoint_outer_rescaling_preserves_original_continuation_values(tmp_pat
     assert not any("续页格槽边界" in refusal for refusal in result.refusals)
     for value in result.values:
         assert DimensionValue.model_validate(value.model_dump()) == value
+
+
+def test_statement_title_at_the_foot_of_a_page_binds_the_table_opening_the_next(tmp_path):
+    result = report(tmp_path, income_title_at_foot="")
+    by = {(v.metric, v.end.year): v for v in result.values if v.statement == "income"}
+    assert by["revenue", 2025].amount_cny == 1000 and by["parent_profit", 2024].amount_cny == 75
+    assert not any("没有同页原生格槽" in refusal for refusal in result.refusals)
+    for value in result.values:
+        assert DimensionValue.model_validate(value.model_dump()) == value
+
+
+def test_unexplained_text_between_a_page_foot_title_and_the_next_page_table_refuses(tmp_path):
+    result = report(tmp_path, income_title_at_foot="以下为母公司口径补充资料")
+    assert not any(v.statement == "income" for v in result.values)
+    assert any("未解释正文" in refusal for refusal in result.refusals)
 
 
 def test_redrawn_outer_frame_with_unchanged_interior_columns_still_continues(tmp_path):

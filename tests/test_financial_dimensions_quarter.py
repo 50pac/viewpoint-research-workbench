@@ -17,7 +17,9 @@ from viewpoint_archive.financial_dimensions import DimensionValue, analyze_dimen
 
 def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", unit="单位：元",
                 foreign=False, seam="", blank_inventory=False, split_header=False, inset=False,
-                changes_table=True, native_date=None, report_quarter=1, flow_caption=""):
+                changes_table=True, native_date=None, report_quarter=1, flow_caption="",
+                ytd_titles=False, balance_header=("项目", "期末余额", "期初余额"),
+                question="公司是否需追溯调整或重述以前年度会计数据"):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
     page = 1
@@ -55,7 +57,7 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
         pdf.drawString(40, 720, "功能货币为美元")
     next_page()
     pdf.drawString(40, 740, "（一）主要会计数据和财务指标")
-    pdf.drawString(40, 720, "公司是否需追溯调整或重述以前年度会计数据")
+    pdf.drawString(40, 720, question)
     pdf.drawString(40, 700, "追溯调整或重述：否" if not restated else "追溯调整或重述：是")
     if restated:
         grid([
@@ -90,7 +92,7 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
         pdf.drawString(300, 710, native_date)
     pdf.drawString(40, 700, unit)
     grid([
-        ("项目", "期末余额", "期初余额"),
+        balance_header,
         ("流动资产：", "", ""),
         ("货币资金", "100", "90"),
         ("应收账款", "60", "40"),
@@ -116,7 +118,7 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
         if seam:
             pdf.drawString(40, 735, seam)
     else:
-        pdf.drawString(40, 740, "2、合并利润表")
+        pdf.drawString(40, 740, "2、合并年初到报告期末利润表" if ytd_titles else "2、合并利润表")
         if flow_caption:
             pdf.drawString(40, 720, flow_caption)
         pdf.drawString(40, 700, unit)
@@ -130,7 +132,7 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
         ("1.归属于母公司所有者的净利润", "90", "70" if restated else "75"),
     ])
     next_page()
-    pdf.drawString(40, 740, "3、合并现金流量表")
+    pdf.drawString(40, 740, "3、合并年初到报告期末现金流量表" if ytd_titles else "3、合并现金流量表")
     if flow_caption:
         pdf.drawString(40, 720, flow_caption)
     pdf.drawString(40, 700, unit)
@@ -344,6 +346,66 @@ def test_q3_explicit_cumulative_caption_binds_nine_months_but_not_single_quarter
     assert next(v for v in flows if v.metric == "revenue" and v.end.year == 2025).amount_cny == 1000
     assert not any(v.metric == "parent_profit_ex_nonrecurring" for v in result.values)
     assert any("单季扣非" in x for x in result.refusals)
+
+
+def _roundtrip(result):
+    for value in result.values:
+        assert DimensionValue.model_validate_json(value.model_dump_json()).model_dump(mode="json") == value.model_dump(mode="json")
+
+
+def test_shenzhen_q3_zero_padded_date_and_year_to_date_titles_bind_nine_months(tmp_path):
+    # Shenzhen layout: "2025年09月30日" above the balance sheet, and the cumulative
+    # period named in the statement titles instead of a "1-9月" caption.
+    evidence = quarter_pdf(tmp_path / "sz-q3.pdf", changes_table=False, native_date="2025年09月30日",
+                           report_quarter=3, ytd_titles=True)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q3")
+    by = {(v.metric, v.end): v for v in result.values}
+    assert by["total_assets", date(2025, 9, 30)].amount_cny == 500
+    assert by["cash", date(2024, 12, 31)].temporal == "instant"
+    flows = [v for v in result.values if v.statement in {"income", "cash_flow"}]
+    assert flows and all((v.start.month, v.start.day, v.end.month) == (1, 1, 9) for v in flows)
+    assert by["revenue", date(2025, 9, 30)].amount_cny == 1000
+    assert by["operating_cash_flow", date(2024, 9, 30)].amount_cny == 100
+    _roundtrip(result)
+
+
+def test_plain_q3_titles_still_need_an_explicit_cumulative_caption(tmp_path):
+    evidence = quarter_pdf(tmp_path / "plain-q3.pdf", changes_table=False, native_date="2025年09月30日",
+                           report_quarter=3)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q3")
+    assert not any(v.statement in {"income", "cash_flow"} for v in result.values)
+
+
+def test_balance_dates_printed_in_the_column_header_prove_the_period(tmp_path):
+    evidence = quarter_pdf(tmp_path / "header-dated.pdf", changes_table=False, report_quarter=3, ytd_titles=True,
+                           balance_header=("项目", "2025年9月30日", "2024年12月31日"))
+    result = analyze_dimension_evidence(evidence, "600001-2025Q3")
+    by = {(v.metric, v.end): v for v in result.values}
+    assert by["total_assets", date(2025, 9, 30)].amount_cny == 500
+    assert by["total_assets", date(2024, 12, 31)].amount_cny == 400
+    assert by["revenue", date(2025, 9, 30)].amount_cny == 1000
+    assert next(d for d in result.dimensions if d.key == "current_ratio").result == 2
+    _roundtrip(result)
+
+
+@pytest.mark.parametrize("header", [
+    ("项目", "2025年6月30日", "2024年12月31日"), ("项目", "2025年9月30日", "2024年9月30日"),
+    ("项目", "2024年12月31日", "2025年9月30日"),
+])
+def test_header_dates_for_another_period_or_order_bind_nothing(tmp_path, header):
+    evidence = quarter_pdf(tmp_path / "wrong-header.pdf", changes_table=False, report_quarter=3, ytd_titles=True,
+                           balance_header=header)
+    assert not analyze_dimension_evidence(evidence, "600001-2025Q3").values
+
+
+def test_restatement_question_naming_its_cause_is_the_same_question(tmp_path):
+    evidence = quarter_pdf(tmp_path / "question.pdf", changes_table=False, native_date="2025年3月31日",
+                           question="公司是否因会计政策变更及会计差错更正等追溯调整或重述以前年度会计数据")
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    assert {(v.metric, v.end): v for v in result.values}["revenue", date(2025, 3, 31)].amount_cny == 1000
+    unrelated = quarter_pdf(tmp_path / "other-question.pdf", changes_table=False, native_date="2025年3月31日",
+                            question="公司是否存在其他需要说明的以前年度会计数据")
+    assert not analyze_dimension_evidence(unrelated, "600001-2025Q1").values
 
 
 @pytest.mark.parametrize("mutator", [

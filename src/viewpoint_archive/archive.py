@@ -1294,8 +1294,13 @@ class RunArchive:
             return
         found = {f["id"]: f for f in findings}
         covered = set()
-        for offset in range(0, len(requests), 8):
-            batch = requests[offset:offset + 8]
+        # A batch whose single call hits the per-call time limit is split in half
+        # and retried, down to one item, while the task deadline and call budget
+        # allow. The first full-size attempt is unchanged, so earlier cached calls
+        # keep matching; only the timed-out batch costs extra, smaller calls.
+        pending = [(offset, requests[offset:offset + 8]) for offset in range(0, len(requests), 8)]
+        while pending:
+            offset, batch = pending.pop(0)
             needed = {ref for item in batch for ref in item["evidence_ids"]}
             try:
                 self._checkpoint(snapshot, deadline)
@@ -1310,9 +1315,17 @@ class RunArchive:
             except ModelFailure as error:
                 if error.status == "cancelled":
                     raise
-                snapshot["errors"].append(f"本批历史依据核查未完成：{error.status}: {error}")
                 if error.status == "budget_exhausted" or time.monotonic() >= deadline:
+                    snapshot["errors"].append(f"本批历史依据核查未完成：{error.status}: {error}")
                     break
+                if error.status == "timeout" and len(batch) > 1:
+                    half = len(batch) // 2
+                    pending[:0] = [(offset, batch[:half]), (offset + half, batch[half:])]
+                    # A note, not an error: the items are retried and may all succeed.
+                    snapshot.setdefault("limitations", []).append(
+                        f"第{offset + 1}至{offset + len(batch)}项历史依据核查超过单次时限，已拆成两批重试")
+                    continue
+                snapshot["errors"].append(f"本批历史依据核查未完成：{error.status}: {error}")
         for key in allowed.keys() - covered:
             found[key[0]]["evidence"].append({"side": key[1], "status": "insufficient",
                 "explanation": "未取得通过引用核验的模型评价。", "citations": [], "follow_up": []})

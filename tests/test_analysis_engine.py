@@ -266,6 +266,67 @@ def test_later_assessment_timeout_keeps_earlier_validated_batch(tmp_path):
         archive.close()
 
 
+def _assessment_fixture(archive, tmp_path, count):
+    ids = inputs(archive, tmp_path)
+    docs = {d.id: d for d in archive.documents()}
+    old, new = docs[ids[0]], docs[ids[1]]
+    point = SyntheticProvider().propose("extract", {"document_id": old.id,
+        "pages": [{"text": old.pages[0].text}]}, {}, None, 0, None)["narrative"][0]
+    findings = [{"id": f"f{i}", "old": point, "new": None, "questions": [], "evidence": []} for i in range(count)]
+    snapshot = {"id": "batch", "status": "running", "budget_used": 0, "errors": [], "findings": findings}
+    with archive._db() as db:
+        db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)", ("batch", "batch", "{}", "batch", "running", 0))
+    return findings, old, new, docs, snapshot
+
+
+def test_a_timed_out_assessment_batch_is_split_and_retried(tmp_path):
+    class SlowBigBatch(SyntheticProvider):
+        sizes = []
+
+        def propose(self, task, payload, schema, output_dir, deadline, cancelled):
+            if task == "assess":
+                self.sizes.append(len(payload["items"]))
+                if len(payload["items"]) > 4:
+                    raise ModelFailure("timeout", "batch too large for one call")
+            return super().propose(task, payload, schema, output_dir, deadline, cancelled)
+
+    provider = SlowBigBatch()
+    archive = RunArchive(tmp_path / "archive", provider)
+    try:
+        findings, old, new, docs, snapshot = _assessment_fixture(archive, tmp_path, 8)
+        archive._assess(findings, old, new, docs, snapshot, time.monotonic() + 60)
+        assert provider.sizes == [8, 4, 4]
+        assert all(f["evidence"][0]["status"] == "supports" for f in findings)
+        assert not any("未完成" in error for error in snapshot["errors"])
+        assert any("拆成两批重试" in note for note in snapshot["limitations"])
+    finally:
+        archive.close()
+
+
+def test_splitting_stops_at_single_items_and_keeps_them_insufficient(tmp_path):
+    class AlwaysTimeout(SyntheticProvider):
+        attempts = 0
+
+        def propose(self, task, payload, schema, output_dir, deadline, cancelled):
+            if task == "assess":
+                self.attempts += 1
+                raise ModelFailure("timeout", "never finishes")
+            return super().propose(task, payload, schema, output_dir, deadline, cancelled)
+
+    provider = AlwaysTimeout()
+    archive = RunArchive(tmp_path / "archive", provider)
+    try:
+        findings, old, new, docs, snapshot = _assessment_fixture(archive, tmp_path, 8)
+        archive._assess(findings, old, new, docs, snapshot, time.monotonic() + 60)
+        # Splitting never exceeds the task's model-attempt budget (here 8); without a
+        # budget it would stop at single items after 1 + 2 + 4 + 8 calls.
+        assert provider.attempts == snapshot["budget_limit"] <= 1 + 2 + 4 + 8
+        assert any("budget_exhausted" in error for error in snapshot["errors"])
+        assert all(f["evidence"][0]["status"] == "insufficient" for f in findings)
+    finally:
+        archive.close()
+
+
 def test_rule_alignment_keeps_period_metric_and_measure_boundaries():
     from viewpoint_archive.analysis_planning import exact_alignment
 

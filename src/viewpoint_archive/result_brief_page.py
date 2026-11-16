@@ -46,6 +46,30 @@ def _show_item(item, *, key):
                     st.write(value)
 
 
+def _show_review_triage(brief, key):
+    from .review_triage import build_review_triage
+    triage = build_review_triage(brief)
+    st.markdown(f"**复核安排**：已核实、无需逐条复核 **{triage['settled']}** 条 · "
+                f"需要你复核 **{triage['review']}** 条 · 无法靠复核解决 **{triage['no_action']}** 条")
+    if triage["items"]:
+        with st.container(border=True):
+            st.caption("按优先级列出需要你看的结论（冲突最先，其次是补材料即可核验的，最后是候选判断）：")
+            for index, item in enumerate(triage["items"]):
+                st.markdown(f"**{index + 1}. {item.get('title') or '分析结论'}** · {item['category']}")
+                st.write(item.get("text") or "")
+                st.caption("建议：" + item["action"] + (" · " + item["period"] if item.get("period") else ""))
+                if item.get("evidence"):
+                    with st.expander("证据出处", key=f"{key}-triage-{index}", on_change="rerun") as section:
+                        if section.open:
+                            for value in item["evidence"]:
+                                st.write(natural_text(value))
+            if triage["omitted"]:
+                st.caption(f"另有 {triage['omitted']} 条同类结论待复核，见下方分析条目底稿。")
+    else:
+        st.success("本次没有需要人工复核的结论。")
+    st.caption(triage["scope"])
+
+
 def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None):
     """Render the default brief; return True only when full review is requested.
 
@@ -88,6 +112,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     st.caption(f"另列：派生关系 {counts['derived']} 项、同事实重复记录 {counts['duplicate_corroborations']} 项、"
                f"勾稽对照 {counts.get('reconciliation', 0)} 项、研报原文披露 {counts.get('reported_disclosure', 0)} 项、"
                f"待核 {counts['unresolved']} 项。完整底稿保留所有来源。")
+    _show_review_triage(brief, key)
     records = brief.get("record_counts") or {}
     st.caption(f"资料底稿另含附注记录 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条；"
                "空缺与同文重复不计作独立核心发现或同事实重复记录。")

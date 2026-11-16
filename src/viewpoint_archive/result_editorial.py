@@ -264,6 +264,7 @@ def _row_view(row):
         "ref": str(row.get("ref") or row.get("id") or ""),
         "highlight_identity": str(row.get("_highlight_identity") or ""),
         "metric": str((row.get("_fact") or {}).get("metric") or row.get("metric") or ""),
+        "fact_status": str((row.get("_fact") or {}).get("status") or ""),
         "modality": str((row.get("_fact") or {}).get("modality") or row.get("modality") or ""),
         "disclosure_side": str((row.get("_fact") or {}).get("disclosure_side") or row.get("disclosure_side") or ""),
         "title": natural_text(row.get("topic") or row.get("title") or row.get("主题") or "分析结论"),

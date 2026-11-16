@@ -32,6 +32,17 @@ def test_settled_review_and_no_action_are_counted_separately_and_input_is_untouc
     assert "补入" in triage["items"][1]["action"]
 
 
+def test_internal_conflicts_and_unfinished_model_checks_get_their_own_advice():
+    triage = build_review_triage(brief(
+        view("地区业务毛利", "有冲突", text="相同原件业务分类存在不同列示候选"),
+        view("收入驱动", "证据不足", module="综合交叉验证", text="未取得通过引用核验的模型评价。",
+             scope="依据不足原因：缺材料（可补）")))
+    first, second = triage["items"]
+    assert first["category"] == "资料内列示冲突" and "同一份资料" in first["action"]
+    # A model step deadline is not a missing filing.
+    assert "重新核对" in second["action"] and "补入" not in second["action"]
+
+
 def test_an_institutional_disagreement_is_a_finding_not_a_review_item():
     triage = build_review_triage(brief(view("目标价", "机构分歧", module="机构观点综合")))
     assert triage["review"] == 0 and triage["settled"] == 1

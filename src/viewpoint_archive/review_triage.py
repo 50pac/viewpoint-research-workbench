@@ -21,6 +21,7 @@ _REVIEW = {"有冲突", "可能变化／待核", "可能判断／待核"}
 _OPEN = {"证据不足", "证据待补", "口径不一", "待核", "数据不足", "证据缺失", "待补证据", "上下文待核"}
 _NO_ACTION_REASONS = ("材料本身无此数据", "研报表述过模糊")
 _FIXABLE_REASON = "缺材料（可补）"
+_UNFINISHED = "未取得通过引用核验的模型评价"
 LIMIT = 8
 
 
@@ -31,10 +32,19 @@ def _is_conflict(view):
     return view.get("category") == "有冲突" or (view.get("module") == "综合交叉验证" and view.get("category") == "机构分歧")
 
 
+def _cross_conflict(view):
+    return view.get("module") == "综合交叉验证" and view.get("category") in {"有冲突", "机构分歧"}
+
+
 def _bucket(view):
     text = view.get("scope", "") + "\n" + view.get("text", "")
-    if _is_conflict(view):
+    if _cross_conflict(view):
         return "review", 0, "研报判断与财报原格不一致：核对两边的期间、口径和原文"
+    if _is_conflict(view):
+        return "review", 0, "同一份资料内不同表格列示不一致：核对各表的口径与范围"
+    if _UNFINISHED in text:
+        # The model check stopped at its step deadline; no material is missing.
+        return "review", 1, "模型核验未在时限内完成：创建复核修订重新核对即可"
     if _FIXABLE_REASON in text:
         return "review", 1, "缺少当时已公开的财报：补入后重新分析即可核验"
     if any(reason in text for reason in _NO_ACTION_REASONS):
@@ -67,7 +77,7 @@ def build_review_triage(brief):
         if identity in seen:
             continue
         seen.add(identity)
-        items.append({**view, "action": action, "category": "研报与财报冲突" if _is_conflict(view) else view.get("category", "待核")})
+        items.append({**view, "action": action, "category": "研报与财报冲突" if _cross_conflict(view) else "资料内列示冲突" if _is_conflict(view) else view.get("category", "待核")})
     return {
         "settled": len(groups["settled"]),
         "review": len(items),

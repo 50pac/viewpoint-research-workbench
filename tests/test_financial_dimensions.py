@@ -169,6 +169,19 @@ def test_subpoint_outer_rescaling_preserves_original_continuation_values(tmp_pat
         assert DimensionValue.model_validate(value.model_dump()) == value
 
 
+def test_redrawn_outer_frame_with_unchanged_interior_columns_still_continues(tmp_path):
+    # A real quarterly report widened only the outer frame of a continued table by 1.4 pt.
+    result = report(tmp_path, split=True, continuation_drift=(38.6, 310, 430, 561.4))
+    assert any(v.metric == "total_liabilities" and v.amount_cny == 200 for v in result.values), result.refusals
+    assert not any("续页格槽边界" in refusal for refusal in result.refusals)
+
+
+def test_outer_frame_drift_does_not_excuse_a_moved_interior_column(tmp_path):
+    result = report(tmp_path, split=True, continuation_drift=(38.6, 310, 433, 561.4))
+    assert any("续页格槽边界" in refusal for refusal in result.refusals)
+    assert not any(v.metric == "total_liabilities" for v in result.values)
+
+
 def test_interior_competing_column_still_refuses_despite_small_outer_drift(tmp_path):
     result = report(tmp_path, split=True, continuation_drift=(40, 310, 435, 560.4))
     assert any("续页格槽边界" in refusal for refusal in result.refusals)

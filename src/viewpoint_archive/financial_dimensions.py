@@ -469,6 +469,11 @@ def _chain(evidence, page, table, regions, statement, title, column_bounds=None)
             for t, rs in tables
             for row in t.grid
             if row[0]
+        ) or any(
+            # The closing label itself may wrap across the page seam, e.g.
+            # "负债和所有者权益" at the page bottom and "总计" alone on the next page.
+            _split_end_label(t.grid[-1], rs, following_t, following_rs, end_label)
+            for (t, rs), (following_t, following_rs) in zip(tables, tables[1:])
         )
         # A loss-presentation qualifier may be physically split at a page seam.
         # Do not stop at total net profit while the parent-profit label is open.
@@ -525,6 +530,13 @@ def _chain(evidence, page, table, regions, statement, title, column_bounds=None)
             new_left, new_right = target.bbox[::2]
             scale = (new_right - new_left) / (old_right - old_left)
             bounds = tuple(tuple(new_left + (x - old_left) * scale for x in lane) for lane in bounds)
+        elif all(abs(a - b) <= 2 for a, b in zip(original.bbox[::2], target.bbox[::2])) and len(bounds) > 1:
+            # Some filings redraw only the outer frame of a continued table about
+            # 1.4 pt wider or narrower while every interior column line stays put.
+            # Move just the two outer edges; interior lanes are not rescaled, so the
+            # per-cell check below still requires each column to match within one point.
+            new_left, new_right = target.bbox[::2]
+            bounds = ((new_left, bounds[0][1]), *bounds[1:-1], (bounds[-1][0], new_right))
         for row_number, row in enumerate(target.grid):
             if repeated and row_number == 0:
                 if any(abs(a - b) > 1 for x, y in zip(next_bounds, bounds) for a, b in zip(x, y)):
@@ -559,6 +571,24 @@ def _open_profit_label(text):
     return bool(re.fullmatch(
         r"(?:\d+[.、])?归属于母公司(?:股东|所有者)的净利润[（(](?:净亏损|亏损)以.+号", _compact(text)
     ))
+
+
+def _split_end_label(row, regions, following, following_regions, end_label):
+    """A statement's closing label wrapped onto the next page as a bare, amount-free cell."""
+    if not row[0] or not following.grid:
+        return False
+    index = 1 if following.grid[0][0] and _compact(
+        following_regions[following.grid[0][0]].exact_text
+    ) == "项目" else 0
+    if index >= len(following.grid):
+        return False
+    continuation = following.grid[index]
+    if (not continuation[0]
+            or any(x and _compact(following_regions[x].exact_text) for x in continuation[1:])
+            or len(_compact(following_regions[continuation[0]].exact_text)) > 6):
+        return False
+    joined = regions[row[0]].exact_text + following_regions[continuation[0]].exact_text
+    return LABELS.get(_label(joined)) == end_label
 
 
 def _continued_label(row, regions, following, following_regions):

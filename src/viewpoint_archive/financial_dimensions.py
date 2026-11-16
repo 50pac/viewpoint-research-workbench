@@ -1061,6 +1061,41 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
         lambda a: a[0] - sum(a[1:], Decimal(0)),
         limitations=("未以货币资金总额替代可用现金；受限资金、融资范围及期末现金等价物均需绑定。",),
     )
+    # A balance sheet seldom lists every borrowing line. When some lines are bound
+    # and the rest could not be read, the sum of the bound lines is still a
+    # source-backed floor. It is published as such, never as the full total, and a
+    # missing line is never treated as zero.
+    debt_names = {"short_term_borrowings": "短期借款", "long_term_borrowings": "长期借款",
+                  "bonds_payable": "应付债券", "lease_liabilities": "租赁负债",
+                  "current_interest_bearing_debt": "一年内到期的有息债务"}
+    full_debt = next((item for item in output if item.key == "interest_bearing_debt"), None)
+    if full_debt is not None and full_debt.status == "needs_evidence":
+        bound = [E(metric) for metric in debt_names
+                 if any(v.metric == metric and v.temporal == "instant" and v.end == end for v in validated)]
+        left = [debt_names[metric] for metric in debt_names
+                if not any(v.metric == metric and v.temporal == "instant" and v.end == end for v in validated)]
+        if bound and left:
+            floor_note = ("下限只加总已绑定原格的科目；未取得原格的“" + "、".join(left)
+                          + "”未按零处理，实际有息债务不低于该数。")
+            run(
+                "interest_bearing_debt_floor",
+                "已核实有息债务下限（仅含已绑定科目）",
+                bound,
+                "已绑定的" + "＋".join(debt_names[m] for m, _ in bound) + "之和",
+                "元",
+                lambda a: sum(a, Decimal(0)),
+                limitations=(floor_note,),
+            )
+            run(
+                "net_cash_ceiling",
+                "现金等价物减已核实有息债务下限（净现金上限）",
+                [F("cash_equivalents"), *bound],
+                "现金及现金等价物-已绑定有息债务科目之和",
+                "元",
+                lambda a: a[0] - sum(a[1:], Decimal(0)),
+                limitations=(floor_note.replace("实际有息债务不低于该数", "实际净现金不高于该数"),
+                             "未以货币资金总额替代可用现金；受限资金、融资范围及期末现金等价物均需绑定。"),
+            )
     run(
         "payables_days_purchases",
         "采购口径应付周转天数",

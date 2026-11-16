@@ -31,7 +31,7 @@ def bank_report():
     dimensions = [{"key": key, "name": key, "status": "needs_evidence", "conclusion": "暂不能计算：缺少工业原格。",
                    "gaps": ["缺少工业原格"]} for key in sorted(BANK_NOT_APPLICABLE_DIMENSIONS)]
     dimensions.extend({"key": key, "name": key, "status": "calculated", "conclusion": "按原格计算的财务关系。"} for key in active)
-    dimensions[12].update(status="needs_evidence", conclusion="暂不能计算：缺少本期合并负债合计。", gaps=["缺少本期合并负债合计"])
+    dimensions[len(BANK_NOT_APPLICABLE_DIMENSIONS) + 1].update(status="needs_evidence", conclusion="暂不能计算：缺少本期合并负债合计。", gaps=["缺少本期合并负债合计"])
     return doc, {"document_id": doc.id, "source_sha256": doc.sha256, "filing_id": "600001-2024FY",
         "analysis_profile": build_financial_profile(doc), "dimensions": {"pdf_sha256": doc.sha256,
             "values": [], "dimensions": dimensions}, "issues": [], "analysis": {}, "notes": {}, "reading": {}}
@@ -56,14 +56,14 @@ def sample_snapshot():
     return doc, raw, sample
 
 
-def test_bank_dimension_projection_keeps_raw_17_and_the_real_applicable_gap():
+def test_bank_dimension_projection_keeps_raw_19_and_the_real_applicable_gap():
     _, raw = bank_report()
     before = copy.deepcopy(raw)
     view = project_financial_dimensions(raw)
-    assert len(view["dimensions"]) == 6 and len(view["not_applicable"]) == 11
+    assert len(view["dimensions"]) == 6 and len(view["not_applicable"]) == 13
     assert sum(row["status"] == "needs_evidence" for row in view["dimensions"]) == 1
     assert all(row["status"] == "not_applicable" and row["missing_evidence"] == [] for row in view["not_applicable"])
-    assert raw == before and len(raw["dimensions"]["dimensions"]) == 17
+    assert raw == before and len(raw["dimensions"]["dimensions"]) == 19
 
 
 def test_bank_report_and_reading_keep_true_gap_conflict_without_industrial_missing_counts():
@@ -81,7 +81,7 @@ def test_bank_report_and_reading_keep_true_gap_conflict_without_industrial_missi
     assert not any(row.get("category") == "not_applicable" for row in model["editorial"]["core_findings"])
     assert any("行业适用性" in line and "不计为缺证" in line for line in model["metadata"])
     assert json.loads(export_report(sample, "json")) == before
-    assert sample == before and len(raw["dimensions"]["dimensions"]) == 17
+    assert sample == before and len(raw["dimensions"]["dimensions"]) == 19
 
 
 @pytest.mark.parametrize("profile", [None, {"kind": "bank", "company": "某银行"}])
@@ -91,8 +91,8 @@ def test_legacy_without_verified_profile_keeps_original_projection(profile):
         raw.pop("analysis_profile")
     else:
         raw["analysis_profile"] = profile
-    assert len(project_financial_dimensions(raw)["dimensions"]) == 17
-    assert len([r for r in report_rows(sample) if r["模块"] == "财务维度"]) == 17
+    assert len(project_financial_dimensions(raw)["dimensions"]) == 19
+    assert len([r for r in report_rows(sample) if r["模块"] == "财务维度"]) == 19
 
 
 def test_source_profile_hook_uses_original_short_name_instead_of_task_full_name(tmp_path, monkeypatch):
@@ -134,7 +134,7 @@ def test_profile_history_replays_saved_source_witnesses_after_classifier_changes
     old_unknown["analysis_profile"] = unknown_profile()
     before = copy.deepcopy(old_unknown)
     assert verify_business_segment_proofs(archive, {"financial_result": {"reports": [old_unknown]}}, {doc.id: doc}) == 0
-    assert old_unknown == before and len(project_financial_dimensions(old_unknown)["dimensions"]) == 17
+    assert old_unknown == before and len(project_financial_dimensions(old_unknown)["dimensions"]) == 19
 
 
 @pytest.mark.parametrize("pages,company", [
@@ -170,7 +170,7 @@ def test_new_workflow_cards_filter_industrial_angles_without_changing_frozen_dim
     assert result["reports"][0]["dimensions"] == before
 
 
-def test_financial_ui_separates_11_na_from_applicable_dimensions():
+def test_financial_ui_separates_13_na_from_applicable_dimensions():
     from streamlit.testing.v1 import AppTest
     _, _, sample = sample_snapshot()
     script = ("import json\nfrom viewpoint_archive.workflow_page import _financial_results\n"
@@ -179,5 +179,5 @@ def test_financial_ui_separates_11_na_from_applicable_dimensions():
     app = AppTest.from_string(script, default_timeout=30).run()
     assert not app.exception
     captions = " ".join(item.value for item in app.caption)
-    assert "6项适用维度" in captions and "11项工业维度不适用" in captions
+    assert "6项适用维度" in captions and "13项工业维度不适用" in captions
     assert "工业现金支持" not in " ".join(item.value for item in app.markdown)

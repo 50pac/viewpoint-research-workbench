@@ -537,7 +537,7 @@ def analyze_filing(values: tuple[FinancialValue, ...], filing_id: str, receipt_i
     ):
         angles.append(AnalysisAngle(name=name, status="needs_evidence", conclusion=conclusion, next_checks=(checks,)))
     if dimensions is not None:
-        replacements = (("偿债与流动性",("current_ratio","quick_ratio","liabilities_assets","net_cash")),
+        replacements = (("偿债与流动性",("current_ratio","quick_ratio","liabilities_assets","net_cash","interest_bearing_debt_floor","net_cash_ceiling")),
                         ("营运效率",("receivables_days","inventory_days","cash_cycle_cost_proxy")),
                         ("盈利质量",("cash_net_profit","nonrecurring_parent_profit","recurring_parent_profit_share")))
         by_dimension = {d.key:d for d in dimensions.dimensions}

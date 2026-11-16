@@ -442,7 +442,7 @@ def metadata_lines(snapshot):
     banks = [profile for profile in profiles if profile["profile"].get("kind") == "bank"]
     if banks:
         lines.append(f"行业适用性：{len(banks)}份选定财报依据原文按银行业务口径解读；工业流动/速动比率、贸易周转及OCF/利润等工业维度不适用，"
-                     "不计为缺证、冲突或独立核心发现；仍适用的财务维度与真实缺口另行保留。完整原始17项维度及原格仍可在JSON底稿查看。")
+                     "不计为缺证、冲突或独立核心发现；仍适用的财务维度与真实缺口另行保留。完整原始维度及原格仍可在JSON底稿查看。")
     return lines
 
 

@@ -15,7 +15,7 @@ SCHEMA = "financial-applicability-v1"
 BANK_NOT_APPLICABLE_DIMENSIONS = frozenset({
     "current_ratio", "quick_ratio", "receivables_days", "inventory_days", "payables_days_cost_proxy",
     "cash_cycle_cost_proxy", "payables_days_purchases", "cash_net_profit", "cash_after_capex",
-    "interest_bearing_debt", "net_cash",
+    "interest_bearing_debt", "net_cash", "interest_bearing_debt_floor", "net_cash_ceiling",
 })
 BANK_CASH_QUALITY_INSIGHTS = frozenset({"cash_parent_profit_multiple", "cash_revenue_ratio"})
 BANK_METHOD_SOURCES = (

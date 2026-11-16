@@ -260,6 +260,28 @@ def test_source_bound_liquidity_average_turnover_and_cash_matching(tmp_path):
     assert all(v.evidence and v.row.value_id for v in r.values)
 
 
+def test_partial_debt_lines_give_a_labelled_floor_never_a_full_total_or_a_zero(tmp_path):
+    r = report(tmp_path)
+    by = {d.key: d for d in r.dimensions}
+    # One line (due within a year) has no source cell, so the full measures stay open.
+    assert by["interest_bearing_debt"].status == by["net_cash"].status == "needs_evidence"
+    ending = {v.metric: v.amount_cny for v in r.values if v.temporal == "instant" and v.end == date(2025, 12, 31)}
+    bound = ("short_term_borrowings", "long_term_borrowings", "bonds_payable", "lease_liabilities")
+    floor, ceiling = by["interest_bearing_debt_floor"], by["net_cash_ceiling"]
+    assert floor.status == ceiling.status == "calculated"
+    assert floor.result == sum(ending[m] for m in bound)
+    assert ceiling.result == by["net_cash"].inputs[0].amount_cny - floor.result
+    assert "下限" in floor.name and "上限" in ceiling.name
+    assert "一年内到期的有息债务" in "".join(floor.limitations) and "未按零处理" in "".join(floor.limitations)
+    assert "不高于" in "".join(ceiling.limitations)
+    assert all(d.observation_ids and d.inputs and d.formula for d in (floor, ceiling))
+    # Nothing bound at all: no floor is invented.
+    stripped = [v for v in r.values if v.metric not in bound]
+    from viewpoint_archive.financial_dimensions import dimension_results
+    keys = {d.key for d in dimension_results(stripped, "600001-2025FY")}
+    assert not keys & {"interest_bearing_debt_floor", "net_cash_ceiling"}
+
+
 def test_missing_amount_never_zero_only_affected_dimensions_stop(tmp_path):
     r = report(tmp_path, missing_inventory=True)
     by = {d.key: d for d in r.dimensions}

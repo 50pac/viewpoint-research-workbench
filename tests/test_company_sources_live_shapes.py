@@ -99,7 +99,7 @@ def test_periods_are_comparable_across_exchange_title_styles(title, expected):
 
 
 @pytest.mark.parametrize("header", ["2026年8月21日 公司研究/公司快报", "报告日期：2026年8月21日",
-                                  "发布时间：2026-08-21"])
+                                  "发布时间：2026-08-21", "2026年 08月 21日 （维持）", "2026年8月21日（首次覆盖）"])
 def test_actual_report_header_shape_does_not_confuse_market_data_date(tmp_path, header):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     output = io.BytesIO()

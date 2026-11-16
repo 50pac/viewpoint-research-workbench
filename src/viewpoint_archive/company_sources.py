@@ -672,8 +672,23 @@ def _publisher_verification(texts: list[str], institution: str, *, cover_publish
         brand = re.fullmatch(r"([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?"
                              r"(?:研究所|研究院|研究中心|研究部)?|中金公司|申万宏源研究)"
                              r"(?:证券研究报告|公司研究|公司点评|研究报告)?", line)
-        if brand and line in cover_headings:
+        # Two-column covers are often read as one line: a left-column section
+        # label, then the right-column masthead. Only these fixed labels may
+        # precede it, so narrative text naming another broker never qualifies.
+        # Without this split the masthead pattern above would read the label as
+        # part of the broker name and report a false publisher conflict.
+        column = re.fullmatch(r"(?:投资要点|核心观点|报告要点|主要观点|投资建议|事件|事项|要点)"
+                              r"([一-鿿]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?"
+                              r"(?:研究所|研究院|研究中心|研究部))", line)
+        if column and line in cover_headings:
+            strong.append(column[1])
+        elif brand and line in cover_headings:
             strong.append(brand[1])
+        # Standard legal disclaimer naming the issuing broker as “本公司”.
+        disclaimer = re.fullmatch(r"([一-鿿]{2,12}证券(?:股份有限公司|有限责任公司|有限公司))"
+                                  r"[（(]以下简称[“\"]?本公司[”\"]?[）)].*", line)
+        if disclaimer:
+            strong.append(disclaimer[1])
         if re.match(r"^(?:资料来源|数据来源|图表来源)[:：]", line):
             final_credit = re.split(r"[，,、：:;；]", line)[-1]
             if re.fullmatch(r"[\u4e00-\u9fff]{2,12}证券(?:经济研究所|研究所|研究院|研究中心|研究部)(?:整理)?", final_credit):
@@ -761,7 +776,9 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                 suffix = cleaned[dated_prefix.end():].strip() if dated_prefix else ""
                 category_suffix = bool(re.fullmatch(
                     r"[\s/／|｜·—-]*(?:(?:证券研究报告|公司研究|公司快报|公司报告|公司点评|公司深度|"
-                    r"首次覆盖|动态点评|研究报告|行业研究|行业报告|事件点评|投资研究)[\s/／|｜·—-]*)+", suffix))
+                    r"首次覆盖|动态点评|研究报告|行业研究|行业报告|事件点评|投资研究|"
+                    # A cover date line may end with the rating action, e.g. "2026年11月02日（维持）".
+                    r"[（(](?:维持|首次|首次覆盖|上调|下调|调高|调低)(?:评级)?[）)])[\s/／|｜·—-]*)+", suffix))
                 negative_context = re.search(r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|as\s+of", previous, re.I)
                 if ((_DATE.fullmatch(cleaned) and not negative_context)
                         or ("证券研究报告" in cleaned and _DATE.search(cleaned))

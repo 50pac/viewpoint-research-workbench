@@ -21,6 +21,7 @@ from .financial_dimensions_quarter import (
     _furniture,
     _is_restatement_question,
     _logical_rows,
+    _opening_projection,
     _projection,
     _read_table,
     _same_disclosure,
@@ -36,6 +37,40 @@ from .financial_dimensions_quarter import (
 _CALENDAR = re.compile(r"(?:本公司|公司|本集团|集团)?会计年度(?:自|为|采用)公历(?:年度[，,]即每年)?(?:自)?1月1日(?:起)?至12月31日(?:止)?[。.]?")
 _CALENDAR_V2 = _CALENDAR
 _CURRENCY_V2 = re.compile(r"(?:本公司|公司)(?:采用人民币作为|以人民币为)记账本位币[。.]?")
+
+
+def _calendar_text(regions):
+    for previous, following in zip(regions, regions[1:]):
+        if (previous.physical_page != following.physical_page
+                or not 0 <= following.bbox[1] - previous.bbox[3] < 25
+                or abs(following.bbox[0] - previous.bbox[0]) > 40):
+            return False
+    text = _compact("".join(r.exact_text for r in regions))
+    match = _CALENDAR.search(text)
+    return bool(match and match.end() == len(text)
+                and (match.start() == 0 or text[match.start() - 1] in "。；;."))
+
+
+def _calendar_regions(lines):
+    ordered = sorted(lines, key=lambda r: (r.physical_page, r.bbox[1], r.bbox[0]))
+    for index in range(len(ordered)):
+        for size in (1, 2):
+            regions = tuple(ordered[index:index + size])
+            if _calendar_text(regions):
+                return regions
+    return ()
+
+
+def _validate_calendar(proof, sha):
+    first = _source_region(proof["calendar_year"], sha)
+    raw = proof.get("calendar_context")
+    if raw is None:
+        valid = _CALENDAR.fullmatch(_compact(first.exact_text))
+    else:
+        regions = tuple(_source_region(item, sha) for item in raw)
+        valid = 1 <= len(regions) <= 2 and regions[0] == first and _calendar_text(regions)
+    if not valid:
+        raise ValueError("原件缺少明确公历1月1日至12月31日的连续会计年度原文")
 
 
 def _statement_date_pattern(year):
@@ -151,14 +186,12 @@ def halfyear_context(proof, sha, filing_id):
         raise ValueError("半年度合并主表标题或人民币金额单位不明确")
     statement = _STATEMENT[title_match[1]]
     currency = _source_region(proof["currency_definition"], sha)
-    calendar = _source_region(proof["calendar_year"], sha)
     point = _source_region(proof["financial_balance_date"], sha)
     if version == "half-year-native-v1":
         if (proof.get("currency_basis") != "explicit-report-cny-definition"
                 or _compact(currency.exact_text) != "元指人民币元"):
             raise ValueError("半年度原文没有明确‘元指人民币元’，未推定币种")
-        if not _CALENDAR.fullmatch(_compact(calendar.exact_text)):
-            raise ValueError("半年度原件会计年度不是明确公历1月1日至12月31日")
+        _validate_calendar(proof, sha)
         if not _balance_date_pattern(end.year).fullmatch(_compact(point.exact_text)):
             raise ValueError("半年度金融负债报表日原文与六月末不一致")
     else:
@@ -166,8 +199,7 @@ def halfyear_context(proof, sha, filing_id):
                 or not (_compact(currency.exact_text) == "元指人民币元"
                         or _CURRENCY_V2.fullmatch(_compact(currency.exact_text)))):
             raise ValueError("半年度原文缺少明确人民币定义或本公司人民币记账本位币政策")
-        if not _CALENDAR_V2.fullmatch(_compact(calendar.exact_text)):
-            raise ValueError("半年度原件会计年度不是明确公历1月1日至12月31日")
+        _validate_calendar(proof, sha)
         point = _balance_caption_context(proof, sha, end.year)
     restatement = _disclosure(proof, sha)
     tables = [_read_table(raw, sha) for raw in proof["tables"]]
@@ -179,7 +211,7 @@ def halfyear_context(proof, sha, filing_id):
             and title.bbox[3] <= unit.bbox[1]
             and (first.physical_page > unit.physical_page or unit.bbox[3] <= first.bbox[1])):
         raise ValueError("半年度主表标题、单位、表头物理位置不连续")
-    projected, bounds = _projection(first, first_regions)
+    projected, bounds = _opening_projection(tables)
     headers = tuple(_compact(first_regions[x].exact_text) if x else "" for x in projected[0])
     expected = ("项目", "期末余额", "期初余额") if statement == "balance" else (
         "项目", f"{end.year}年半年度", f"{end.year - 1}年半年度")
@@ -249,6 +281,11 @@ def _proof(evidence, title, report, security, currency, calendar, point, questio
               "合并现金流量表": "cash_equivalents"}[_TITLE.fullmatch(_compact(title.exact_text))[1]]
     for _ in range(4):
         regions = {r.id: r for r in first_page.regions}
+        if bounds is None and len(table.grid) == 1:
+            following = all_pages.get(first_page.physical_page + 1)
+            if following and following.tables:
+                next_table = min(following.tables, key=lambda candidate: candidate.bbox[1])
+                _, bounds = _opening_projection([(table, regions), (next_table, {r.id: r for r in following.regions})])
         grid, bounds = _projection(table, regions, bounds)
         tables.append(_table_proof(table, regions))
         if any(row[-1] == ending for row in _logical_rows(grid, regions)):
@@ -338,7 +375,7 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
         witnesses[key] = min(found, key=lambda r: (r.physical_page, r.bbox[1]))
     legacy = {
         "currency": [r for r in lines if _compact(r.exact_text) == "元指人民币元"],
-        "calendar": [r for r in lines if _CALENDAR.fullmatch(_compact(r.exact_text))],
+        "calendar": _calendar_regions(lines),
         "date": [r for r in lines if _balance_date_pattern(end.year).fullmatch(_compact(r.exact_text))],
     }
     balance_context = None
@@ -348,7 +385,7 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
     else:
         currencies = [r for r in lines if _compact(r.exact_text) == "元指人民币元"
                       or _CURRENCY_V2.fullmatch(_compact(r.exact_text))]
-        calendars = [r for r in lines if _CALENDAR_V2.fullmatch(_compact(r.exact_text))]
+        calendars = _calendar_regions(lines)
         balance = _balance_witness(pages, end.year)
         if not currencies or not calendars or balance is None:
             missing = "、".join(key for key, present in (
@@ -356,7 +393,7 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
                 ("同页合并资产负债表报表日", balance is not None)) if not present)
             return (), (f"半年度主表缺少完整原件的{missing}明确证明，未猜测日期、币种或重述状态。",)
         witnesses["currency"] = min(currencies, key=lambda r: (r.physical_page, r.bbox[1]))
-        witnesses["calendar"] = min(calendars, key=lambda r: (r.physical_page, r.bbox[1]))
+        witnesses["calendar"] = calendars[0]
         witnesses["date"], balance_context = balance
     question = witnesses["question"]
     answers = [r for r in lines if _answer_state(r.exact_text) is not None
@@ -370,6 +407,7 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
             proof = _proof(evidence, title, witnesses["report"], witnesses["security"], witnesses["currency"],
                            witnesses["calendar"], witnesses["date"], question, answers[0], pages,
                            balance_context=balance_context)
+            proof["calendar_context"] = [r.model_dump(mode="json") for r in _calendar_regions(lines)]
             _, _, _, _, _, _, logical, _ = _check(proof, evidence.pdf_sha256, filing_id)
             for table, _, row_number, _, _, _ in logical:
                 for side in (0, 1):

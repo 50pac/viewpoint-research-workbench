@@ -83,7 +83,7 @@ class _Unavailable(ValueError):
 def _native_restatement_declaration(proof):
     """Read a declaration only after its complete native proof was validated."""
     if (not isinstance(proof, dict)
-            or proof.get("version") not in {"quarter-relative-native-v1", "quarter-relative-native-v2", "half-year-native-v1", "half-year-native-v2", "annual-summary-native-v1"}
+            or proof.get("version") not in {"quarter-relative-native-v1", "quarter-relative-native-v2", "quarter-relative-native-v3", "half-year-native-v1", "half-year-native-v2", "annual-summary-native-v1"}
             or type(proof.get("side")) is not int or proof["side"] not in (0, 1)
             or not isinstance(proof.get("restatement_question"), dict)
             or not isinstance(proof.get("restatement_answer"), dict)

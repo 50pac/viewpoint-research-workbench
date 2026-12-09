@@ -314,12 +314,27 @@ def test_q1_native_balance_date_without_optional_changes_table(tmp_path):
     {"native_date": "2025年6月30日"}, {"native_date": "2025年3月31日", "security": "600002"},
     {"native_date": "2025年3月31日", "foreign": True},
     {"native_date": "2025年3月31日", "unit": "单位：美元"},
-    {"native_date": "2025年3月31日", "restated": True},
 ])
 def test_q1_native_unknown_date_currency_identity_or_adjustment_stays_unbound(tmp_path, options):
     evidence = quarter_pdf(tmp_path / "unsafe-q1.pdf", changes_table=False, **options)
     result = analyze_dimension_evidence(evidence, "600001-2025Q1")
     assert not result.values
+
+
+def test_native_restatement_has_versioned_proof_and_comparative_basis(tmp_path):
+    evidence = quarter_pdf(tmp_path / "restated-native.pdf", changes_table=False,
+                           native_date="2025年3月31日", restated=True,
+                           question="公司需追溯调整或重述以前年度会计数据", answer=False)
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    values = [v for v in result.values if v.statement in {"balance", "income", "cash_flow"}]
+    assert values and all(v.relative_proof["version"] == "quarter-relative-native-v3" for v in values)
+    assert next(v for v in values if v.metric == "revenue" and v.end.year == 2024).adjustment == "restated"
+    assert next(v for v in values if v.metric == "revenue" and v.end.year == 2025).adjustment == "not_stated"
+    _roundtrip(result)
+    raw = next(v.model_dump(mode="python") for v in values if v.metric == "revenue")
+    raw["relative_proof"]["version"] = "quarter-relative-native-v2"
+    with pytest.raises(ValueError):
+        DimensionValue.model_validate(raw)
 
 
 def test_existing_conflicting_dated_table_cannot_be_bypassed_with_native_date(tmp_path):

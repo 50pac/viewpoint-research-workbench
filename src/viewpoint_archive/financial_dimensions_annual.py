@@ -14,13 +14,14 @@ from functools import lru_cache
 from ._financial_pdf import _validate_evidence
 from ._financial_values import RowLocator
 from ._research_financial import _compact, _piece
-from .financial_dimensions_halfyear import _CALENDAR, _security_pattern
+from .financial_dimensions_halfyear import _CALENDAR, _calendar_regions, _security_pattern, _validate_calendar
 from .financial_dimensions_quarter import (
     _STATEMENT,
     _TITLE,
     _UNIT,
     _assert_grid_context,
     _furniture,
+    _is_date,
     _logical_rows,
     _projection,
     _read_table,
@@ -60,9 +61,9 @@ def _context(raw, sha, filing_id):
     if (not re.fullmatch(r".*" + str(end.year) + r"年年度报告(?:全文)?", _compact(lines["report"].exact_text))
             or not _security_pattern(filing_id).search(lines["security"].exact_text)):
         raise ValueError("年报名称、年度或证券代码不匹配")
-    if (_compact(lines["currency_definition"].exact_text) != "元指人民币元"
-            or not _CALENDAR.fullmatch(_compact(lines["calendar_year"].exact_text))):
+    if _compact(lines["currency_definition"].exact_text) != "元指人民币元":
         raise ValueError("年报缺少原文人民币释义或公历会计年度证明")
+    _validate_calendar(raw, sha)
     title = _TITLE.fullmatch(_compact(lines["title"].exact_text))
     unit = _UNIT.fullmatch(_compact(lines["unit"].exact_text))
     if title is None or unit is None or _FORBIDDEN.search(lines["title"].exact_text + lines["unit"].exact_text):
@@ -95,6 +96,11 @@ def _context(raw, sha, filing_id):
         if index and table.physical_page != tables[index - 1][0].physical_page + 1:
             raise ValueError("年度主表不是相邻物理页")
         grid, bounds = _projection(table, rs, bounds)
+        if index == 0 and statement == "balance":
+            printed = tuple(_compact(rs[x].exact_text) if x else "" for x in grid[0])
+            if (len(printed) == 3 and printed[0] == "项目" and _is_date(printed[1], end)
+                    and any(_is_date(printed[2], point) for point in (start, start - timedelta(days=1)))):
+                expected = printed
         if index == 0 and tuple(_compact(rs[x].exact_text) if x else "" for x in grid[0]) != expected:
             raise ValueError("年度主表表头不对应期末/期初或本年度/上年度")
         _assert_grid_context(grid, rs, expected)
@@ -139,6 +145,10 @@ def _value_spec(proof, sha, filing_id, table_id, row_number):
     start, end = _filing(filing_id)
     if statement == "balance":
         point = end if side == 0 else start - timedelta(days=1)
+        first, first_regions = tables[0]
+        first_header = first_regions[_projection(first, first_regions)[0][0][side + 1]]
+        if side == 1 and _is_date(first_header.exact_text, start):
+            point = start
         interval, temporal = (point, point), "instant"
     else:
         year = start.year - side
@@ -151,6 +161,7 @@ def _value_spec(proof, sha, filing_id, table_id, row_number):
               _piece(unit, "unit"), _piece(period, "period"),
               *(_piece(lines[key], "continuation") for key in
                 ("report", "security", "currency_definition", "calendar_year")))
+    pieces += tuple(_piece(_source_region(raw, sha), "continuation") for raw in proof.get("calendar_context", [])[1:])
     row_ref = RowLocator(kind="native_grid", table_id=table.id, row_id=f"{table.id}:row:{row_number}",
                          slot=table.grid[row_number].index(cell.id), value_id=cell.id,
                          label_ids=tuple(label.id for label in labels))
@@ -225,11 +236,12 @@ def derive_annual_values(evidence, filing_id, context_evidence=None):
     titles = [r for r in lines if _TITLE.fullmatch(_compact(r.exact_text))]
     if not titles:
         return (), ()
+    calendar = _calendar_regions(lines)
     predicates = {
         "report": lambda r: re.fullmatch(r".*" + str(end.year) + r"年年度报告(?:全文)?", _compact(r.exact_text)),
         "security": lambda r: _security_pattern(filing_id).search(r.exact_text),
         "currency_definition": lambda r: _compact(r.exact_text) == "元指人民币元",
-        "calendar_year": lambda r: _CALENDAR.fullmatch(_compact(r.exact_text)),
+        "calendar_year": lambda r: bool(calendar) and r == calendar[0],
     }
     witnesses = {}
     for key, predicate in predicates.items():
@@ -243,6 +255,7 @@ def derive_annual_values(evidence, filing_id, context_evidence=None):
     for title in titles:
         try:
             proof = _proof(title, pages[title.physical_page], pages, witnesses, filing_id)
+            proof["calendar_context"] = [r.model_dump(mode="json") for r in calendar]
             _, _, _, _, _, logical = _context(proof, evidence.pdf_sha256, filing_id)
             for table, _, row_number, _, _, _ in logical:
                 for side in (0, 1):

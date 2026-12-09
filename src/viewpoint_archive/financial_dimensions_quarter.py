@@ -26,7 +26,8 @@ _FORBIDDEN = re.compile(r"预测|模拟|备考|特殊口径|美元|港元|欧元
 _FORBIDDEN_BASIS = re.compile(r"预测|模拟|备考|特殊口径|外币报表|记账本位币|功能货币")
 _UNIT = re.compile(r"^单位[：:](元|千元|万元|亿元)(?:币种[：:]人民币)?$")
 _CURRENCY_LIMIT = "币种按A股中文季度报告的‘元’披露口径识别；原表未单列币种声明，未据此证明汇率或外币折算。"
-_NATIVE_VERSIONS = {"quarter-relative-native-v1", "quarter-relative-native-v2",
+_NATIVE_BALANCE_VERSIONS = {"quarter-relative-native-v2", "quarter-relative-native-v3"}
+_NATIVE_VERSIONS = {"quarter-relative-native-v1", *_NATIVE_BALANCE_VERSIONS,
                     "half-year-native-v1", "half-year-native-v2"}
 
 
@@ -164,6 +165,14 @@ def _projection(table, regions, expected_bounds=None):
                     and a.bbox[0] > table.bbox[0] + 30):
                 signatures.append(((table.bbox[0], a.bbox[0]), a.bbox[::2], b.bbox[::2]))
     bounds = expected_bounds or (signatures[0] if signatures else None)
+    if bounds is None and table.grid:
+        header = [regions[x] for x in dict.fromkeys(x for x in table.grid[0] if x)
+                  if _compact(regions[x].exact_text)]
+        if (len(header) == 3 and _compact(header[0].exact_text) == "项目"
+                and abs(header[0].bbox[0] - table.bbox[0]) <= 1
+                and abs(header[-1].bbox[2] - table.bbox[2]) <= 1
+                and all(abs(a.bbox[2] - b.bbox[0]) <= 1 for a, b in zip(header, header[1:]))):
+            bounds = tuple(r.bbox[::2] for r in header)
     if bounds is None or any(abs(a - b) > 1 for other in signatures
                              for x, y in zip(bounds, other) for a, b in zip(x, y)):
         raise ValueError("季度主表缺少唯一、稳定的三列原格边界")
@@ -206,6 +215,17 @@ def _logical_rows(grid, regions):
         if metric:
             output.append((number, row, tuple(parts), metric))
     return tuple(output)
+
+
+def _opening_projection(tables):
+    table, regions = tables[0]
+    if len(table.grid) == 1 and len(tables) > 1:
+        following, following_regions = tables[1]
+        labels = [_compact(regions[x].exact_text) for x in table.grid[0] if x and _compact(regions[x].exact_text)]
+        if labels and labels[0] == "项目" and following.physical_page == table.physical_page + 1:
+            _, bounds = _projection(following, following_regions)
+            return _projection(table, regions, bounds)
+    return _projection(table, regions)
 
 
 def _assert_grid_context(grid, regions, expected_header):
@@ -259,7 +279,7 @@ def _period_pairs(raw, sha, filing_id):
 
 def _furniture(region):
     text = _compact(region.exact_text)
-    return ((region.bbox[1] < 70 and re.fullmatch(r".+20\d{2}年.+报告(?:全文)?", text))
+    return ((region.bbox[1] < 70 and re.fullmatch(r".+20\d{2}年.+报告(?:全文)?(?:20\d{2}年度财务报表附注)?", text))
             or (region.bbox[1] > 700 and re.fullmatch(r"\d+(?:/\d+)?", text)))
 
 
@@ -278,7 +298,7 @@ def _validate_leading_context(proof, sha, filing_id, unit, first):
         text = _compact(region.exact_text)
         if not (_furniture(region) or text in captions or _is_date(text, end)
                 or re.fullmatch(r"编制单位[：:].+公司", text)
-                or proof.get("version") == "quarter-relative-native-v2"
+                or proof.get("version") in _NATIVE_BALANCE_VERSIONS
                 and _cumulative_caption(text, end.year, end.month)):
             raise ValueError("主表单位与首表之间出现未知正文或新的范围、期间、单位")
 
@@ -286,7 +306,7 @@ def _validate_leading_context(proof, sha, filing_id, unit, first):
 def _context(proof, sha, filing_id):
     from .financial_dimensions import _filing
 
-    if proof.get("version") not in {"quarter-relative-native-v1", "quarter-relative-native-v2"}:
+    if proof.get("version") not in {"quarter-relative-native-v1", *_NATIVE_BALANCE_VERSIONS}:
         raise ValueError("季度相对列证明版本不受支持")
     if proof.get("currency_basis") != "cn-a-share-quarter-yuan-presentation-cas19-15":
         raise ValueError("季度币种披露识别依据缺失")
@@ -320,6 +340,8 @@ def _context(proof, sha, filing_id):
     adjustment = answer if state == "yes" else None
     if proof["version"] == "quarter-relative-native-v2" and state != "no":
         raise ValueError("季度原生相对列新证明仅处理明确未重述的主表，调整口径需专门证明")
+    if proof["version"] == "quarter-relative-native-v3" and state != "yes":
+        raise ValueError("季度重述主表证明缺少同份原文明确的调整声明")
     if proof.get("restatement") != (answer.model_dump(mode="json") if adjustment else None):
         raise ValueError("季度重述标记与原文是/否声明不一致")
     tables = [_read_table(raw, sha) for raw in proof["tables"]]
@@ -332,19 +354,19 @@ def _context(proof, sha, filing_id):
             and title.bbox[3] <= unit.bbox[1]
             and (first.physical_page > unit.physical_page or unit.bbox[3] <= first.bbox[1])):
         raise ValueError("季度主表标题、单位及跨页表头的顺序不成立")
-    grid, bounds = _projection(first, regions)
+    grid, bounds = _opening_projection(tables)
     header = tuple(_compact(regions[x].exact_text) if x else "" for x in grid[0])
     expected_header = ("项目", "期末余额", "期初余额") if statement == "balance" else (
         "项目", "本期发生额", "上期发生额")
     if header != expected_header:
         # The balance sheet may print its two dates in the header instead of
         # "期末余额／期初余额". Accept exactly this period end and the prior year end.
-        if not (statement == "balance" and proof["version"] == "quarter-relative-native-v2"
+        if not (statement == "balance" and proof["version"] in _NATIVE_BALANCE_VERSIONS
                 and len(header) == 3 and header[0] == "项目" and _is_date(header[1], end)
                 and _is_date(header[2], start - timedelta(days=1))):
             raise ValueError("季度主表相对期间列或项目列不明确")
         expected_header = header
-    if proof["version"] == "quarter-relative-native-v2":
+    if proof["version"] in _NATIVE_BALANCE_VERSIONS:
         for raw in proof["title_context"]:
             region = _source_region(raw, sha)
             if (region.physical_page != title.physical_page or region.bbox[1] < title.bbox[3]
@@ -415,7 +437,7 @@ def _value_spec(proof, sha, filing_id, table_id, row_number, side):
     else:
         interval = intervals[side]
     first, first_regions = tables[0]
-    header_id = _projection(first, first_regions)[0][0][side + 1]
+    header_id = _opening_projection(tables)[0][0][side + 1]
     header = first_regions[header_id]
     period = dates["balance" if statement == "balance" else "duration"][side]
     pieces = (_piece(cell, "value"), *(_piece(label, "label") for label in labels),
@@ -427,13 +449,16 @@ def _value_spec(proof, sha, filing_id, table_id, row_number, side):
     if proof.get("version") in {"half-year-native-v1", "half-year-native-v2"}:
         pieces += tuple(_piece(_source_region(proof[key], sha), "continuation")
                         for key in ("currency_definition", "calendar_year"))
-    if proof.get("version") == "quarter-relative-native-v2":
+        pieces += tuple(_piece(_source_region(raw, sha), "continuation") for raw in proof.get("calendar_context", [])[1:])
+    if proof.get("version") in _NATIVE_BALANCE_VERSIONS:
         context = proof["balance_period_context"]
         pieces += tuple(_piece(_source_region(context[key], sha), "continuation")
                         for key in ("title", "unit"))
         pieces += tuple(_piece(_source_region(proof[key], sha), "continuation")
                         for key in ("restatement_question", "restatement_answer"))
-    adjustment = "restated" if restatement is not None and side == 1 and statement != "balance" else "not_stated"
+    adjustment = "restated" if restatement is not None and side == 1 and (
+        statement != "balance" or proof.get("version") == "quarter-relative-native-v3"
+    ) else "not_stated"
     row_ref = RowLocator(kind="native_grid", table_id=table.id,
                          row_id=f"{table.id}:row:{row_number}",
                          slot=table.grid[row_number].index(cell.id), value_id=cell.id,
@@ -530,7 +555,7 @@ def _build_proof(evidence, filing_id, title, report, security, dated_table, disc
             "tables": tables, "seams": [r.model_dump(mode="json") for r in seams],
             "leading_context": [r.model_dump(mode="json") for r in leading]}
     if native_context is not None:
-        result.update(version="quarter-relative-native-v2", balance_period_context=native_context,
+        result.update(version="quarter-relative-native-v3" if restatement else "quarter-relative-native-v2", balance_period_context=native_context,
                       title_context=[r.model_dump(mode="json") for r in between])
         result.pop("dated_table")
         from .financial_dimensions import _filing
@@ -678,12 +703,14 @@ def _summary_context(proof, sha, filing_id):
         present = [regions[x] for x in dict.fromkeys(x for x in row if x)
                    if _compact(regions[x].exact_text)]
         rows.append((number, row, present))
-    texts = [_compact(r.exact_text) for _, _, cells in rows[:2] for r in cells]
+    header_count = next((i for i, (_, _, cells) in enumerate(rows)
+                         if any(_dimension_numeric(r.exact_text)[0] == "numeric" for r in cells)), len(rows))
+    if not 1 <= header_count <= 4:
+        raise ValueError("季度主要数据表头与金额行边界不明确")
+    texts = [_compact(r.exact_text) for _, _, cells in rows[:header_count] for r in cells]
     if not {"本报告期", "上年同期"} <= set(texts):
         raise ValueError("季度主要数据期间表头未明确")
     adjusted = "调整前" in texts or "调整后" in texts
-    header_count = 2 if len(rows) > 1 and not any(
-        _dimension_numeric(r.exact_text)[0] == "numeric" for r in rows[1][2]) else 1
     if adjusted and not {"调整前", "调整后"} <= set(texts):
         raise ValueError("季度主要数据调整前后列不完整")
     amount_count = 3 if adjusted else 2
@@ -700,7 +727,7 @@ def _summary_context(proof, sha, filing_id):
         if not isinstance(native, dict) or native.get("version") not in _NATIVE_VERSIONS:
             raise ValueError("季度主要数据的六个原格锚点必须来自原生主表，不能嵌套摘要")
     anchors = [DimensionValue.model_validate(raw) for raw in raw_anchors]
-    if filing_id.endswith("Q3") and any(a.relative_proof["version"].endswith("v2") for a in anchors):
+    if filing_id.endswith("Q3") and any(a.relative_proof["version"] in _NATIVE_BALANCE_VERSIONS for a in anchors):
         raise ValueError("第三季度摘要的本报告期与年初至报告期末须分列证明，未将单季扣非拼入累计主表")
     wanted = {"revenue", "parent_profit", "operating_cash_flow"}
     if len(anchors) != 6 or any(a.metric not in wanted or a.scope != "consolidated"
@@ -813,11 +840,11 @@ def derive_quarter_summary_values(evidence, filing_id, native_values, relative_c
             continue
         regions = {r.id: r for r in page.regions}
         for table in page.tables:
-            first = [_compact(regions[x].exact_text) for row in table.grid[:2] for x in row if x]
+            first = [_compact(regions[x].exact_text) for row in table.grid[:4] for x in row if x]
             if not {"本报告期", "上年同期"} <= set(first):
                 continue
             proof = {"version": "quarter-summary-native-v2" if any(
-                         a.relative_proof["version"].endswith("v2") for a in anchors) else "quarter-summary-native-v1",
+                         a.relative_proof["version"].endswith(("v2", "v3")) for a in anchors) else "quarter-summary-native-v1",
                      "summary": _table_proof(table, regions),
                      "anchors": [a.model_dump(mode="json") for a in anchors]}
             if filing_id.endswith("H1"):

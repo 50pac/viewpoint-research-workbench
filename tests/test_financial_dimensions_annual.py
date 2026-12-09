@@ -14,7 +14,8 @@ from viewpoint_archive.financial_dimensions import DimensionValue, analyze_dimen
 
 def annual_pdf(path, *, security="600001", currency="元指人民币元", calendar=True,
                seam="", shift=0, missing_page=False, date_caption="2025年12月31日",
-               flow_header="2025年度", unit="单位：元", leading="", body_scope=""):
+               flow_header="2025年度", unit="单位：元", leading="", body_scope="",
+               calendar_text=None, balance_header=("项目", "期末余额", "期初余额")):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
 
@@ -45,10 +46,11 @@ def annual_pdf(path, *, security="600001", currency="元指人民币元", calend
     if currency:
         pdf.drawString(40, 740, currency)
     if calendar:
-        pdf.drawString(40, 720, "本公司会计年度自公历1月1日起至12月31日止。")
+        for index, line in enumerate((calendar_text or "本公司会计年度自公历1月1日起至12月31日止。").splitlines()):
+            pdf.drawString(40, 720 - index * 20, line)
     pdf.showPage()
     page("1、合并资产负债表", date_caption)
-    grid([("项目", "期末余额", "期初余额"), ("流动资产：", "", ""),
+    grid([balance_header, ("流动资产：", "", ""),
           ("货币资金", "100", "90"), ("应收账款", "60", "40"), ("存货", "80", "60"),
           ("预付款项", "20", "10"), ("流动资产合计", "260", "200"),
           ("非流动资产：", "", ""), ("资产总计", "500", "400")])
@@ -96,6 +98,25 @@ def test_numbered_native_annual_titles_relative_balances_and_separate_currency_a
         assert DimensionValue.model_validate_json(value.model_dump_json()) == value
     # No reconstructed value, new row, artificial caption or changed snapshot.
     assert all(v.row.value_id in {p.id for p in v.evidence if p.role == "value"} for v in report.values)
+
+
+def test_wrapped_calendar_statement_keeps_both_original_line_witnesses(tmp_path):
+    report = result(tmp_path, calendar_text="本集团的会计期间分为年度和中期。本集团会计\n年度采用公历年度，即每年自1月1日起至12月31日止。")
+    value = next(v for v in report.values if v.metric == "revenue")
+    assert len(value.relative_proof["calendar_context"]) == 2
+    assert DimensionValue.model_validate_json(value.model_dump_json()) == value
+    raw = value.model_dump(mode="python")
+    raw["relative_proof"]["calendar_context"].pop()
+    with pytest.raises(ValueError):
+        DimensionValue.model_validate(raw)
+
+
+def test_printed_opening_date_is_preserved_instead_of_becoming_prior_december(tmp_path):
+    report = result(tmp_path, balance_header=("项目", "2025年12月31日", "2025年1月1日"))
+    balances = [v for v in report.values if v.statement == "balance"]
+    assert balances and {v.end for v in balances} == {date(2025, 12, 31), date(2025, 1, 1)}
+    for value in balances:
+        assert DimensionValue.model_validate_json(value.model_dump_json()) == value
 
 
 @pytest.mark.parametrize("options", [

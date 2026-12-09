@@ -156,5 +156,19 @@
     "Speedup measures repeated financial preparation in the same process, not first PDF reading or model latency.",
     "Codebase reduction by 50 percent has not been achieved. No feature removal is included.",
     "Original production results and databases were not rewritten by these checks."
-  ]
+  ],
+  "regression_checks": {
+    "initial_collected": 3796,
+    "initial_passed": 2753,
+    "initial_skipped": 4,
+    "resumed_passed": 1035,
+    "resumed_skipped": 2,
+    "resumed_harness_failure": "AppTest could not import app because the ad hoc Python runner did not put the repository root on sys.path.",
+    "harness_case_standard_cli_rerun": "passed, tests/test_analysis_workflow.py::test_real_financial_pipeline_and_legacy_index_never_include_internal_receipts",
+    "additional_model_schema_audit": "passed for all six output schemas",
+    "unreadable_optional_fixture": [
+      "tests/test_financial_extended.py::test_actual_haier_fy_native_table_and_continuation_if_audit_fixture_present"
+    ],
+    "notes": "The first full run used an overly long Windows temp path. Preserve passing results and recheck its failures and remaining tests under a short workspace temp root. This is combined coverage, not a single all-green full-suite invocation."
+  }
 }

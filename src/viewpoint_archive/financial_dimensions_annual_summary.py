@@ -12,7 +12,15 @@ from functools import lru_cache
 
 from ._financial_values import RowLocator
 from ._research_financial import _compact, _piece
-from .financial_dimensions_quarter import _UNIT, _read_table, _restatement_state, _source_region, _table_proof
+from .financial_dimensions_quarter import (
+    _UNIT,
+    _is_restatement_question,
+    _read_table,
+    _restatement_state,
+    _same_disclosure,
+    _source_region,
+    _table_proof,
+)
 
 VERSION = "annual-summary-native-v1"
 _ANCHORS = {"revenue", "parent_profit", "operating_cash_flow"}
@@ -38,9 +46,9 @@ def _context(proof, sha, filing_id):
     match = _UNIT.fullmatch(_compact(unit.exact_text))
     if (match is None or question.physical_page != table.physical_page
             or answer.physical_page != table.physical_page or unit.physical_page != table.physical_page
-            or "公司是否需追溯调整或重述以前年度会计数据" not in _compact(question.exact_text)
+            or not _is_restatement_question(question.exact_text)
             or _restatement_state(answer.exact_text) != "yes"
-            or not 0 <= answer.bbox[1] - question.bbox[3] < 30
+            or not _same_disclosure(question, answer)
             or not answer.bbox[3] <= unit.bbox[1] < table.bbox[1]
             or table.bbox[1] - unit.bbox[3] > 45
             or proof.get("restatement") != proof["restatement_answer"]):
@@ -177,12 +185,12 @@ def derive_annual_summary_values(evidence, filing_id, native_values):
                 continue
             try:
                 lines = [r for r in page.regions if r.kind == "line" and r.bbox[3] <= table.bbox[1]]
-                questions = [r for r in lines if "公司是否需追溯调整或重述以前年度会计数据" in _compact(r.exact_text)]
+                questions = [r for r in lines if _is_restatement_question(r.exact_text)]
                 units = [r for r in lines if _UNIT.fullmatch(_compact(r.exact_text)) and table.bbox[1] - r.bbox[3] <= 45]
                 if len(questions) != 1 or len(units) != 1:
                     raise ValueError("年度摘要缺少唯一同页重述问题或单位")
                 answers = [r for r in lines if _restatement_state(r.exact_text) == "yes"
-                           and 0 <= r.bbox[1] - questions[0].bbox[3] < 30]
+                            and _same_disclosure(questions[0], r)]
                 if len(answers) != 1:
                     raise ValueError("年度摘要重述问题后没有唯一明确是/否声明")
                 anchors = [v for v in native_values if v.metric in _ANCHORS and v.relative_proof

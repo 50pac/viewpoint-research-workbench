@@ -31,6 +31,10 @@ _NATIVE_VERSIONS = {"quarter-relative-native-v1", *_NATIVE_BALANCE_VERSIONS,
                     "half-year-native-v1", "half-year-native-v2"}
 
 
+def _security_pattern(filing_id):
+    return re.compile(r"(?:证券|股票)\s*代码\s*[：:]?\s*" + re.escape(filing_id[:6]) + r"(?!\d)")
+
+
 def _is_date(text, day):
     """A printed balance date, with or without a zero-padded month and day."""
     match = re.fullmatch(r"(20\d{2})年(\d{1,2})月(\d{1,2})日", _compact(text))
@@ -317,8 +321,7 @@ def _context(proof, sha, filing_id):
     expected = f"{end.year}年{'第一' if end.month == 3 else '第三'}季度报告"
     if not _compact(lines["report"].exact_text).endswith(expected):
         raise ValueError("季度报告原文年度和期别不一致")
-    if not re.search(r"证券代码[：:]" + re.escape(filing_id.split("-")[0]) + r"(?!\d)",
-                     _compact(lines["security"].exact_text)):
+    if not _security_pattern(filing_id).search(lines["security"].exact_text):
         raise ValueError("季度原文证券代码与申报主体不一致")
     title_match = _TITLE.fullmatch(_compact(lines["title"].exact_text))
     unit_match = _UNIT.fullmatch(_compact(lines["unit"].exact_text))
@@ -630,7 +633,7 @@ def derive_quarter_values(evidence, filing_id):
     lines = [r for p in evidence.pages for r in p.regions if r.kind == "line"]
     expected = f"{end.year}年{'第一' if end.month == 3 else '第三'}季度报告"
     reports = [r for r in lines if _compact(r.exact_text).endswith(expected)]
-    securities = [r for r in lines if re.search(r"证券代码[：:]" + filing_id[:6] + r"(?!\d)", _compact(r.exact_text))]
+    securities = [r for r in lines if _security_pattern(filing_id).search(r.exact_text)]
     titles = [r for r in lines if _TITLE.fullmatch(_compact(r.exact_text))]
     if not reports or not securities or not titles:
         return (), ()

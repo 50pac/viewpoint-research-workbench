@@ -25,6 +25,7 @@ from .financial_dimensions_quarter import (
     _projection,
     _read_table,
     _same_disclosure,
+    _security_pattern,
     _source_region,
     _table_proof,
     _validate_leading_context,
@@ -75,10 +76,6 @@ def _validate_calendar(proof, sha):
 
 def _statement_date_pattern(year):
     return re.compile(rf"{year}年0?6月30日")
-
-
-def _security_pattern(filing_id):
-    return re.compile(r"(?:证券|股票)\s*代码\s*[：:]?\s*" + re.escape(filing_id[:6]) + r"(?!\d)")
 
 
 def _balance_date_pattern(year):
@@ -178,7 +175,7 @@ def halfyear_context(proof, sha, filing_id):
     lines = {key: _source_region(proof[key], sha) for key in ("report", "security", "title", "unit")}
     if not re.fullmatch(r".*" + str(end.year) + r"年半年度报告(?:全文)?", _compact(lines["report"].exact_text)):
         raise ValueError("半年度报告原文年度与申报期不一致")
-    if not _security_pattern(filing_id).search(_compact(lines["security"].exact_text)):
+    if not _security_pattern(filing_id).search(lines["security"].exact_text):
         raise ValueError("半年度证券代码未在本份原件得到支持")
     title_match = _TITLE.fullmatch(_compact(lines["title"].exact_text))
     unit_match = _UNIT.fullmatch(_compact(lines["unit"].exact_text))
@@ -364,7 +361,7 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
     lines = [r for page in pages.values() for r in page.regions if r.kind == "line"]
     criteria = {
         "report": lambda r: re.fullmatch(r".*" + str(end.year) + r"年半年度报告(?:全文)?", _compact(r.exact_text)),
-        "security": lambda r: _security_pattern(filing_id).search(_compact(r.exact_text)),
+        "security": lambda r: _security_pattern(filing_id).search(r.exact_text),
         "question": lambda r: _is_restatement_question(r.exact_text),
     }
     witnesses = {}

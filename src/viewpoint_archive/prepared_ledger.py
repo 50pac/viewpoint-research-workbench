@@ -19,8 +19,12 @@ def _identity(document, record):
     security = record.filing_id.split("-")[0] if record.filing_id else ""
     code_pattern = re.compile(r"(?:证券|股票|公司)\s*代码\s*[：:]?\s*"+re.escape(security)+r"(?!\d)") if security else None
     quotes, company_found, security_found = [], False, False
-    for page in document.pages[:5]:
+    for page in document.pages:
+        if page.number > 5 and company_found and security_found:
+            break
         for kind, pattern in (("company", company_pattern), ("security", code_pattern)):
+            if page.number > 5 and (company_found if kind == "company" else security_found):
+                continue
             match = pattern.search(page.text) if pattern else None
             if match is None:
                 continue
@@ -31,7 +35,7 @@ def _identity(document, record):
             company_found |= kind == "company"
             security_found |= kind == "security"
     return {"company_supported": company_found, "security_supported": security_found, "quotes": quotes,
-        "scope": "仅确认用户主体与原件前五页名称及证券代码相符，不等于法律主体或首次公开日独立认证。"}
+        "scope": "仅确认用户主体与原件明确名称及证券代码相符，不等于法律主体或首次公开日独立认证。"}
 
 
 class PreparationRulesChanged(ValueError):

@@ -34,6 +34,26 @@ def test_model_failure_surfaces_json_event_error_when_stderr_is_empty():
     assert "events.jsonl" in _failure_message([])
 
 
+def test_every_model_task_has_closed_objects_and_all_declared_fields_are_required():
+    from viewpoint_archive import archive
+    from viewpoint_archive.provider import _strict_schema
+
+    def check(node):
+        if isinstance(node, list):
+            for item in node:
+                check(item)
+        elif isinstance(node, dict):
+            if node.get("type") == "object":
+                assert node.get("additionalProperties") is False
+                assert set(node.get("required", [])) == set(node.get("properties", {}))
+            for value in node.values():
+                check(value)
+
+    for model in (archive.SelectedExtraction, archive.Extraction, archive.Alignment,
+                  archive.ChartReview, archive.Revision, archive.Assessments):
+        check(_strict_schema(model.model_json_schema()))
+
+
 def test_cached_extraction_requires_identical_model_prompt_schema_and_input(tmp_path):
     folder = tmp_path / "000001"
     folder.mkdir()

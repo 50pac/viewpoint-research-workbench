@@ -4,7 +4,7 @@ import pytest
 
 from viewpoint_archive.financial_dimensions_annual import annual_context_pages
 from viewpoint_archive.financial_dimensions_halfyear import _CALENDAR, halfyear_context_pages
-from viewpoint_archive.financial_dimensions_quarter import _restatement_state
+from viewpoint_archive.financial_dimensions_quarter import _restatement_state, _security_pattern
 
 
 def test_context_selection_does_not_join_stock_code_to_following_year():
@@ -16,6 +16,24 @@ def test_context_selection_does_not_join_stock_code_to_following_year():
     ])
     assert annual_context_pages(document, "000988-2025FY") == (1, 5, 82)
     assert halfyear_context_pages(document, "000988-2025H1") == (1, 5, 82)
+    assert _security_pattern("000988-2025FY").search("证券代码：000988 2026年3月26日")
+    assert not _security_pattern("000988-2025FY").search("证券代码：0009882026")
+
+
+def test_identity_evidence_beyond_five_pages_is_not_silently_missing():
+    from viewpoint_archive.corpus import text_digest
+    from viewpoint_archive.domain import Document, DocumentMeta, Page
+    from viewpoint_archive.prepared_ledger import _identity
+
+    pages = [Page(number=i, text="目录", status="text") for i in range(1, 6)]
+    pages.append(Page(number=6, text="样本股份有限公司 股票代码 600001", status="text"))
+    document = Document(id="test", sha256="a" * 64, text_sha256=text_digest(pages), pages=pages,
+                        meta=DocumentMeta(company="样本股份有限公司", institution="样本", title="2025年年报",
+                                          kind="disclosure", published_at=None), acquired_at="test", parser="test")
+    record = SimpleNamespace(filing_id="600001-2025FY", metadata=document.meta)
+    result = _identity(document, record)
+    assert result["company_supported"] and result["security_supported"]
+    assert {item["quote"]["page"] for item in result["quotes"]} == {6}
 
 
 @pytest.mark.parametrize("text", [

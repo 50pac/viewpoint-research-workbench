@@ -36,12 +36,12 @@ _END = {"balance": "liabilities_equity_total", "income": "parent_profit", "cash_
 def annual_context_pages(document, filing_id):
     """Locate independent context in the full reading without rescanning the PDF."""
     predicates = (
-        lambda text: _security_pattern(filing_id).search(text),
-        lambda text: "元指人民币元" in text,
-        lambda text: _CALENDAR.search(text),
+        lambda page: _security_pattern(filing_id).search(page.text),
+        lambda page: "元指人民币元" in _compact(page.text),
+        lambda page: _CALENDAR.search(_compact(page.text)),
     )
-    return tuple(sorted({next((p.number for p in document.pages if predicate(_compact(p.text))), 0)
-                         for predicate in predicates} - {0}))
+    return tuple(sorted({1, *(next((p.number for p in document.pages if predicate(p)), 1)
+                              for predicate in predicates)}))
 
 
 def _headers(statement, year):
@@ -57,9 +57,8 @@ def _context(raw, sha, filing_id):
     start, end = _filing(filing_id)
     lines = {key: _source_region(raw[key], sha) for key in
              ("report", "security", "currency_definition", "calendar_year", "title", "unit")}
-    if (not re.fullmatch(r".+" + str(end.year) + r"年年度报告(?:全文)?", _compact(lines["report"].exact_text))
-            or lines["security"].physical_page > 5
-            or not _security_pattern(filing_id).search(_compact(lines["security"].exact_text))):
+    if (not re.fullmatch(r".*" + str(end.year) + r"年年度报告(?:全文)?", _compact(lines["report"].exact_text))
+            or not _security_pattern(filing_id).search(lines["security"].exact_text)):
         raise ValueError("年报名称、年度或证券代码不匹配")
     if (_compact(lines["currency_definition"].exact_text) != "元指人民币元"
             or not _CALENDAR.fullmatch(_compact(lines["calendar_year"].exact_text))):
@@ -227,8 +226,8 @@ def derive_annual_values(evidence, filing_id, context_evidence=None):
     if not titles:
         return (), ()
     predicates = {
-        "report": lambda r: re.fullmatch(r".+" + str(end.year) + r"年年度报告(?:全文)?", _compact(r.exact_text)),
-        "security": lambda r: r.physical_page <= 5 and _security_pattern(filing_id).search(_compact(r.exact_text)),
+        "report": lambda r: re.fullmatch(r".*" + str(end.year) + r"年年度报告(?:全文)?", _compact(r.exact_text)),
+        "security": lambda r: _security_pattern(filing_id).search(r.exact_text),
         "currency_definition": lambda r: _compact(r.exact_text) == "元指人民币元",
         "calendar_year": lambda r: _CALENDAR.fullmatch(_compact(r.exact_text)),
     }

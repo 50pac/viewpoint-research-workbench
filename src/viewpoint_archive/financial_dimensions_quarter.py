@@ -104,16 +104,23 @@ def _is_restatement_question(text):
     Some issuers write "公司是否因会计政策变更及会计差错更正等追溯调整或重述以前年度
     会计数据"; the question and its yes/no answer mean the same.
     """
-    return bool(re.search(r"公司是否(?:需|因[^，。；？?]{2,30}?等?)追溯调整或重述以前年度会计数据", _compact(text)))
+    return bool(re.search(r"公司(?:是否(?:需|因[^，。；？?]{2,30}?等?)|无需|需)追溯调整或重述以前年度会计数据", _compact(text)))
 
 
 def _restatement_state(text):
     text = _compact(text)
-    if re.fullmatch(r"(?:[☑√]是[□☐]否|追溯调整或重述[：:]是)", text):
+    if re.fullmatch(r"(?:[☑√]是[□☐]否|追溯调整或重述[：:]是|公司需追溯调整或重述以前年度会计数据)(?:追溯调整或重述原因(?:同一控制下企业合并|会计政策变更|会计差错更正|其他原因))?", text):
         return "yes"
-    if re.fullmatch(r"(?:[□☐]是[☑√]否|追溯调整或重述[：:]否)", text):
+    if re.fullmatch(r"(?:[□☐]是[☑√]否|追溯调整或重述[：:]否|公司无需追溯调整或重述以前年度会计数据)[。.]?", text):
         return "no"
     return None
+
+
+def _same_disclosure(question, answer):
+    return question.physical_page == answer.physical_page and (
+        question.id == answer.id and _restatement_state(question.exact_text) is not None
+        or 0 <= answer.bbox[1] - question.bbox[3] < 30
+    )
 
 
 def _source_region(raw, sha):
@@ -308,8 +315,7 @@ def _context(proof, sha, filing_id):
     answer = _source_region(proof["restatement_answer"], sha)
     state = _restatement_state(answer.exact_text)
     if (not _is_restatement_question(question.exact_text)
-            or state is None or question.physical_page != answer.physical_page
-            or not 0 <= answer.bbox[1] - question.bbox[3] < 30):
+            or state is None or not _same_disclosure(question, answer)):
         raise ValueError("季度重述声明缺少相邻问题与明确是/否原文")
     adjustment = answer if state == "yes" else None
     if proof["version"] == "quarter-relative-native-v2" and state != "no":
@@ -631,8 +637,7 @@ def derive_quarter_values(evidence, filing_id):
     disclosures = [(question, answer) for question in lines
                    if _is_restatement_question(question.exact_text)
                    for answer in lines if _restatement_state(answer.exact_text) is not None
-                   and question.physical_page == answer.physical_page
-                   and 0 <= answer.bbox[1] - question.bbox[3] < 30]
+                    and _same_disclosure(question, answer)]
     if len(disclosures) != 1:
         return (), ("季度追溯调整/重述是否发生尚未取得唯一明确原文，未把未知视为未调整。",)
     values, refusals = [], []

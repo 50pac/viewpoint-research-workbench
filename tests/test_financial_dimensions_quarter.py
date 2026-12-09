@@ -19,7 +19,7 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
                 foreign=False, seam="", blank_inventory=False, split_header=False, inset=False,
                 changes_table=True, native_date=None, report_quarter=1, flow_caption="",
                 ytd_titles=False, balance_header=("项目", "期末余额", "期初余额"),
-                question="公司是否需追溯调整或重述以前年度会计数据"):
+                question="公司是否需追溯调整或重述以前年度会计数据", answer=True):
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     pdf = canvas.Canvas(str(path), pagesize=(600, 800), invariant=1)
     page = 1
@@ -58,7 +58,8 @@ def quarter_pdf(path, *, restated=False, dated_year=2025, security="600001", uni
     next_page()
     pdf.drawString(40, 740, "（一）主要会计数据和财务指标")
     pdf.drawString(40, 720, question)
-    pdf.drawString(40, 700, "追溯调整或重述：否" if not restated else "追溯调整或重述：是")
+    if answer:
+        pdf.drawString(40, 700, "追溯调整或重述：否" if not restated else "追溯调整或重述：是")
     if restated:
         grid([
             ("", "本报告期", "上年同期", "", "本报告期比上年同期增减（%）"),
@@ -406,6 +407,22 @@ def test_restatement_question_naming_its_cause_is_the_same_question(tmp_path):
     unrelated = quarter_pdf(tmp_path / "other-question.pdf", changes_table=False, native_date="2025年3月31日",
                             question="公司是否存在其他需要说明的以前年度会计数据")
     assert not analyze_dimension_evidence(unrelated, "600001-2025Q1").values
+
+
+def test_declarative_no_restatement_binds_without_a_checkbox_answer(tmp_path):
+    evidence = quarter_pdf(tmp_path / "declaration.pdf", changes_table=False,
+                           native_date="2025年3月31日", answer=False,
+                           question="公司无需追溯调整或重述以前年度会计数据")
+    result = analyze_dimension_evidence(evidence, "600001-2025Q1")
+    assert next(v for v in result.values if v.metric == "revenue" and v.end.year == 2025).amount_cny == 1000
+    _roundtrip(result)
+
+
+def test_contradictory_declaration_and_checkbox_do_not_bind(tmp_path):
+    evidence = quarter_pdf(tmp_path / "contradiction.pdf", changes_table=False,
+                           native_date="2025年3月31日", restated=True,
+                           question="公司无需追溯调整或重述以前年度会计数据")
+    assert not analyze_dimension_evidence(evidence, "600001-2025Q1").values
 
 
 @pytest.mark.parametrize("mutator", [

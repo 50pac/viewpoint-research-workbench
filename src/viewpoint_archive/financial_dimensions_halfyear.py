@@ -19,17 +19,22 @@ from .financial_dimensions_quarter import (
     _assert_grid_context,
     _check,
     _furniture,
+    _is_restatement_question,
     _logical_rows,
     _projection,
     _read_table,
+    _same_disclosure,
     _source_region,
     _table_proof,
     _validate_leading_context,
     _value_spec,
 )
+from .financial_dimensions_quarter import (
+    _restatement_state as _answer_state,
+)
 
-_CALENDAR = re.compile(r"(?:本公司)?会计年度自公历1月1日起至12月31日止[。.]?")
-_CALENDAR_V2 = re.compile(r"(?:本公司|公司)?会计年度(?:自|为)公历1月1日(?:起)?至12月31日(?:止)?[。.]?")
+_CALENDAR = re.compile(r"(?:本公司|公司|本集团|集团)?会计年度(?:自|为|采用)公历(?:年度[，,]即每年)?(?:自)?1月1日(?:起)?至12月31日(?:止)?[。.]?")
+_CALENDAR_V2 = _CALENDAR
 _CURRENCY_V2 = re.compile(r"(?:本公司|公司)(?:采用人民币作为|以人民币为)记账本位币[。.]?")
 
 
@@ -38,25 +43,11 @@ def _statement_date_pattern(year):
 
 
 def _security_pattern(filing_id):
-    return re.compile(r"(?:证券|股票)代码[：:]?" + re.escape(filing_id[:6]) + r"(?!\d)")
+    return re.compile(r"(?:证券|股票)\s*代码\s*[：:]?\s*" + re.escape(filing_id[:6]) + r"(?!\d)")
 
 
 def _balance_date_pattern(year):
     return re.compile(rf"截至{year}年0?6月30日[，,]本公司金融负债到期期限如下[：:]?")
-
-
-def _answer_state(text):
-    text = _compact(text)
-    if text in {"追溯调整或重述：是", "追溯调整或重述:是"}:
-        return "yes"
-    if text in {"追溯调整或重述：否", "追溯调整或重述:否"}:
-        return "no"
-    match = re.fullmatch(r"([☑√]是[□☐]否)(?:追溯调整或重述原因(?:同一控制下企业合并|会计政策变更|会计差错更正|其他原因))?", text)
-    if match:
-        return "yes"
-    if re.fullmatch(r"[□☐]是[☑√]否", text):
-        return "no"
-    return None
 
 
 def halfyear_context_pages(document, filing_id):
@@ -65,7 +56,7 @@ def halfyear_context_pages(document, filing_id):
     groups = {key: [] for key in ("security", "currency", "calendar", "date", "disclosure")}
     for page in document.pages:
         text = _compact(page.text)
-        if _security_pattern(filing_id).search(text):
+        if _security_pattern(filing_id).search(page.text):
             groups["security"].append(page.number)
         if "元指人民币元" in text or _CURRENCY_V2.search(text):
             groups["currency"].append(page.number)
@@ -74,9 +65,9 @@ def halfyear_context_pages(document, filing_id):
         if (_balance_date_pattern(year).search(text)
                 or "合并资产负债表" in text and _statement_date_pattern(year).search(text)):
             groups["date"].append(page.number)
-        if "公司是否需追溯调整或重述以前年度会计数据" in text:
+        if _is_restatement_question(text):
             groups["disclosure"].append(page.number)
-    selected = set()
+    selected = {1}
     for key, pages in groups.items():
         if pages:
             selected.add(pages[0])
@@ -88,13 +79,13 @@ def halfyear_context_pages(document, filing_id):
 def _disclosure(proof, sha):
     question = _source_region(proof["restatement_question"], sha)
     answer = _source_region(proof["restatement_answer"], sha)
-    if "公司是否需追溯调整或重述以前年度会计数据" not in _compact(question.exact_text):
+    if not _is_restatement_question(question.exact_text):
         raise ValueError("半年度重述问题原文不明确")
     state = _answer_state(answer.exact_text)
     if state is None:
         raise ValueError("半年度重述是/否原文不明确，不将未知视作未调整")
     if question.physical_page == answer.physical_page:
-        if not 0 <= answer.bbox[1] - question.bbox[3] < 30:
+        if not _same_disclosure(question, answer):
             raise ValueError("半年度重述问题和答案不是相邻原文")
     elif answer.physical_page == question.physical_page + 1:
         seams = [_source_region(raw, sha) for raw in proof["disclosure_seams"]]
@@ -150,7 +141,7 @@ def halfyear_context(proof, sha, filing_id):
         raise ValueError("半年度原格版本或申报期不一致")
     start, end = _filing(filing_id)
     lines = {key: _source_region(proof[key], sha) for key in ("report", "security", "title", "unit")}
-    if not re.fullmatch(r".+" + str(end.year) + r"年半年度报告(?:全文)?", _compact(lines["report"].exact_text)):
+    if not re.fullmatch(r".*" + str(end.year) + r"年半年度报告(?:全文)?", _compact(lines["report"].exact_text)):
         raise ValueError("半年度报告原文年度与申报期不一致")
     if not _security_pattern(filing_id).search(_compact(lines["security"].exact_text)):
         raise ValueError("半年度证券代码未在本份原件得到支持")
@@ -335,9 +326,9 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
     pages = {p.physical_page: p for p in (*evidence.pages, *(context_evidence.pages if context_evidence else ()))}
     lines = [r for page in pages.values() for r in page.regions if r.kind == "line"]
     criteria = {
-        "report": lambda r: re.fullmatch(r".+" + str(end.year) + r"年半年度报告(?:全文)?", _compact(r.exact_text)),
+        "report": lambda r: re.fullmatch(r".*" + str(end.year) + r"年半年度报告(?:全文)?", _compact(r.exact_text)),
         "security": lambda r: _security_pattern(filing_id).search(_compact(r.exact_text)),
-        "question": lambda r: "公司是否需追溯调整或重述以前年度会计数据" in _compact(r.exact_text),
+        "question": lambda r: _is_restatement_question(r.exact_text),
     }
     witnesses = {}
     for key, predicate in criteria.items():
@@ -369,7 +360,7 @@ def derive_halfyear_values(evidence, filing_id, context_evidence=None):
         witnesses["date"], balance_context = balance
     question = witnesses["question"]
     answers = [r for r in lines if _answer_state(r.exact_text) is not None
-               and (r.physical_page == question.physical_page and 0 <= r.bbox[1] - question.bbox[3] < 30
+               and (_same_disclosure(question, r)
                     or r.physical_page == question.physical_page + 1 and question.bbox[1] >= 650 and r.bbox[1] <= 130)]
     if len(answers) != 1:
         return (), ("半年度重述问题后的唯一是/否原文缺失，未把未知视为未调整。",)

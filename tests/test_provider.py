@@ -9,6 +9,31 @@ import pytest
 from viewpoint_archive.provider import CodexProvider, ModelFailure, _stop_process, make_prompt
 
 
+def test_strict_output_schema_requires_nested_default_fields_without_mutating_python_model():
+    from viewpoint_archive.analysis_planning import SelectedExtraction
+    from viewpoint_archive.provider import _strict_schema
+
+    original = SelectedExtraction.model_json_schema()
+    strict = _strict_schema(original)
+    point = strict["$defs"]["SelectedPoint"]
+    assert set(point["required"]) == set(point["properties"])
+    assert "rationale" in point["required"]
+    assert "default" not in point["properties"]["rationale"]
+    assert "rationale" not in original["$defs"]["SelectedPoint"]["required"]
+    assert _strict_schema(strict) == strict
+    literal = {"type": "object", "properties": {"default": {"type": "string", "default": "x"}}}
+    assert _strict_schema(literal)["required"] == ["default"]
+
+
+def test_model_failure_surfaces_json_event_error_when_stderr_is_empty():
+    from viewpoint_archive.provider import _failure_message
+
+    message = json.dumps({"error": {"code": "invalid_json_schema", "message": "required must include rationale"}})
+    events = [{"type": "turn.failed", "error": {"message": message}}]
+    assert "required must include rationale" in _failure_message(events)
+    assert "events.jsonl" in _failure_message([])
+
+
 def test_cached_extraction_requires_identical_model_prompt_schema_and_input(tmp_path):
     folder = tmp_path / "000001"
     folder.mkdir()

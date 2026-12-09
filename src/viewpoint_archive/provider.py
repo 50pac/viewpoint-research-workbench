@@ -212,6 +212,41 @@ def make_prompt(task: str, payload: dict) -> str:
             + json.dumps(prompt_payload, ensure_ascii=False))
 
 
+def _strict_schema(value):
+    """Require every declared output field, including fields with Python defaults."""
+    if isinstance(value, list):
+        return [_strict_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {
+        key: {name: _strict_schema(field) for name, field in item.items()}
+        if key in {"properties", "$defs", "definitions"} else _strict_schema(item)
+        for key, item in value.items() if key != "default"
+    }
+    if "properties" in result:
+        result["required"] = list(result["properties"])
+        result["additionalProperties"] = False
+    return result
+
+
+def _failure_message(events):
+    for event in reversed(events):
+        if event.get("type") not in {"error", "turn.failed"}:
+            continue
+        error = event.get("error", {}) if event.get("type") == "turn.failed" else event
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str):
+            continue
+        try:
+            detail = json.loads(message)
+        except ValueError:
+            detail = None
+        if isinstance(detail, dict) and isinstance(detail.get("error"), dict):
+            message = detail["error"].get("message", message)
+        return f"Codex 调用失败：{str(message)[:600]}"
+    return "Codex 调用失败，详见该次调用的 stderr.txt 和 events.jsonl"
+
+
 def resolve_codex_executable() -> str | None:
     """Find the installed CLI even when Task Scheduler has a minimal PATH."""
     configured = os.environ.get("VIEWPOINT_CODEX_EXECUTABLE")
@@ -251,6 +286,7 @@ class CodexProvider:
 
     def cached_response(self, task: str, payload: dict, schema: dict, calls_dir: Path) -> tuple[dict, str] | None:
         _validated_images(task, payload, Path(calls_dir).resolve().parent)
+        schema = _strict_schema(schema)
         prompt = make_prompt(task, payload)
         for folder in sorted(calls_dir.glob("*"), reverse=True):
             if not folder.is_dir():
@@ -261,7 +297,7 @@ class CodexProvider:
                     continue
                 if (folder / "input.txt").read_text(encoding="utf-8") != prompt:
                     continue
-                if json.loads((folder / "schema.json").read_text(encoding="utf-8")) != schema:
+                if _strict_schema(json.loads((folder / "schema.json").read_text(encoding="utf-8"))) != schema:
                     continue
                 return json.loads((folder / "result.json").read_text(encoding="utf-8")), folder.name
             except (OSError, ValueError):
@@ -278,6 +314,7 @@ class CodexProvider:
             raise ModelFailure("cancelled", "已取消模型调用")
         if time.monotonic() >= deadline:
             raise ModelFailure("timeout", "任务在发起调用前已到达截止时间")
+        schema = _strict_schema(schema)
         started = time.monotonic()
         effective_timeout = self.chart_timeout if task == "chart" else self.call_timeout
         deadline = min(deadline, started + effective_timeout)
@@ -346,7 +383,7 @@ class CodexProvider:
             if unexpected:
                 raise ModelFailure("unexpected_tool", "模型尝试了未授权工具，结果拒绝接收")
             if process.returncode != 0 or not result_path.exists():
-                raise ModelFailure("provider_error", "Codex 调用失败，详见该次调用的 stderr.txt")
+                raise ModelFailure("provider_error", _failure_message(events))
             try:
                 result = json.loads(result_path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError) as error:

@@ -54,7 +54,7 @@ from .domain import (
     verify_quote,
 )
 from .pairing import check_alignment
-from .provider import CodexProvider, ModelFailure, ModelProvider
+from .provider import CodexProvider, ModelFailure, ModelProvider, _strict_schema
 from .research_review import (
     analysis_revision,
     bind_forecast_finding,
@@ -670,8 +670,10 @@ class RunArchive:
 
     def _call(self, snapshot: dict, task: str, payload: dict, schema_type, deadline: float):
         self._checkpoint(snapshot, deadline)
+        schema = schema_type.model_json_schema()
         if isinstance(self.provider, CodexProvider):
-            cached = self.provider.cached_response(task, payload, schema_type.model_json_schema(), self.root / "calls")
+            schema = _strict_schema(schema)
+            cached = self.provider.cached_response(task, payload, schema, self.root / "calls")
             if cached:
                 try:
                     result = schema_type.model_validate(cached[0])
@@ -705,11 +707,11 @@ class RunArchive:
         output = self.root / "calls" / f"{attempt:06d}"
         self._event(snapshot["id"], "model_reserved", {"attempt": attempt, "task": task,
                     "input_sha256": hashlib.sha256(_json(payload).encode()).hexdigest(),
-                    "schema_sha256": hashlib.sha256(_json(schema_type.model_json_schema()).encode()).hexdigest()})
+                    "schema_sha256": hashlib.sha256(_json(schema).encode()).hexdigest()})
         started = time.monotonic()
         call_deadline = min(deadline, started + {"extract": 75, "select": 75, "align": 45, "assess": 50, "revise": 60, "chart": 180}[task])
         try:
-            response = self.provider.propose(task, payload, schema_type.model_json_schema(), output,
+            response = self.provider.propose(task, payload, schema, output,
                                              call_deadline, lambda: self._cancelled(snapshot["id"]))
             result = schema_type.model_validate(response)
             self._checkpoint(snapshot, deadline)
@@ -1402,7 +1404,7 @@ class RunArchive:
             from .research_financial_bridge import verify_financial_bundle
             verify_financial_bundle(self.root, snapshot["financial_analysis"], docs)
         if snapshot.get("financial_result"):
-            from .analysis_workflow import verify_preparation_proofs, verify_business_segment_proofs
+            from .analysis_workflow import verify_business_segment_proofs, verify_preparation_proofs
             verify_preparation_proofs(self.financial_config, snapshot)
             verify_business_segment_proofs(self, snapshot, docs)
         if (snapshot.get("financial_result") or {}).get("period_analysis"):

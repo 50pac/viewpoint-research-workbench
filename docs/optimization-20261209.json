@@ -1,0 +1,160 @@
+{
+  "baseline_commit": "a68b795e6320",
+  "date": "2026-12-09",
+  "benchmarks": [
+    {
+      "filing": "000988-2024Q1",
+      "rounds": 5,
+      "values": 80,
+      "output_sha256": "808b999dff15d8f0753afd82484d772736fef5aa3ce8fea127d59608e5e723be",
+      "errors": 0,
+      "seconds": [
+        {
+          "cold": 5.222282699978678,
+          "reused": 0.015378100011730567
+        },
+        {
+          "cold": 3.4740158000204246,
+          "reused": 0.016105500020785257
+        },
+        {
+          "cold": 3.1483148999977857,
+          "reused": 0.012770500004990026
+        },
+        {
+          "cold": 3.174281499988865,
+          "reused": 0.01608450000640005
+        },
+        {
+          "cold": 3.067139999999199,
+          "reused": 0.014472099981503561
+        }
+      ],
+      "median_seconds": {
+        "cold": 3.174281499988865,
+        "reused": 0.015378100011730567
+      },
+      "speedup": 206.41571439693408,
+      "scope": "Repeated financial preparation in one process; source and reading hashes verified each time. Excludes first PDF reading, model calls, and full workflow."
+    },
+    {
+      "filing": "000988-2025FY",
+      "rounds": 5,
+      "values": 78,
+      "output_sha256": "8936c96896e096cdfaec89a8aa014391e2d77851d6d8d76a854be170340b369f",
+      "errors": 0,
+      "seconds": [
+        {
+          "cold": 1.876924499985762,
+          "reused": 0.013698299997486174
+        },
+        {
+          "cold": 4.37370500000543,
+          "reused": 0.03211999998893589
+        },
+        {
+          "cold": 4.34867719997419,
+          "reused": 0.025453400012338534
+        },
+        {
+          "cold": 4.573702099994989,
+          "reused": 0.02852240001084283
+        },
+        {
+          "cold": 4.533460299979197,
+          "reused": 0.03965180000523105
+        }
+      ],
+      "median_seconds": {
+        "cold": 4.37370500000543,
+        "reused": 0.02852240001084283
+      },
+      "speedup": 153.3428112060261,
+      "scope": "Repeated financial preparation in one process; source and reading hashes verified each time. Excludes first PDF reading, model calls, and full workflow."
+    }
+  ],
+  "financial_batch": [
+    {
+      "filing": "000988-2023FY",
+      "before_values": 0,
+      "values": 78,
+      "missing": []
+    },
+    {
+      "filing": "000988-2024FY",
+      "before_values": 0,
+      "values": 78,
+      "missing": []
+    },
+    {
+      "filing": "000988-2025FY",
+      "before_values": 0,
+      "values": 78,
+      "missing": []
+    },
+    {
+      "filing": "000988-2024Q1",
+      "before_values": 80,
+      "values": 80,
+      "missing": []
+    },
+    {
+      "filing": "000988-2024H1",
+      "before_values": 0,
+      "values": 80,
+      "missing": []
+    },
+    {
+      "filing": "000988-2024Q3",
+      "before_values": 0,
+      "values": 78,
+      "missing": []
+    },
+    {
+      "filing": "000988-2025Q1",
+      "before_values": 0,
+      "values": 80,
+      "missing": []
+    },
+    {
+      "filing": "000988-2025H1",
+      "before_values": 0,
+      "values": 80,
+      "missing": []
+    },
+    {
+      "filing": "000988-2025Q3",
+      "before_values": 0,
+      "values": 79,
+      "missing": []
+    },
+    {
+      "filing": "000988-2026Q1",
+      "before_values": 0,
+      "values": 80,
+      "missing": []
+    },
+    {
+      "filing": "000988-2026H1",
+      "before_values": 0,
+      "values": 80,
+      "missing": []
+    },
+    {
+      "filing": "000988-2026Q3",
+      "before_values": 0,
+      "values": 78,
+      "missing": []
+    }
+  ],
+  "model_smoke": {
+    "data": "self-authored synthetic fixture, no project documents",
+    "status": "passed",
+    "selected_points": 3
+  },
+  "limits": [
+    "Speedup measures repeated financial preparation in the same process, not first PDF reading or model latency.",
+    "Codebase reduction by 50 percent has not been achieved. No feature removal is included.",
+    "Original production results and databases were not rewritten by these checks."
+  ]
+}

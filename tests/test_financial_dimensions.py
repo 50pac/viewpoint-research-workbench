@@ -261,14 +261,13 @@ def test_quarter_front_matter_has_separate_bounded_capture_without_false_omissio
     pages=[SimpleNamespace(number=n,text="合并利润表2026年1-3月 单位：元" if n in {5,9,13,17} else "普通正文")
            for n in range(1,21)]
     document=SimpleNamespace(sha256=sha,pages=pages)
-    monkeypatch.setattr(module,"load_reading_record",lambda path:(document,SimpleNamespace(source_sha256=sha)))
     captures=[]
     def capture(path,**kwargs):
         captures.append(kwargs)
         return SimpleNamespace(pages=())
     monkeypatch.setattr(module,"capture_pdf",capture)
     monkeypatch.setattr(module,"analyze_dimension_evidence",lambda evidence,filing_id,**kwargs:kwargs)
-    result=module.prepare_dimensions(tmp_path/"not-read.pdf",tmp_path,filing_id="600001-2026Q1",expected_sha256=sha)
+    result=module._prepare_dimensions(tmp_path/"not-read.pdf",document,"600001-2026Q1",sha,())
     assert [len(row["pages"]) for row in captures]==[16,4]
     assert captures[1]["pages"]==(1,2,3,4)
     assert all(row["expected_sha256"]==sha for row in captures)

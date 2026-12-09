@@ -11,18 +11,23 @@ import calendar
 import hashlib
 import json
 import re
+from collections import OrderedDict
+from copy import deepcopy
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from pydantic import Field, field_serializer, field_validator, model_validator
 
-from ._financial_context import _numeric, _scale as _legacy_scale
+from ._financial_context import _numeric
+from ._financial_context import _scale as _legacy_scale
 from ._financial_pdf import PdfEvidence, _validate_evidence, capture_pdf
 from ._financial_values import EvidencePiece, RowLocator
 from ._research_financial import _MONTH, _UNIT, _compact, _furniture, _interval, _lanes, _piece
 from .domain import Document, Record
+from .limits import hash_file
 from .pdf_reading import load_reading_record
 
 
@@ -1274,12 +1279,62 @@ def analyze_dimension_evidence(
     )
 
 
+_PREPARATION_CACHE = OrderedDict()
+_PREPARATION_LOCK = Lock()
+
+
+def _copy_preparation(result):
+    # Locations and scalar records are frozen; copy mutable proofs once, including ratio inputs.
+    memo, values = {}, {}
+    originals = {value.observation_id: value for value in result.values}
+
+    def copy_value(value):
+        if id(value) not in values:
+            original = originals.get(value.observation_id)
+            if original is not None and original is not value and original == value:
+                values[id(value)] = copy_value(original)
+                return values[id(value)]
+            values[id(value)] = value.model_copy(update={
+                name: deepcopy(getattr(value, name), memo)
+                for name in ("relative_proof", "word_proof", "summary_proof")
+            })
+        return values[id(value)]
+
+    return result.model_copy(update={
+        "values": tuple(copy_value(value) for value in result.values),
+        "dimensions": tuple(d.model_copy(update={"inputs": tuple(copy_value(v) for v in d.inputs)})
+                            for d in result.dimensions),
+        "income_components": deepcopy(result.income_components, memo),
+    })
+
+
 def prepare_dimensions(
     pdf_path: Path, reading_directory: Path, *, filing_id: str, expected_sha256: str, bound_values=()
 ):
     document, receipt = load_reading_record(reading_directory)
     if receipt.source_sha256 != expected_sha256 or document.sha256 != expected_sha256:
         raise ValueError("完整阅读包与财报来源不一致")
+    if hash_file(pdf_path) != expected_sha256:
+        raise ValueError("原件 SHA256 不符")
+    key = (expected_sha256, filing_id, receipt.packet_sha256, rules_digest(),
+           hashlib.sha256(document.model_dump_json().encode()).hexdigest())
+    if not bound_values:
+        with _PREPARATION_LOCK:
+            cached = _PREPARATION_CACHE.get(key)
+            if cached is not None:
+                _PREPARATION_CACHE.move_to_end(key)
+                return _copy_preparation(cached)
+    result = _prepare_dimensions(pdf_path, document, filing_id, expected_sha256, bound_values)
+    if not bound_values:
+        with _PREPARATION_LOCK:
+            _PREPARATION_CACHE[key] = _copy_preparation(result)
+            _PREPARATION_CACHE.move_to_end(key)
+            while len(_PREPARATION_CACHE) > 16:
+                _PREPARATION_CACHE.popitem(last=False)
+    return result
+
+
+def _prepare_dimensions(pdf_path, document, filing_id, expected_sha256, bound_values):
     from .financial_income_components import prepare_income_components
     income_components = prepare_income_components(pdf_path, document, filing_id, expected_sha256)
     from .financial_bank_statements import prepare_bank_dimensions

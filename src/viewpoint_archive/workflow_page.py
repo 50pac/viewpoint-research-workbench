@@ -337,7 +337,7 @@ def _automatic_material_progress(archive, company, mode, store, key):
     elif job.get("status") == "cancelled":
         st.info("本次联网取材已取消。已保存的原件和此前分析记录继续保留。")
     else:
-        st.warning("本次联网取材未完整完成：" + str(job.get("error") or stage))
+        st.warning("本次取材已停止，并非仍在加载：" + str(job.get("error") or stage))
     if run_id:
         if draft.get("auto_open_online_job") == selected and _company_selection_confirmed(company, store):
             store.save(key, auto_open_online_job=None, progress_run=run_id, selected_run=run_id)
@@ -366,6 +366,7 @@ def _automatic_material_progress(archive, company, mode, store, key):
             "状态": material_status.get(material.get("status"), "处理中"), "说明": material.get("message") or ""})
     if material_rows:
         st.dataframe(material_rows, hide_index=True, width="stretch")
+    _online_selection_recovery(job, store, key)
     _online_date_confirmation(manager, job, store, key)
     with st.expander("查看本次取材过程与来源"):
         for event in (job.get("events") or [])[-20:]:
@@ -398,6 +399,38 @@ def _automatic_material_progress(archive, company, mode, store, key):
             st.error(f"本次取材暂不能重试：{exc}")
     if st.button("刷新联网进度", key=key + "-online-refresh"):
         st.rerun()
+
+
+def _online_selection_recovery(job, store, key):
+    """Cancel failed selections explicitly; never edit or restart the old job."""
+    if job.get("status") not in {"failed", "interrupted", "cancelled"}:
+        return
+    selected = (job.get("spec") or {}).get("selected_candidates")
+    if selected is None:
+        return
+    ready = {row["candidate"]["id"] for row in job.get("materials", []) if row.get("status") == "ready"}
+    unready = {"online:" + row["id"] for rows in selected.values() for row in rows if row["id"] not in ready}
+    draft = store.read(key)
+    fields = {field: st.session_state.get(key + suffix, draft.get(field, []))
+              for field, suffix in (("financial_ids", "-financial_ids"), ("report_ids", "-report_ids"),
+                                    ("supporting_ids", "-supporting"))}
+    removed = unready.intersection(identifier for values in fields.values() for identifier in values)
+    if not removed:
+        return
+    st.caption(f"有 {len(removed)} 项所选网上原文尚未就绪。取消选择后保留已就绪资料、下载原件和失败记录；不会自动开始分析。")
+    if st.button(f"一键取消未就绪资料（{len(removed)}项），返回选材", key=key + "-online-drop-unready"):
+        updated = {field: [identifier for identifier in values if identifier not in removed]
+                   for field, values in fields.items()}
+        for field, suffix in (("financial_ids", "-financial_ids"), ("report_ids", "-report_ids"),
+                              ("supporting_ids", "-supporting")):
+            st.session_state[key + suffix] = updated[field]
+        store.save(key, **updated, selected_online_job=None, auto_open_online_job=None,
+                   progress_kind="selection", progress_run=None, pending_online_request=None,
+                   pending_online_spec=None, recovery_notice=f"已取消 {len(removed)} 项未就绪选择；已就绪资料继续保留，请确认清单后开始。")
+        _set_progress_polling(key, False)
+        st.session_state.pop("workflow-focus-progress", None)
+        st.session_state.pop(key + "-online-job", None)
+        st.rerun(scope="app")
 
 
 def _online_date_confirmation(manager, job, store, key):
@@ -749,6 +782,8 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     docs = _material_rows(archive, company)
     available_dates = source_available_dates(archive, docs)
     draft = store.read(key)
+    if draft.get("recovery_notice"):
+        st.info(draft["recovery_notice"])
     cutoff = cutoff or date.fromisoformat(draft.get("material_end") or draft.get("cutoff") or date.today().isoformat())
     st.caption("先在清单中选定资料，再开始分析。网上原件只在点击开始后下载解析；研报观点的证据另外受该篇报告公开日约束。")
     online = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
@@ -859,6 +894,22 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     extra = _material_checklist("其他参考资料（可选，最多十二份）", supporting, widget=extra_key,
         maximum=12, by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable)
     store.save(key, financial_ids=financial_ids, report_ids=report_ids, supporting_ids=extra, cutoff=cutoff.isoformat())
+    if mode == "comprehensive" and financial_ids and not report_ids:
+        st.info("当前已选财报，但没有可用研报。可以补选研报继续综合分析，也可以保留财报改用财报分析。")
+        if st.button("保留已选财报，改为财报分析", key=key + "-use-financial-only"):
+            target = scope_key("financial", company)
+            store.save(target, financial_ids=financial_ids, report_ids=[], supporting_ids=[],
+                       online_candidates=online,
+                       cutoff=cutoff.isoformat(), **_material_preferences(draft), range_financial_selection=True,
+                       panel="新建分析", progress_kind="selection", progress_run=None,
+                       selected_online_job=None, pending_request=None, pending_online_request=None,
+                       recovery_notice="已保留财报选择；确认清单后点击“开始财报分析”。")
+            for suffix in ("-financial_ids", "-report_ids", "-supporting", "-panel", "-candidates",
+                           "-material-start", "-material-end"):
+                st.session_state.pop(target + suffix, None)
+            st.session_state["workflow-next-mode"] = "financial"
+            store.save("global", mode="financial")
+            st.rerun(scope="app")
     ready = bool(financial_ids) if mode == "financial" else bool(report_ids) if mode == "research" else bool(financial_ids and report_ids)
     outside = [identifier for identifier in [*financial_ids, *report_ids, *extra] if identifier not in eligible_ids]
     if any(identifier not in unavailable for identifier in outside):
@@ -887,6 +938,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     if mode == "comprehensive" and report_ids:
         _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, financial_widget)
     if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
+        store.save(key, recovery_notice=None)
         selected_candidates = {kind: [by_id[identifier]["candidate"] for identifier in identifiers if by_id[identifier]["online"]]
             for kind, identifiers in (("disclosure", financial_ids), ("report", report_ids))}
         spec = {"mode": mode, "company": company, "cutoff": cutoff.isoformat(),

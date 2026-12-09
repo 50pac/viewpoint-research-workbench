@@ -406,6 +406,60 @@ def test_legacy_automatic_job_cannot_retry_around_explicit_material_selection(on
     assert not manager.retries and manager.records[identifier]["status"] == "failed"
 
 
+def test_drop_unready_returns_to_editing_keeps_ready_choices_and_never_retries(online_ui):
+    owner, manager, store, tmp_path = online_ui
+    source = tmp_path / "local.txt"
+    source.write_text("示例股份有限公司2023年年度报告", encoding="utf-8")
+    doc = owner.ingest(source, DocumentMeta(company=COMPANY["short_name"], institution=COMPANY["name"],
+        title="2023年年度报告", kind="disclosure", published_at=date(2024, 3, 20)))
+    key = scope_key("comprehensive", COMPANY)
+    store.save("global", mode="comprehensive")
+    store.save(key, financial_ids=[doc.id])
+    ui = app(owner)
+    select_online(ui, store, key, "comprehensive")
+    financial = selected_materials(ui, key)
+    set_materials(ui, key, [doc.id, *financial])
+    financial_before = selected_materials(ui, key)
+    ui.button(key=key + "-start").click().run()
+    identifier = next(iter(manager.records))
+    record = manager.records[identifier]
+    record.update(status="failed", error="研报原件身份未通过", materials=[
+        {"candidate": record["spec"]["selected_candidates"]["disclosure"][0], "status": "ready"},
+        {"candidate": record["spec"]["selected_candidates"]["report"][0], "status": "failed", "message": "A股代码待核"}])
+    original = copy.deepcopy(record)
+    ui.run()
+    assert any("并非仍在加载" in item.value for item in ui.warning)
+    ui.button(key=key + "-online-drop-unready").click().run()
+    assert_clean(ui)
+    assert selected_materials(ui, key) == financial_before
+    assert selected_materials(ui, key, "report_ids") == []
+    assert store.read(key)["progress_kind"] == "selection"
+    assert not ui.session_state[key + "-progress-polling"]
+    assert manager.records[identifier] == original and not manager.retries
+    assert len(manager.submissions) == 1 and not owner.runs()
+    target = scope_key("financial", COMPANY)
+    ui.session_state[target + "-candidates"] = []
+    ui.session_state[target + "-material-start"] = date(2020, 1, 1)
+    ui.session_state[target + "-material-end"] = date(2020, 12, 31)
+    ui.button(key=key + "-use-financial-only").click().run()
+    assert_clean(ui)
+    assert ui.radio(key="workflow-mode").value == "financial"
+    assert selected_materials(ui, target) == financial_before
+    assert store.read(target)["material_start"] == store.read(key)["material_start"]
+    assert len(manager.submissions) == 1 and not owner.runs()
+    fresh = app(owner)
+    assert selected_materials(fresh, target) == financial_before
+
+
+def test_drop_unready_does_not_offer_cancellation_during_active_acquisition(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    ui = app(owner)
+    start_online(ui, store, key)
+    assert not any(button.key == key + "-online-drop-unready" for button in ui.button)
+    assert len(manager.submissions) == 1
+
+
 def test_progress_distinguishes_verified_publication_date_from_platform_date(online_ui):
     owner, manager, store, _ = online_ui
     key = scope_key("financial", COMPANY)

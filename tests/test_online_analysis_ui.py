@@ -72,7 +72,7 @@ def online_ui(tmp_path, monkeypatch):
     # The UI is exercised independently of discovery/download/model networking.
     monkeypatch.setitem(sys.modules, "viewpoint_archive.online_analysis",
         SimpleNamespace(get_online_analysis_manager=lambda archive, library: manager))
-    def discovery_search(self, company, *, kind="disclosure", start_date=None, end_date=None):
+    def discovery_search(self, company, *, kind="disclosure", start_date=None, end_date=None, limit=50):
         rows = [replace(online_candidate(company, kind, index), published_at=f"{end_date.year}-0{3-index}-20") for index in range(2)]
         return DiscoveryResult([row for row in rows if (not start_date or row.published_at >= str(start_date))
             and (not end_date or row.published_at <= str(end_date))], [])
@@ -109,6 +109,25 @@ def online_candidate(company=COMPANY, kind="disclosure", index=0):
 
 def selected_materials(ui, key, field="financial_ids"):
     return list(ui.session_state[key + "-" + field])
+
+
+def test_material_coverage_is_on_demand_and_respects_the_current_window(online_ui):
+    owner, manager, store, _ = online_ui
+    key = scope_key("financial", COMPANY)
+    candidate = online_candidate()
+    store.save(key, material_start="2025-01-01", material_end="2025-12-31",
+               online_candidates=[asdict(candidate)])
+    ui = app(owner)
+    assert not any("报告期" in frame.value.columns for frame in ui.dataframe)
+    ui.session_state[key + "-coverage"] = True
+    ui.run()
+    rows = next(frame.value for frame in ui.dataframe if "报告期" in frame.value.columns)
+    assert rows.to_dict("records") == [{
+        "报告期": "2024FY", "已入库": 0, "已下载待核": 0, "目录待取": 1, "状态": "待取证",
+    }]
+    ui.date_input(key=key + "-material-start").set_value(date(2025, 4, 1)).run()
+    assert not any("报告期" in frame.value.columns for frame in ui.dataframe)
+    assert not manager.submissions
 
 
 def set_materials(ui, key, identifiers, field="financial_ids"):
@@ -208,7 +227,7 @@ def test_local_and_online_choices_share_one_explicit_submission(online_ui):
     document = owner.ingest(source, DocumentMeta(company=COMPANY["short_name"], institution=COMPANY["name"],
         title="2023年年度报告", kind="disclosure", published_at=date(2024, 3, 20)))
     key = scope_key("financial", COMPANY)
-    store.save(key, financial_ids=[document.id])
+    store.save(key, financial_ids=[document.id], material_start="2024-01-01")
     ui = app(owner)
     ui.button(key=key + "-search-materials").click().run()
     assert_clean(ui)
@@ -414,7 +433,7 @@ def test_drop_unready_returns_to_editing_keeps_ready_choices_and_never_retries(o
         title="2023年年度报告", kind="disclosure", published_at=date(2024, 3, 20)))
     key = scope_key("comprehensive", COMPANY)
     store.save("global", mode="comprehensive")
-    store.save(key, financial_ids=[doc.id])
+    store.save(key, financial_ids=[doc.id], material_start="2024-01-01")
     ui = app(owner)
     select_online(ui, store, key, "comprehensive")
     financial = selected_materials(ui, key)

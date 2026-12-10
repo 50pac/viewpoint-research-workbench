@@ -506,10 +506,13 @@ def _material_range_issues(draft, cutoff):
     return issues
 
 
-def _analysis_preferences(mode, store, key):
+def _analysis_preferences(store, key):
     draft = store.read(key)
     default_end = date.fromisoformat(draft.get("material_end") or draft.get("cutoff") or date.today().isoformat())
-    default_start = default_end - timedelta(days=365 if mode == "research" else 1096)
+    # Use the same two-calendar-year window in all modes, including leap days.
+    first = default_end.replace(year=default_end.year - 2, day=28 if (default_end.month, default_end.day) == (2, 29)
+                               else default_end.day)
+    default_start = first + timedelta(days=1)
     left, right = st.columns(2)
     start = left.date_input("材料发布日期从", value=date.fromisoformat(draft.get("material_start") or default_start.isoformat()),
                            key=key + "-material-start")
@@ -538,17 +541,18 @@ def _automatic_materials(archive, company, mode, store, key, cutoff):
         if st.button("搜索范围内资料", type="primary", disabled=not ready,
                      key=key + "-search-materials", width="stretch"):
             collected, warnings = [], []
-            try:
-                kinds = ["disclosure"] if mode == "financial" else ["report"] if mode == "research" else ["disclosure", "report"]
-                discovery = MaterialDiscovery(archive.root / "online-cache")
-                for kind in kinds:
-                    with st.spinner("正在搜索" + ("财报与公告" if kind == "disclosure" else "券商研报") + "清单…"):
+            kinds = ["disclosure"] if mode == "financial" else ["report"] if mode == "research" else ["disclosure", "report"]
+            discovery = MaterialDiscovery(archive.root / "online-cache")
+            for kind in kinds:
+                label = "财报" if kind == "disclosure" else "券商研报"
+                try:
+                    with st.spinner(f"正在搜索{label}清单…"):
                         result = discovery.search(company, kind=kind,
-                            start_date=date.fromisoformat(draft["material_start"]), end_date=cutoff)
+                            start_date=date.fromisoformat(draft["material_start"]), end_date=cutoff, limit=200)
                     collected.extend(_dict(candidate) for candidate in result.candidates)
                     warnings.extend(result.warnings)
-            except Exception as exc:
-                warnings.append(f"联网搜索未完成：{exc}。已有候选和选择保留，可重试或补充上传。")
+                except Exception as exc:
+                    warnings.append(f"联网搜索未完成（{label}）：{exc}。已有候选和选择保留，可重试或补充上传。")
             existing = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
             merged = {candidate["id"]: candidate for candidate in existing}
             selected_ids = set(st.session_state.get(key + "-financial_ids", draft.get("financial_ids", []))) | set(
@@ -569,7 +573,7 @@ def _material_rows(archive, company):
     return [d for d in _document_choices(archive) if _matches(d.meta.company, company)]
 
 
-def _online_original_aliases(documents, candidates, company):
+def _online_original_aliases(documents, candidates, company, available_dates=None):
     """Fold a catalog copy only when it names one unambiguous saved original.
 
     Titles or a downloaded flag alone never establish identity. Exact source URL,
@@ -582,7 +586,8 @@ def _online_original_aliases(documents, candidates, company):
     aliases = {}
     for candidate in candidates:
         source = candidate.get("source_url")
-        if (not source or candidate.get("code") != company.get("code")
+        publication = candidate.get("published_at")
+        if (not source or not publication or candidate.get("code") != company.get("code")
                 or candidate.get("exchange") != company.get("exchange")):
             continue
         candidate_period = declared_period(candidate)
@@ -594,7 +599,8 @@ def _online_original_aliases(documents, candidates, company):
             and document.meta.source_url == source
             and document.meta.kind == candidate.get("kind")
             and document.meta.published_at is not None
-            and str(document.meta.published_at) == candidate.get("published_at")
+            and publication in {str(document.meta.published_at),
+                str((available_dates or {}).get(document.id) or "")}
             and document.meta.institution == candidate.get("institution")
             and "".join(document.meta.title.split()) == "".join(str(candidate.get("title", "")).split())
             and declared_period(document) == candidate_period]
@@ -775,6 +781,23 @@ def _material_checklist(title, options, *, widget, maximum, by_id, eligible_ids,
     return selected
 
 
+def _show_material_coverage(mode, rows):
+    from .material_coverage import material_coverage
+
+    st.caption("财报按报告期，研报按可用发布日期所在季度统计。缺期提示当前清单已有期别之间的空档。")
+    filings, reports = material_coverage(rows)
+    if mode != "research":
+        if filings:
+            st.dataframe(filings, hide_index=True, width="stretch")
+        else:
+            st.caption("当前清单没有已识别报告期的财报。")
+    if mode != "financial":
+        if reports:
+            st.dataframe(reports, hide_index=True, width="stretch")
+        else:
+            st.caption("当前清单没有范围内研报。")
+
+
 def _select_documents(archive, company, mode, store, key, cutoff=None):
     from .material_availability import source_available_dates
     from .material_selection import declared_period, recommend_document_ids
@@ -787,7 +810,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     cutoff = cutoff or date.fromisoformat(draft.get("material_end") or draft.get("cutoff") or date.today().isoformat())
     st.caption("先在清单中选定资料，再开始分析。网上原件只在点击开始后下载解析；研报观点的证据另外受该篇报告公开日约束。")
     online = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
-    aliases = _online_original_aliases(docs, online, company)
+    aliases = _online_original_aliases(docs, online, company, available_dates)
     if aliases:
         st.caption(f"已将 {len(aliases)} 项网上候选与来源、日期及版本一致的本地原件合并展示；原件与历史记录均保留。")
     by_id = {document.id: {"value": document, "kind": document.meta.kind,
@@ -853,6 +876,9 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         st.session_state.get(key + "-report_ids", draft.get("report_ids", []))) | set(
         st.session_state.get(key + "-supporting", draft.get("supporting_ids", [])))
     shown = [identifier for identifier in by_id if identifier in range_ids or identifier in selected_before]
+    with st.expander("查看本次日期范围的资料覆盖", key=key + "-coverage", on_change="rerun") as coverage:
+        if coverage.open:
+            _show_material_coverage(mode, (by_id[identifier] for identifier in by_id if identifier in range_ids))
     financial_ids, report_ids = [], []
     for kind, field, label, visible, maximum in (
         ("disclosure", "financial_ids", "选定本次分析的财报（最多十四份）", mode != "research", 14),
@@ -1731,7 +1757,7 @@ def workflow_page(archive, callbacks):
     _focus_current_progress(key)
     st.subheader("资料准备")
     st.caption("上传资料与网上原文共用资料库；每次分析只使用本次选定的材料与版本。")
-    cutoff = _analysis_preferences(mode, store, key)
+    cutoff = _analysis_preferences(store, key)
     _automatic_materials(archive, company, mode, store, key, cutoff)
     upload_tab, online_tab = st.tabs(["自主上传", "联网找资料"])
     with upload_tab:

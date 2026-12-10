@@ -489,14 +489,38 @@ class MaterialDiscovery:
         return DiscoveryResult(link_filing_versions(items[:limit]), list(dict.fromkeys(warnings)))
 
     def _reports(self, client, company, start, end, limit) -> DiscoveryResult:
-        data = _query_json(client, "GET", REPORTS_URL, params={
-            "industryCode": "*", "pageSize": limit, "industry": "*", "rating": "*", "ratingChange": "*",
+        size = min(50, limit)
+        params = {
+            "industryCode": "*", "pageSize": size, "industry": "*", "rating": "*", "ratingChange": "*",
             "beginTime": str(start), "endTime": str(end), "pageNo": 1, "fields": "", "qType": 0,
-            "code": company.code}, headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"))
-        if not isinstance(data, dict) or not isinstance(data.get("data"), list) or "hits" not in data:
-            raise SourceLookupError("东方财富研报接口格式变化，不能视为没有研报")
-        items, warnings = [], []
-        for row in data["data"]:
+            "code": company.code}
+        deadline = time.monotonic() + 45
+        rows, warnings = [], []
+        total = None
+        for page in range(1, (limit + size - 1) // size + 1):
+            try:
+                data = _query_json(client, "GET", REPORTS_URL, params={**params, "pageNo": page},
+                    headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"), deadline=deadline)
+                if (not isinstance(data, dict) or not isinstance(data.get("data"), list)
+                        or not str(data.get("hits", "")).isascii()
+                        or not str(data.get("hits", "")).isdigit()):
+                    raise SourceLookupError("东方财富研报接口格式变化，不能视为没有研报")
+                hits = int(data["hits"])
+            except (SourceLookupError, httpx.HTTPError, OSError) as exc:
+                if page == 1:
+                    raise
+                warnings.append(f"东方财富第 {page} 页未取到（{type(exc).__name__}），此前候选已保留，可重试检索。")
+                break
+            if total is None:
+                total = hits
+            if (hits != total or str(data.get("pageNo", page)) != str(page)
+                    or len(data["data"]) != min(size, max(0, total - (page - 1) * size))):
+                warnings.append(f"东方财富第 {page} 页的数量或页码与目录不一致，当前清单可能不完整。")
+            rows.extend(data["data"])
+            if page * size >= total:
+                break
+        items = []
+        for row in rows[:limit]:
             if not isinstance(row, dict):
                 raise SourceLookupError("研报候选列表条目格式变化")
             if str(row.get("stockCode")) != company.code:
@@ -515,8 +539,10 @@ class MaterialDiscovery:
                 f"https://data.eastmoney.com/report/zw_stock.jshtml?infocode={identifier}",
                 verification="目录代码匹配；公司、券商与发布日期须经原文核验", fulltext_available=None,
                 date_basis="平台标示的研报日期，下载后与原文核对", short_name=company.short_name))
-        if int(data["hits"]) > limit:
+        if total > limit:
             warnings.append(f"当前展示最新 {limit} 份候选，可缩小日期范围查看更早的研报")
+        if len({item.id for item in items}) < min(total, limit) and not warnings:
+            warnings.append("东方财富返回的有效独立候选少于目录数量，当前清单可能不完整。")
         return DiscoveryResult(items, list(dict.fromkeys(warnings)))
 
 

@@ -160,6 +160,29 @@ def test_report_search_does_not_download_candidates(tmp_path):
     assert not list(tmp_path.glob("*.pdf"))
 
 
+@pytest.mark.parametrize("second_page_fails", [False, True])
+def test_two_year_report_catalog_paginates_and_keeps_verified_pages(tmp_path, second_page_fails):
+    seen = []
+
+    def handler(request):
+        page = int(request.url.params["pageNo"])
+        seen.append(page)
+        if page == 2 and second_page_fails:
+            return httpx.Response(503, json={})
+        indices = range(50) if page == 1 else range(50, 52)
+        return httpx.Response(200, json={"hits": 52, "pageNo": page,
+            "data": [report_row(f"AP20250801{i:04}") for i in indices]})
+
+    with client(handler) as live:
+        result = MaterialDiscovery(tmp_path, client=live).search(COMPANY, kind="report", limit=200,
+            start_date=date(2024, 1, 1), end_date=date(2025, 8, 1))
+    assert seen == ([1, 2, 2] if second_page_fails else [1, 2])
+    assert len(result.candidates) == (50 if second_page_fails else 52)
+    assert bool(result.warnings) == second_page_fails
+    if second_page_fails:
+        assert "第 2 页" in result.warnings[0]
+
+
 @pytest.mark.parametrize("response", [{"data": []}, {"hits": 2, "data": None}, {"data": [], "other": 0}])
 def test_report_schema_failure_explicit(tmp_path, response):
     with client(lambda request: httpx.Response(200, json=response)) as live:

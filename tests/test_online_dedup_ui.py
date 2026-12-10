@@ -59,6 +59,16 @@ def test_exact_same_source_is_one_picker_entry_and_old_selection_remains_usable(
     assert selected_materials(restored, key) == [document.id for document in documents]
 
 
+def test_catalog_date_and_earlier_cover_date_can_refer_to_one_original():
+    candidate = asdict(online_candidate(kind="report"))
+    document = SimpleNamespace(id="stored", meta=saved_metadata(candidate).model_copy(
+        update={"published_at": date(2025, 3, 18)}))
+    assert _online_original_aliases([document], [candidate], COMPANY) == {}
+    assert _online_original_aliases([document], [candidate], COMPANY, {document.id: date(2025, 3, 20)}) == {
+        "online:" + candidate["id"]: document.id,
+    }
+
+
 @pytest.mark.parametrize("change", [
     {"source_url": "https://www.cninfo.com.cn/different-original"},
     {"source_url": "", "downloaded": True},

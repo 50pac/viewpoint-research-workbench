@@ -92,7 +92,7 @@ def test_adopting_range_materials_is_explicit_and_keeps_mixed_report_periods(per
         ("2023年年度报告", "2024-03-20"), ("2024年年度报告", "2025-03-20"),
         ("2025年第一季度报告", "2025-04-20"), ("2024年第一季度报告", "2024-04-20"))]
     key = scope_key("financial", COMPANY)
-    store.save(key, financial_ids=[filings[0].id], cutoff="2026-10-20")
+    store.save(key, financial_ids=[filings[0].id], material_start="2024-01-01", cutoff="2026-10-20")
     ui = app(owner)
     assert selected_materials(ui, key) == [filings[0].id]
     ui.button(key=key + "-recommend-financial_ids").click().run()

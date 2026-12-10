@@ -16,6 +16,7 @@ import pdfplumber
 
 from viewpoint_archive._pdf_reading import READING_VERSION
 from viewpoint_archive.domain import Document, DocumentMeta, Record, text_digest
+from viewpoint_archive.filesystem import native_path
 from viewpoint_archive.limits import hash_file
 
 
@@ -51,7 +52,7 @@ class ReadingReceipt(Record):
 
 class ReadingWriter:
     def __init__(self, directory: Path, *, source_sha256: str):
-        self.directory = Path(directory)
+        self.directory = native_path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.source_sha256 = source_sha256
         self.counts = Counter()
@@ -139,7 +140,7 @@ class ReadingWriter:
 def verify_packet(directory: Path, receipt: ReadingReceipt) -> Path:
     if not re.fullmatch(r"reading-[0-9a-f]{64}\.jsonl\.gz", receipt.packet):
         raise ValueError("阅读包路径无效")
-    path = Path(directory) / receipt.packet
+    path = native_path(directory) / receipt.packet
     digest = hash_file(path)
     if digest != receipt.packet_sha256 or path.name != f"reading-{digest}.jsonl.gz":
         raise ValueError("阅读包内容散列不符")
@@ -219,7 +220,7 @@ def financial_materials(config: Path) -> tuple[ReadingMaterial, ...]:
 
 
 def load_reading_record(directory: Path) -> tuple[Document, ReadingReceipt]:
-    directory = Path(directory)
+    directory = native_path(directory)
     pointer = json.loads((directory / "latest.json").read_bytes())
     if not re.fullmatch(r"record-[0-9a-f]{64}\.json", pointer["record"]):
         raise ValueError("阅读记录路径无效")
@@ -239,7 +240,7 @@ def load_reading_record(directory: Path) -> tuple[Document, ReadingReceipt]:
 
 def prepare_material(material: ReadingMaterial, directory: Path, *, progress=None, force=False
                      ) -> tuple[Document, ReadingReceipt]:
-    directory = Path(directory)
+    directory = native_path(directory)
     if hash_file(material.path) != material.sha256:
         raise ValueError("当前PDF与来源收据散列不符")
     if not force and (directory / "latest.json").exists():

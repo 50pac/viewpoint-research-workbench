@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from .filesystem import native_path
+
 MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_BATCH_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 20
@@ -30,7 +32,7 @@ def file_extension(name: str) -> str:
 
 def hash_file(path: Path, *, cancelled=None) -> str:
     digest = hashlib.sha256()
-    with Path(path).open("rb") as source:
+    with native_path(path).open("rb") as source:
         while block := source.read(CHUNK_BYTES):
             if cancelled and cancelled():
                 from .corpus import ParsingStopped

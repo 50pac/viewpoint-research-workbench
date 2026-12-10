@@ -20,6 +20,7 @@ from pydantic import Field
 
 from ._financial_pdf import MAX_PDF_BYTES, MAX_PDF_PAGES
 from .domain import DocumentMeta, Record
+from .filesystem import native_path
 from .limits import CHUNK_BYTES, hash_file
 
 
@@ -54,7 +55,7 @@ class IntakeAnalysis(Record):
 
 
 def _root(config: Path) -> Path:
-    config = Path(config).resolve()
+    config = native_path(config).resolve()
     if not config.is_file():
         raise ValueError("财务工作区配置不存在")
     return config.parent
@@ -64,7 +65,7 @@ def _path(root: Path, relative: str) -> Path:
     path = (root / relative).resolve()
     if not path.is_relative_to(root.resolve()):
         raise ValueError("新材料注册路径越界")
-    return path
+    return native_path(path)
 
 
 def _encode(value):
@@ -100,6 +101,7 @@ def register_filing(
 ) -> IntakeRecord:
     """Register a disclosure idempotently; missing period stays explicitly unconfirmed."""
     root = _root(config)
+    pdf_path = native_path(pdf_path)
     metadata = DocumentMeta.model_validate(metadata.model_dump())
     if metadata.kind != "disclosure" or not metadata.company.strip():
         raise ValueError("仅注册带公司名称的披露材料")

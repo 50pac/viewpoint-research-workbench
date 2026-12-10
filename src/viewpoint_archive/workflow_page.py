@@ -1686,15 +1686,16 @@ def workflow_page(archive, callbacks):
     views = ("新建分析", "查询结果", "报告下载与打印")
     if st.session_state.get("workflow-view") not in views:
         st.session_state["workflow-view"] = global_draft.get("view") if global_draft.get("view") in views else views[0]
-    for column, view_name in zip(st.columns(3), views, strict=True):
-        if column.button(view_name, key="workflow-go-" + view_name, type="primary" if st.session_state["workflow-view"] == view_name else "secondary", width="stretch"):
-            st.session_state["workflow-view"] = view_name
-            store.save("global", view=view_name)
-            if view_name == "新建分析" and global_draft.get("company"):
-                active_key = scope_key(global_draft.get("mode", "financial"), global_draft["company"])
-                store.save(active_key, panel="新建分析")
-                st.session_state.pop(active_key + "-panel", None)
-            st.rerun()
+    with st.container(key="wb-browser-nav"):
+        for column, view_name in zip(st.columns(3), views, strict=True):
+            if column.button(view_name, key="workflow-go-" + view_name, type="primary" if st.session_state["workflow-view"] == view_name else "secondary", width="stretch"):
+                st.session_state["workflow-view"] = view_name
+                store.save("global", view=view_name)
+                if view_name == "新建分析" and global_draft.get("company"):
+                    active_key = scope_key(global_draft.get("mode", "financial"), global_draft["company"])
+                    store.save(active_key, panel="新建分析")
+                    st.session_state.pop(active_key + "-panel", None)
+                st.rerun()
     view = st.session_state["workflow-view"]
     if view != "新建分析":
         interval = "3s" if st.session_state.get("result-query-polling", False) else None

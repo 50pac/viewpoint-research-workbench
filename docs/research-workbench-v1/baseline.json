@@ -1,0 +1,60 @@
+{
+  "commit": "77669fad4639834ce26fbac0e565ddb80a8cc60f",
+  "run_id": "d4c1a633e4fa45e99026acb4232bd126",
+  "start": "2024-12-10",
+  "end": "2026-12-09",
+  "before_added_period_local_preparation": {
+    "seconds": 39.0076,
+    "original_values": {
+      "000988-2024FY": 78,
+      "000988-2025Q1": 80,
+      "000988-2025H1": 80,
+      "000988-2025Q3": 79,
+      "000988-2025FY": 78,
+      "000988-2026Q1": 80,
+      "000988-2026H1": 80
+    }
+  },
+  "with_added_period_local_preparation": {
+    "seconds": 2.1815,
+    "original_values": {
+      "000988-2024FY": 78,
+      "000988-2025Q1": 80,
+      "000988-2025H1": 80,
+      "000988-2025Q3": 79,
+      "000988-2025FY": 78,
+      "000988-2026Q1": 80,
+      "000988-2026H1": 80,
+      "000988-2026Q3": 78
+    }
+  },
+  "added_filing": "000988-2026Q3",
+  "result_read_plus_editorial_cold_seconds": 1.2137,
+  "result_read_plus_editorial_warm_median_seconds": 0.0275,
+  "result_read_plus_editorial_warm_samples_seconds": [
+    0.0694,
+    0.031,
+    0.027,
+    0.0235,
+    0.0275
+  ],
+  "new_model_attempts_in_this_replay": 0,
+  "historical_run": {
+    "status": "partial",
+    "elapsed_seconds": 630.422,
+    "model_new_attempts": 2,
+    "model_cache_hits": 0,
+    "call_timings": [
+      {
+        "allocated_seconds": 75.0,
+        "elapsed_seconds": 14.328,
+        "task": "select"
+      },
+      {
+        "allocated_seconds": 75.0,
+        "elapsed_seconds": 7.563,
+        "task": "select"
+      }
+    ]
+  }
+}

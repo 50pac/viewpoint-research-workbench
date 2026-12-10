@@ -1507,7 +1507,7 @@ def _display_result(archive, snapshot, key, callbacks, rows=None, *, store=None,
     context = with_source_documents(snapshot, documents)
     from .result_brief_page import render_result_brief
     from .result_cache import documents_token
-    if not render_result_brief(context, key_prefix=chosen, cache=derived,
+    if not render_result_brief(context, key_prefix=chosen, cache=derived, documents=documents,
                                cache_token=documents_token(documents) if derived is not None else None):
         return
     if snapshot.get("cross_validation"):

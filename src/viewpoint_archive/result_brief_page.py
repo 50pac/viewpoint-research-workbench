@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from .evidence_display import format_period
+from .evidence_display import format_evidence, format_period
 from .result_editorial import build_result_editorial, financial_binding_quality, natural_text
 
 
@@ -70,7 +70,68 @@ def _show_review_triage(brief, key):
     st.caption(triage["scope"])
 
 
-def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None):
+def _broker_evidence(snapshot, observations, group, documents):
+    from .broker_review import subsequent_actuals
+
+    for row in observations:
+        st.markdown(f"**{row['institution']} · {row['published_at']} · {format_period(row['period'])}**")
+        st.write(row.get("statement") or row["quote"]["text"])
+        if row.get("rationale"):
+            st.caption("研报提取的理由或假设")
+            st.write(row["rationale"])
+        st.caption(format_evidence(snapshot, row["quote"]) or f"{row.get('title', '')} · 第 {row['quote']['page']} 页")
+        st.text(row["quote"]["text"])
+        if (row.get("source_url") or "").startswith(("https://", "http://")):
+            st.link_button("打开研报出处", row["source_url"])
+    for reason in group.get("comparability_reasons", []):
+        st.write(reason)
+    for variable in group.get("verification_variables", []):
+        st.write(variable)
+    actuals = subsequent_actuals(snapshot, observations, documents)
+    if actuals:
+        st.markdown("**后续财报披露的实际值**")
+        for actual in actuals:
+            st.write(f"{actual['published_at']} · {actual['title']} · {actual['amount']}亿元")
+            st.caption(format_evidence(snapshot, actual["evidence"]))
+            for difference in actual["differences"]:
+                st.write(difference)
+            if (actual.get("url") or "").startswith(("https://", "http://")):
+                st.link_button("打开财报出处", actual["url"])
+        st.caption("以上为该期间的合并报表实际金额。预测的调整口径、经营理由和产品级兑现可结合原文逐项核对。")
+    elif any(row.get("nature") == "forecast" for row in observations):
+        st.caption("当前材料缺少可绑定到本项预测的后续实际值。")
+
+
+def _show_broker_review(snapshot, key, cache, documents):
+    from .broker_review import build_broker_review
+
+    st.subheader("机构当时怎么判断，后来哪部分得到验证")
+    if cache is not None and "broker-review" in cache:
+        timeline, peers = cache["broker-review"]
+    else:
+        timeline, peers = build_broker_review(snapshot)
+        if cache is not None:
+            cache["broker-review"] = timeline, peers
+    for label, hint, groups in (
+        ("同一机构怎么改观点", "选择含同一券商、同一研究指标和目标期间的两份以上研报。", timeline),
+        ("同一报告期，多家机构怎么看", "选择至少两家券商、且原文指向同一期间和指标的研报。", peers),
+    ):
+        st.markdown(f"**{label}**")
+        if not groups:
+            st.caption(hint + " 当前结果还没有可对照的原文组。")
+            continue
+        suffix = "timeline" if groups is timeline else "peers"
+        labels = [f"{group['title']} · {format_period(group['period'])}" for group in groups]
+        index = st.selectbox("对照议题", range(len(groups)), format_func=labels.__getitem__,
+                             key=f"{key}-broker-{suffix}")
+        group = groups[index]
+        st.write(group["conclusion"])
+        with st.expander("查看判断、理由和后续证据", key=f"{key}-broker-{suffix}-{index}", on_change="rerun") as section:
+            if section.open:
+                _broker_evidence(snapshot, group["observations"], group, documents)
+
+
+def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None, documents=None):
     """Render the default brief; return True only when full review is requested.
 
     Calling code retains original detailed result/correction widgets. There is
@@ -129,6 +190,9 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
             _show_item(item, key=f"{key}-highlight-{index}")
     else:
         st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
+    mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
+    if mode == "comprehensive":
+        _show_broker_review(snapshot, key, cache, documents or {})
     disclosures = brief.get("financial_disclosures") or {}
     if disclosures.get("items"):
         st.subheader("经营解释与股东回报（原文披露）")

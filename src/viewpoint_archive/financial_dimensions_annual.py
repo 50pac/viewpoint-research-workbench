@@ -78,11 +78,14 @@ def _context(raw, sha, filing_id):
             and title.bbox[3] <= unit.bbox[1] and unit.bbox[3] <= first.bbox[1]):
         raise ValueError("年度主表标题、单位和首表不在同页连续排列")
     caption = _source_region(raw["caption"], sha) if raw.get("caption") else None
-    if statement == "balance" and (caption is None
-            or _compact(caption.exact_text) != f"{end.year}年12月31日"
-            or caption.physical_page != first.physical_page
-            or not title.bbox[3] <= caption.bbox[1] < first.bbox[1]):
-        raise ValueError("年度相对余额列缺少同页明确年末日期")
+    if statement == "balance":
+        if caption is None:
+            if raw.get("period_basis") != "printed-column-date":
+                raise ValueError("年度相对余额列缺少同页明确年末日期")
+        elif (_compact(caption.exact_text) != f"{end.year}年12月31日"
+                or caption.physical_page != first.physical_page
+                or not title.bbox[3] <= caption.bbox[1] < first.bbox[1]):
+            raise ValueError("年度资产负债表日期与年末不一致")
     for item in raw["leading_context"]:
         region = _source_region(item, sha)
         if (region.physical_page != first.physical_page
@@ -200,8 +203,8 @@ def _proof(title, page, all_pages, witnesses, filing_id):
         raise ValueError("年度主表没有唯一明确单位")
     statement = _STATEMENT[_TITLE.fullmatch(_compact(title.exact_text))[1]]
     captions = [r for r in leading if _compact(r.exact_text) == f"{end.year}年12月31日"]
-    if statement == "balance" and len(captions) != 1:
-        raise ValueError("年度资产负债表没有唯一明确年末日期")
+    if statement == "balance" and len(captions) > 1:
+        raise ValueError("年度资产负债表年末日期不唯一")
     tables, seams, bounds, printed_dates = [], [], None, False
     for _ in range(4):
         rs = {r.id: r for r in page.regions}

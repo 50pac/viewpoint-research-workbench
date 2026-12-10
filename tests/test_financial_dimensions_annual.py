@@ -133,6 +133,35 @@ def test_old_annual_opening_proof_keeps_its_original_period_witness():
     assert next(p.exact_text for p in value.evidence if p.role == "period") == "2025年12月31日"
 
 
+@pytest.mark.parametrize("opening", ["2024年12月31日", "2025年1月1日"])
+def test_printed_balance_dates_do_not_need_a_duplicate_date_caption(tmp_path, opening):
+    report = result(tmp_path, date_caption="", balance_header=("项目", "2025年12月31日", opening))
+    balances = [v for v in report.values if v.statement == "balance"]
+    assert balances
+    assert {row.key: row for row in report.dimensions}["current_ratio"].result == 2
+    for value in balances:
+        assert value.relative_proof["caption"] is None
+        assert DimensionValue.model_validate_json(value.model_dump_json()) == value
+        period = next(p for p in value.evidence if p.role == "period")
+        assert period.exact_text == ("2025年12月31日" if value.relative_proof["side"] == 0 else opening)
+    raw = balances[0].model_dump(mode="python")
+    raw["relative_proof"].pop("period_basis")
+    with pytest.raises(ValueError):
+        DimensionValue.model_validate(raw)
+
+
+@pytest.mark.parametrize("options", [
+    {"date_caption": ""},
+    {"date_caption": "", "balance_header": ("项目", "2025年6月30日", "2024年12月31日")},
+    {"date_caption": "", "balance_header": ("项目", "2025年12月31日", "2023年12月31日")},
+    {"date_caption": "2025年6月30日", "balance_header": ("项目", "2025年12月31日", "2024年12月31日")},
+])
+def test_missing_or_conflicting_balance_dates_are_not_inferred_from_report_year(tmp_path, options):
+    report = result(tmp_path, **options)
+    assert not [v for v in report.values if v.statement == "balance"]
+    assert [v for v in report.values if v.metric == "revenue"]
+
+
 @pytest.mark.parametrize("options", [
     {"currency": ""}, {"currency": "元指美元元"}, {"calendar": False}, {"security": "600002"},
     {"unit": "单位：美元"}, {"leading": "以下仅为母公司口径"},

@@ -841,6 +841,17 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
                 invalid.append(value.metric)
     output = []
 
+    def matches_balance_point(value, side):
+        if value.temporal != "instant":
+            return False
+        if side == "end":
+            return value.end == end
+        return value.end == beginning or (
+            value.end == start and value.statement == "balance"
+            and (value.relative_proof or {}).get("version") == "annual-native-v1"
+            and value.relative_proof.get("side") == 1
+        )
+
     def run(key, name, requests, formula, unit, operation, limitations=(), positive=(), nonnegative=()):
         chosen, gaps, conflicts = [], [], []
         for metric, side in requests:
@@ -849,7 +860,7 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
                 for v in validated
                 if v.metric == metric
                 and (
-                    (v.temporal == "instant" and v.end == (end if side == "end" else beginning))
+                    matches_balance_point(v, side)
                     if side in {"end", "begin"}
                     else (v.temporal == "duration" and v.start == start and v.end == end)
                 )
@@ -861,6 +872,8 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
                 gaps.append(metric + ":" + side)
             else:
                 chosen.append(sorted(candidates, key=lambda v: v.observation_id)[0])
+        if any(v.temporal == "instant" and v.end == start for v in chosen):
+            limitations = (*limitations, "期初余额采用原表的1月1日列，日期按原文保留。")
         if chosen and (
             len({(v.pdf_sha256, v.scope, v.currency) for v in chosen}) > 1
             or len({v.adjustment for v in chosen}) > 1

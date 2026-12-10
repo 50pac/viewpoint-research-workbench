@@ -2,6 +2,8 @@
 import copy
 import hashlib
 from datetime import date
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from reportlab.pdfbase import pdfmetrics
@@ -117,6 +119,18 @@ def test_printed_opening_date_is_preserved_instead_of_becoming_prior_december(tm
     assert balances and {v.end for v in balances} == {date(2025, 12, 31), date(2025, 1, 1)}
     for value in balances:
         assert DimensionValue.model_validate_json(value.model_dump_json()) == value
+    by = {row.key: row for row in report.dimensions}
+    assert by["inventory_days"].status == "calculated"
+    assert by["inventory_days"].result.quantize(Decimal("0.0001")) == Decimal("42.5833")
+    assert by["roa_simple_average"].result.quantize(Decimal("0.0001")) == Decimal("22.2222")
+    opening = next(v for v in balances if v.metric == "total_assets" and v.end.month == 1)
+    assert next(piece.exact_text for piece in opening.evidence if piece.role == "period") == "2025年1月1日"
+
+
+def test_old_annual_opening_proof_keeps_its_original_period_witness():
+    value = DimensionValue.model_validate_json((Path(__file__).parent / "fixtures/annual-opening-v1.json").read_bytes())
+    assert value.end == date(2025, 1, 1) and value.amount_cny == 400
+    assert next(p.exact_text for p in value.evidence if p.role == "period") == "2025年12月31日"
 
 
 @pytest.mark.parametrize("options", [

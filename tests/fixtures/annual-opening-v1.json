@@ -1,0 +1,169 @@
+{
+  "filing_id": "600001-2025FY",
+  "observation_id": "annual-8ca3d6eabdfbf80adfa3b3d3cd23dd0729324d9fe737e3bbfeccef76413e9bf5",
+  "pdf_sha256": "e7d712cf528e0408d3c71af47fff766b41d5fc763ad628d18df74e982d67baeb",
+  "metric": "total_assets",
+  "raw_value": "400",
+  "original_decimal": "400",
+  "amount_cny": "400",
+  "scale": "元",
+  "currency": "CNY",
+  "scope": "consolidated",
+  "statement": "balance",
+  "adjustment": "not_stated",
+  "start": "2025-01-01",
+  "end": "2025-01-01",
+  "temporal": "instant",
+  "row": {
+    "kind": "native_grid",
+    "table_id": "table-af4da97e6302470dd590ffa5e58d2c12863a5096e8d425e873ac5a86b5c5cd39",
+    "row_id": "table-af4da97e6302470dd590ffa5e58d2c12863a5096e8d425e873ac5a86b5c5cd39:row:8",
+    "slot": 2,
+    "value_id": "region-7e711c6c78c6183bc01423ca974e7d10c84ae40aeec0a6a797bc36e6f8120e3b",
+    "label_ids": [
+      "region-7b6cf93a3cb619961decf5a980ad8883de9981fa5d69bf79df8062bad0eb32d6"
+    ],
+    "segment_id": null,
+    "seeds": []
+  },
+  "evidence": [
+    {
+      "id": "region-7e711c6c78c6183bc01423ca974e7d10c84ae40aeec0a6a797bc36e6f8120e3b",
+      "role": "value",
+      "kind": "cell",
+      "physical_page": 2,
+      "bbox": [
+        430.0,
+        269.0,
+        560.0,
+        287.0
+      ],
+      "exact_text": "400"
+    },
+    {
+      "id": "region-7b6cf93a3cb619961decf5a980ad8883de9981fa5d69bf79df8062bad0eb32d6",
+      "role": "label",
+      "kind": "cell",
+      "physical_page": 2,
+      "bbox": [
+        40.0,
+        269.0,
+        310.0,
+        287.0
+      ],
+      "exact_text": "资产总计"
+    },
+    {
+      "id": "region-19b711572a4fa13d265fa2fd3e19cb7c6efe1f37b4e57cc1b347ea2b341689db",
+      "role": "header",
+      "kind": "cell",
+      "physical_page": 2,
+      "bbox": [
+        430.0,
+        125.0,
+        560.0,
+        143.0
+      ],
+      "exact_text": "2025年1月1日"
+    },
+    {
+      "id": "region-2ec55833a99d8b5bd304f0714871663acf94fe95eaacdc0910fe6d99ce6c63f6",
+      "role": "scope",
+      "kind": "line",
+      "physical_page": 2,
+      "bbox": [
+        40.0,
+        34.168000000000006,
+        107.696,
+        42.168000000000006
+      ],
+      "exact_text": "1、合并资产负债表"
+    },
+    {
+      "id": "region-2826fbe0c8b51f05e0e4aff062d9d3edcaa089cebe230f6a652fac5075295639",
+      "role": "unit",
+      "kind": "line",
+      "physical_page": 2,
+      "bbox": [
+        470.0,
+        84.168,
+        502.0,
+        92.168
+      ],
+      "exact_text": "单位：元"
+    },
+    {
+      "id": "region-90349a94a75c140181b94e660e4e6a01cbd7a09c6d4d67139ec291c2ea028263",
+      "role": "period",
+      "kind": "line",
+      "physical_page": 2,
+      "bbox": [
+        250.0,
+        66.168,
+        303.568,
+        74.168
+      ],
+      "exact_text": "2025年12月31日"
+    },
+    {
+      "id": "region-667c116baa6b87d156a1b7751ca0d9444005149caf9f693ed1060556acbd314f",
+      "role": "continuation",
+      "kind": "line",
+      "physical_page": 1,
+      "bbox": [
+        40.0,
+        4.168000000000006,
+        174.784,
+        12.168000000000006
+      ],
+      "exact_text": "样本股份有限公司2025年年度报告全文"
+    },
+    {
+      "id": "region-e75efccc5eeb27143ff999b7ec35b9a56e77df0fad6ca43b8d4b42854406a7da",
+      "role": "continuation",
+      "kind": "line",
+      "physical_page": 1,
+      "bbox": [
+        40.0,
+        34.168000000000006,
+        102.17599999999999,
+        42.168000000000006
+      ],
+      "exact_text": "证券代码：600001"
+    },
+    {
+      "id": "region-80093891727c67dc1f7726b9325fdd8ae421698a5764db612ec6c294bd603f05",
+      "role": "continuation",
+      "kind": "line",
+      "physical_page": 1,
+      "bbox": [
+        40.0,
+        54.168000000000006,
+        88.0,
+        62.168000000000006
+      ],
+      "exact_text": "元指人民币元"
+    },
+    {
+      "id": "region-44505aec90ecbe2c41e54c632de7197066b33bcb26ff70185089c97405127c1d",
+      "role": "continuation",
+      "kind": "line",
+      "physical_page": 1,
+      "bbox": [
+        40.0,
+        74.168,
+        206.176,
+        82.168
+      ],
+      "exact_text": "本公司会计年度自公历1月1日起至12月31日止。"
+    }
+  ],
+  "word_proof": null,
+  "summary_proof": null,
+  "relative_proof": {
+    "storage_codec": "relative-proof-zlib-v1",
+    "sha256": "e05c18790fb9655c39da615f03136f964e20c00449631811a76ea9ca66d3f3ab",
+    "uncompressed_bytes": 19903,
+    "data": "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"
+  }
+}

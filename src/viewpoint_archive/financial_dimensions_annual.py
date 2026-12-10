@@ -156,6 +156,10 @@ def _value_spec(proof, sha, filing_id, table_id, row_number):
     first, first_regions = tables[0]
     header = first_regions[_projection(first, first_regions)[0][0][side + 1]]
     period = caption if statement == "balance" else header
+    if proof.get("period_basis") == "printed-column-date":
+        if statement != "balance" or not _is_date(header.exact_text, interval[1]):
+            raise ValueError("年度金额期间缺少对应列的原始日期表头")
+        period = header
     pieces = (_piece(cell, "value"), *(_piece(label, "label") for label in labels),
               _piece(header, "header"), _piece(lines["title"], "scope"),
               _piece(unit, "unit"), _piece(period, "period"),
@@ -198,10 +202,12 @@ def _proof(title, page, all_pages, witnesses, filing_id):
     captions = [r for r in leading if _compact(r.exact_text) == f"{end.year}年12月31日"]
     if statement == "balance" and len(captions) != 1:
         raise ValueError("年度资产负债表没有唯一明确年末日期")
-    tables, seams, bounds = [], [], None
+    tables, seams, bounds, printed_dates = [], [], None, False
     for _ in range(4):
         rs = {r.id: r for r in page.regions}
         grid, bounds = _projection(table, rs, bounds)
+        if not tables and statement == "balance":
+            printed_dates = bool(grid[0][1] and _is_date(rs[grid[0][1]].exact_text, end))
         tables.append(_table_proof(table, rs))
         if any(row[-1] == _END[statement] for row in _logical_rows(grid, rs)):
             break
@@ -213,6 +219,7 @@ def _proof(title, page, all_pages, witnesses, filing_id):
         seams.extend(r for r in following.regions if r.kind == "line" and r.bbox[3] < target.bbox[1])
         page, table = following, target
     return {"version": _VERSION, "tables": tables,
+            **({"period_basis": "printed-column-date"} if printed_dates else {}),
             "seams": [r.model_dump(mode="json") for r in seams],
             "leading_context": [r.model_dump(mode="json") for r in leading],
             "title": title.model_dump(mode="json"), "unit": units[0].model_dump(mode="json"),

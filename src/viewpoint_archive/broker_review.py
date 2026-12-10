@@ -6,18 +6,26 @@ from collections import defaultdict
 from decimal import Decimal
 
 from .research_synthesis import (
+    _classify,
     _date,
     _finite,
     _key,
     _known,
+    _latest_per_institution,
     _numeric_problems,
     _reported_forecast_comparison,
     _variables,
 )
+from .temporal_material_plan import filing_period
 
 _PERIOD = re.compile(r"20\d{2}(?:FY|H[12]|9M|Q[1-4])")
 _ACTUAL_METRICS = {"营业收入": "revenue", "归母净利润": "parent_profit"}
 _HUNDRED_MILLION = Decimal(100_000_000)
+_EVENT = re.compile(r"(?:发布|披露|公布)\s*(?:了\s*)?(20\d{2}\s*年?\s*(?:年度报告|年报|半年度报告|半年报|"
+                    r"第一季度报告|一季度报告|一季报|第三季度报告|三季度报告|三季报))")
+_EVENT_TITLE = re.compile(r".*(?:年报|年度报告|半年报|半年度报告|一季报|第一季度报告|三季报|第三季度报告)\s*点评")
+_ANNUAL_ACTUAL = re.compile(r"(20\d{2})\s*年\s*(?:全年\s*)?(?:公司\s*)?(?:实现|录得)\s*(?:营业收入|营收)")
+_Q4_ACTUAL = re.compile(r"(20\d{2})\s*(?:年\s*)?(?:Q4|第四季度)\s*(?:公司\s*)?(?:实现|录得)", re.I)
 
 
 def _usable(row, cutoff):
@@ -79,7 +87,50 @@ def _timeline_result(days):
     return " ".join(revisions)
 
 
-def build_broker_review(snapshot):
+def _report_event(document):
+    """Find the filing being discussed, independently of the forecast horizon."""
+    title = document.meta.title
+    if _EVENT_TITLE.match(title):
+        event = filing_period(title)
+        if event:
+            return f"{event[0]}{event[1]}"
+    if not document.pages:
+        return ""
+    lead = document.pages[0].text[:1800]
+    events = {filing_period(match[1]) for match in _EVENT.finditer(lead)}
+    if len(events) == 1:
+        event = events.pop()
+        if event:
+            return f"{event[0]}{event[1]}"
+    if not events:
+        # Some earnings notes present the year and its Q4 together without
+        # naming the filing. Require actuals for both and a subsequent spring.
+        years = set(_ANNUAL_ACTUAL.findall(lead[:900])) & set(_Q4_ACTUAL.findall(lead[:900]))
+        published = _date(document.meta.published_at)
+        if published and published.month <= 5 and years == {str(published.year - 1)}:
+            return f"{published.year - 1}FY"
+    return ""
+
+
+def _one_view_per_comparison(groups):
+    unique = {}
+    for group in groups:
+        rows = group["observations"]
+        signature = frozenset((row["company"], row["subject"], row["metric"], row["nature"], row["measure"],
+                               row["period"], row.get("period_type"), row.get("scope"), row["institution"],
+                               row["published_at"], row["document_id"], row.get("unit"),
+                               _value(row) if _value(row) is not None else row.get("statement"))
+                              for row in rows)
+        previous = unique.get(signature)
+        if previous is None:
+            unique[signature] = group
+            continue
+        evidence = _unique([*previous["observations"], *rows])
+        unique[signature] = {**previous, "observations": evidence}
+    return list(unique.values())
+
+
+def build_broker_review(snapshot, documents=None):
     synthesis = snapshot.get("research_synthesis") or {}
     cutoff = _date(snapshot.get("cutoff") or (snapshot.get("analysis_spec") or {}).get("cutoff"))
     groups = defaultdict(lambda: defaultdict(list))
@@ -131,7 +182,18 @@ def build_broker_review(snapshot):
                          "逐期查看披露事实、当时解释和后续验证条件。不同报告期的金额按原期间列示。",
                          "verification_variables": _variables(first["metric"])})
 
+    events = {identifier: _report_event(doc) for identifier, doc in (documents or {}).items()
+              if doc.meta.kind == "report"}
+    event_rows = defaultdict(list)
+    for row in synthesis.get("observations", []):
+        event = events.get(row.get("document_id"))
+        if event and eligible(row) and _PERIOD.fullmatch(row.get("period") or ""):
+            event_rows[(event, *_scope(row))].append(row)
     peers = []
+    for (event, *_), rows in event_rows.items():
+        latest, _ = _latest_per_institution(rows)
+        if len({row["institution"] for row in latest}) >= 2:
+            peers.append({**_classify(latest), "filing_event": event, "observations": _unique(latest)})
     for classification in ("disagreements", "consensus", "not_comparable"):
         for group in synthesis.get(classification, []):
             rows = _unique(group.get("observations", []))
@@ -141,10 +203,14 @@ def build_broker_review(snapshot):
                     or len({row["company"] for row in rows}) != 1
                     or {row.get("period") for row in rows} != {period}):
                 continue
-            peers.append({**group, "observations": rows})
+            report_events = {events.get(row["document_id"]) for row in rows}
+            if len(report_events - {None, ""}) > 1:
+                continue
+            event = next(iter(report_events)) if len(report_events) == 1 else ""
+            peers.append({**group, "filing_event": event or "", "observations": rows})
     timeline.sort(key=lambda group: (-len({row["published_at"] for row in group["observations"]}),
                                     group["title"], group["period"]))
-    return timeline, peers
+    return _one_view_per_comparison(timeline), _one_view_per_comparison(peers)
 
 
 def subsequent_actuals(snapshot, observations, documents):

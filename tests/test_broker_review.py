@@ -33,6 +33,23 @@ def test_changed_scope_is_not_reported_as_a_forecast_revision():
     assert timeline == []
 
 
+def test_same_forecast_target_does_not_merge_different_filing_events():
+    snapshot = broker_sample()
+    docs = {
+        "old": SimpleNamespace(meta=SimpleNamespace(kind="report", title="2024年三季报点评")),
+        "new": SimpleNamespace(meta=SimpleNamespace(kind="report", title="2024年年报点评")),
+        "peer": SimpleNamespace(meta=SimpleNamespace(kind="report", title="2024年年报点评")),
+    }
+    _, peers = build_broker_review(snapshot, docs)
+    assert len(peers) == 1
+    assert peers[0]["filing_event"] == "2024FY"
+    assert peers[0]["period"] == "2025FY"
+    assert {row["document_id"] for row in peers[0]["observations"]} == {"new", "peer"}
+    docs["peer"].meta.title = "2025年一季报点评"
+    _, peers = build_broker_review(snapshot, docs)
+    assert not peers
+
+
 def test_later_actual_is_bound_to_original_financial_row(tmp_path):
     snapshot = broker_sample()
     report = annual_result(tmp_path)

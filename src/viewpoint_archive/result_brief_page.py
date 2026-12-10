@@ -109,22 +109,26 @@ def _show_broker_review(snapshot, key, cache, documents):
     if cache is not None and "broker-review" in cache:
         timeline, peers = cache["broker-review"]
     else:
-        timeline, peers = build_broker_review(snapshot)
+        timeline, peers = build_broker_review(snapshot, documents)
         if cache is not None:
             cache["broker-review"] = timeline, peers
     for label, hint, groups in (
         ("同一机构怎么改观点", "选择含同一券商、同一研究指标和目标期间的两份以上研报。", timeline),
-        ("同一报告期，多家机构怎么看", "选择至少两家券商、且原文指向同一期间和指标的研报。", peers),
+        ("同一报告期，多家机构怎么看", "选择至少两家券商、且原文指向同一报告期和议题的研报。", peers),
     ):
         st.markdown(f"**{label}**")
         if not groups:
             st.caption(hint + " 当前结果还没有可对照的原文组。")
             continue
         suffix = "timeline" if groups is timeline else "peers"
-        labels = [f"{group['title']} · {format_period(group['period'])}" for group in groups]
+        labels = [f"{group['title']} · {format_period(group['period'])}"
+                  + (f" · 点评 {format_period(group['filing_event'])}" if group.get("filing_event") else "")
+                  for group in groups]
         index = st.selectbox("对照议题", range(len(groups)), format_func=labels.__getitem__,
                              key=f"{key}-broker-{suffix}")
         group = groups[index]
+        if suffix == "peers" and not group.get("filing_event"):
+            st.caption("研究目标期间已对齐，所点评的财报期尚未确认。")
         st.write(group["conclusion"])
         with st.expander("查看判断、理由和后续证据", key=f"{key}-broker-{suffix}-{index}", on_change="rerun") as section:
             if section.open:

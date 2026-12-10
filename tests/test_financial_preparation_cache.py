@@ -1,4 +1,5 @@
 import hashlib
+from pathlib import Path
 
 import pytest
 from test_financial_dimensions_annual import annual_pdf
@@ -6,6 +7,19 @@ from test_financial_dimensions_annual import annual_pdf
 from viewpoint_archive import financial_dimensions as module
 from viewpoint_archive.domain import DocumentMeta
 from viewpoint_archive.pdf_reading import ReadingMaterial, prepare_material
+
+
+@pytest.mark.parametrize("dependency", ["_financial_pdf.py", "_research_financial.py"])
+def test_parser_code_changes_invalidate_prepared_financial_rules(monkeypatch, dependency):
+    previous = module.rules_digest()
+    read = Path.read_bytes
+
+    def changed(path):
+        source = read(path)
+        return source + b"\n# changed parser behavior\n" if path.name == dependency else source
+
+    monkeypatch.setattr(Path, "read_bytes", changed)
+    assert module.rules_digest() != previous
 
 
 def test_reused_preparation_keeps_proofs_independent_and_rejects_changed_sources(tmp_path, monkeypatch):

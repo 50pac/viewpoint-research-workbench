@@ -118,7 +118,7 @@ def rules_digest() -> str:
                  "financial_dimensions_halfyear.py", "financial_dimensions_annual.py",
                  "financial_dimensions_annual_summary.py", "financial_dimensions_reconciled_summary.py", "financial_proof_codec.py",
                  "financial_income_components.py", "financial_bank_statements.py",
-                 "_financial_context.py", "_financial_values.py"):
+                 "_financial_context.py", "_financial_values.py", "_financial_pdf.py", "_research_financial.py"):
         extra_rules = directory / name
         if extra_rules.is_file():
             digest.update(extra_rules.read_bytes())

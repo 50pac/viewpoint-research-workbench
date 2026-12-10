@@ -1,75 +1,258 @@
 """Local, presentation-only styling for the existing Streamlit workbench.
 
-Combines two React Bits Pro visual languages:
-- Browser Window: inset glass application frame, traffic lights, live capsule
-  address bar with caret pulse, and thin accent loading hairline.
-- ASCII Stream: flowing character glyphs riding ribbons of light in the
-  signature indigo-violet-magenta spectrum (#5227FF -> #B550FA -> #FF9FFC),
-  rendered as a non-intrusive ambient backdrop and hero ribbon banner.
+Combines two Kedhareswer visual systems into one cohesive research workbench:
+- Entry Hero (from MarkerWordmarkFooter): a huge hand-lettered marker-weight
+  SVG wordmark ("Deep Check") with knockout overlaps, staggered stroke-draw
+  reveal, damped-spring pointer/drag/kick physics, and four quiet editorial
+  metadata columns with a live clock and organic lime status dot.
+- Full-Page Architecture (from MosaicPromptTemplate): a living sticky WebGL
+  sky (soft light mosaic -> diagonal slate prism -> spectral silk waves,
+  re-tiling cell-by-cell on scroll with pointer light), liquid-glass cards
+  with pointer-tracked sheen, ice-accent liquid primary buttons, platform
+  chips, and crisp tabular financial typography.
 
 The stylesheet uses semantic Streamlit test IDs and explicit container keys. It
 does not alter widget visibility, positioning, state, or application behavior.
 """
 from __future__ import annotations
 
+import math
 from html import escape
 from typing import Mapping
 
 import streamlit as st
 
+# ── Hand-lettered marker SVG glyphs (baseline y=0, x-height 112, ascender -196) ──
+_SX = 1.48
+_STROKE = 30
+_KNOCKOUT = 16
+
+_GLYPHS: dict[str, dict[str, object]] = {
+    "D": {
+        "d": "M14 -184 L6 0 M14 -182 C72 -186 112 -148 110 -90 C108 -30 70 4 6 0",
+        "w": 118,
+        "asc": True,
+        "desc": False,
+    },
+    "C": {
+        "d": "M108 -148 C90 -182 54 -188 30 -174 C6 -158 4 -120 6 -84 C8 -34 32 4 68 2 C92 0 106 -18 114 -42",
+        "w": 118,
+        "asc": True,
+        "desc": False,
+    },
+    "d": {
+        "d": "M96 -60 C96 -98 76 -112 54 -112 C26 -112 8 -90 8 -56 C8 -22 26 0 54 0 C78 0 94 -16 96 -60 M100 -196 L94 0",
+        "w": 108,
+        "asc": True,
+        "desc": False,
+    },
+    "e": {
+        "d": "M12 -58 L96 -68 C96 -104 74 -116 52 -116 C26 -116 8 -92 8 -58 C8 -24 28 0 56 0 C78 0 92 -12 100 -28",
+        "w": 108,
+        "asc": False,
+        "desc": False,
+    },
+    "p": {
+        "d": "M16 -112 L7 74 M18 -60 C20 -96 42 -112 64 -112 C90 -112 104 -88 104 -56 C104 -20 84 0 56 0 C34 0 20 -14 14 -44",
+        "w": 110,
+        "asc": False,
+        "desc": True,
+    },
+    "c": {
+        "d": "M96 -94 C82 -114 60 -118 42 -114 C18 -108 6 -84 8 -54 C10 -20 30 0 58 0 C78 0 92 -10 100 -28",
+        "w": 104,
+        "asc": False,
+        "desc": False,
+    },
+    "h": {
+        "d": "M12 -196 L5 0 M10 -66 C20 -104 44 -114 64 -114 C88 -114 98 -94 96 -58 L93 0",
+        "w": 104,
+        "asc": True,
+        "desc": False,
+    },
+    "k": {
+        "d": "M12 -196 L4 0 M90 -112 L12 -46 M40 -72 L96 0",
+        "w": 100,
+        "asc": True,
+        "desc": False,
+    },
+}
+
+_HAND: tuple[tuple[int, int, int], ...] = (
+    (-7, 6, -8),
+    (7, -10, -12),
+    (-6, 11, -8),
+    (8, -6, -12),
+    (-8, 8, -10),
+    (10, -11, -12),
+    (-7, 7, -10),
+    (8, -8, -12),
+    (-9, 9, -8),
+)
+
+_WORDMARK_LINES: tuple[tuple[str, int], ...] = (
+    ("Deep", 0),
+    ("Check", 112),
+)
+
+
+def _layout_wordmark(lines: tuple[tuple[str, int], ...] = _WORDMARK_LINES) -> dict[str, object]:
+    """Lay out tilted, interlocking marker letters and compute a tight viewBox."""
+    letters: list[dict[str, object]] = []
+    base = 0.0
+    index = 0
+    min_x = math.inf
+    max_x = -math.inf
+    top = math.inf
+    bottom = -math.inf
+
+    for line_idx, (text, indent) in enumerate(lines):
+        has_asc = any(_GLYPHS[ch]["asc"] for ch in text if ch in _GLYPHS)
+        if line_idx > 0:
+            base += 224.0 if has_asc else 138.0
+        x = float(indent)
+        for ch in text:
+            glyph = _GLYPHS.get(ch)
+            if not glyph:
+                continue
+            rot, dy, adv = _HAND[index % len(_HAND)]
+            width = float(glyph["w"]) * _SX
+            y = base + float(dy)
+            strokes = ["M" + part.strip() for part in str(glyph["d"]).split("M") if part.strip()]
+            letters.append({
+                "ch": ch,
+                "strokes": strokes,
+                "x": x,
+                "y": y,
+                "w": width,
+                "r": rot,
+                "cx": x + width / 2.0,
+                "cy": y - 60.0,
+                "i": index,
+            })
+            min_x = min(min_x, x)
+            max_x = max(max_x, x + width)
+            top = min(top, y - (196.0 if glyph["asc"] else 118.0))
+            bottom = max(bottom, y + (78.0 if glyph["desc"] else 20.0))
+            x += width + float(adv)
+            index += 1
+
+    pad = 26.0
+    return {
+        "letters": letters,
+        "vb": {
+            "x": min_x - pad,
+            "y": top - pad,
+            "w": (max_x - min_x) + pad * 2.0,
+            "h": (bottom - top) + pad * 2.0,
+        },
+    }
+
+
+def _wordmark_svg_markup(label: str = "Deep Check") -> str:
+    """Render the stroked SVG wordmark with dark knockout outlines and draw-in paths."""
+    layout = _layout_wordmark()
+    vb = layout["vb"]
+    view_box = f"{vb['x']:.1f} {vb['y']:.1f} {vb['w']:.1f} {vb['h']:.1f}"
+    groups: list[str] = []
+    for letter in layout["letters"]:
+        idx = int(letter["i"])
+        lx = float(letter["x"])
+        ly = float(letter["y"])
+        lw = float(letter["w"])
+        lr = int(letter["r"])
+        cx = float(letter["cx"])
+        cy = float(letter["cy"])
+        strokes = letter["strokes"]
+        knockouts = "".join(
+            f'<path class="dc-dr" d="{d}" pathLength="1" stroke="#08080a" '
+            f'stroke-width="{_STROKE + _KNOCKOUT}" style="--j:{j}"/>'
+            for j, d in enumerate(strokes)
+        )
+        inks = "".join(
+            f'<path class="dc-dr" d="{d}" pathLength="1" style="--j:{j}"/>'
+            for j, d in enumerate(strokes)
+        )
+        groups.append(
+            f'<g transform="translate({lx:.1f} {ly:.1f}) rotate({lr} {lw / 2.0:.1f} -60)">'
+            f'<g class="dc-in" style="--i:{idx}">'
+            f'<g class="dc-l" data-i="{idx}" data-cx="{cx:.1f}" data-cy="{cy:.1f}">'
+            f'<g transform="scale({_SX} 1)">{knockouts}{inks}</g>'
+            f"</g></g></g>"
+        )
+    return (
+        f'<svg class="dc-svg" id="dc-wordmark-svg" viewBox="{view_box}" '
+        f'preserveAspectRatio="xMidYMid meet" role="img" aria-label="{escape(label)}" '
+        f'fill="none" stroke="#efe9dd" stroke-width="{_STROKE}" '
+        f'stroke-linecap="round" stroke-linejoin="round">'
+        + "".join(groups)
+        + "</svg>"
+    )
+
+
 WORKBENCH_CSS = """
 <style>
 :root {
-  --wb-canvas: #05060b;
-  --wb-window: rgba(11, 13, 21, .87);
-  --wb-soft: #05060b;
-  --wb-surface: rgba(17, 20, 31, .92);
-  --wb-surface-elevated: rgba(24, 28, 44, .94);
-  --wb-surface-inset: rgba(7, 9, 15, .92);
-  --wb-ink: #f4f5fa;
-  --wb-body: #d5d9e7;
-  --wb-muted: #8f97ae;
-  --wb-subtle: #656d84;
-  --wb-stream-start: #5227ff;
-  --wb-accent: #b550fa;
-  --wb-accent-dark: #7c3aed;
-  --wb-stream-end: #ff9ffc;
-  --wb-accent-bright: #e0b3ff;
-  --wb-accent-soft: rgba(181, 80, 250, .15);
-  --wb-accent-border: rgba(181, 80, 250, .46);
-  --wb-emerald: #34d399;
-  --wb-amber: #fbbf24;
-  --wb-rose: #fb7185;
-  --wb-line: rgba(255, 255, 255, .09);
-  --wb-line-strong: rgba(255, 255, 255, .17);
-  --wb-shadow-window: 0 28px 90px rgba(0, 0, 0, .74), 0 0 80px rgba(82, 39, 255, .11), 0 0 0 1px rgba(255, 255, 255, .05);
-  --wb-shadow-card: 0 12px 32px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .05);
-  --wb-font-sans: "Inter", "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --wb-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace;
+  --wb-canvas: #050506;
+  --wb-soft: #050506;
+  --wb-glass: rgba(24, 24, 29, .62);
+  --wb-glass-strong: rgba(22, 22, 27, .78);
+  --wb-surface: rgba(24, 24, 29, .66);
+  --wb-surface-inset: rgba(10, 10, 13, .72);
+  --wb-ink: #f5f5f6;
+  --wb-bone: #efe9dd;
+  --wb-body: rgba(245, 245, 246, .86);
+  --wb-muted: #a3a3ab;
+  --wb-subtle: #77777f;
+  --wb-a1: #e8f6ff;
+  --wb-a2: #a9dcff;
+  --wb-a3: #5fb2f2;
+  --wb-accent: #a9dcff;
+  --wb-accent-dark: #5fb2f2;
+  --wb-accent-ink: #06233a;
+  --wb-glow: rgba(95, 178, 242, .42);
+  --wb-lime: #b9f27c;
+  --wb-amber: #f4c078;
+  --wb-rose: #f38ba0;
+  --wb-line: rgba(214, 228, 255, .13);
+  --wb-line-strong: rgba(214, 228, 255, .24);
+  --wb-shadow-glass: inset 0 0 0 1px rgba(214, 228, 255, .13), inset 0 1px 0 rgba(255, 255, 255, .10), 0 22px 58px rgba(0, 0, 0, .42);
+  --wb-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --wb-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 }
 
-/* ── Ambient Obsidian Canvas & ASCII Stream Backdrop ─────────────── */
+/* ── Living WebGL Mosaic Sky + Fallback Backdrop ─────────────────── */
 .stApp {
-  background-color: var(--wb-canvas);
-  background-image:
-    radial-gradient(ellipse 72% 45% at 18% -4%, rgba(82, 39, 255, .22), transparent 64%),
-    radial-gradient(ellipse 62% 40% at 84% 6%, rgba(255, 159, 252, .12), transparent 62%),
-    radial-gradient(ellipse 50% 35% at 50% 100%, rgba(181, 80, 250, .10), transparent 66%),
-    radial-gradient(rgba(255, 255, 255, .04) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px;
-  background-attachment: fixed;
+  background:
+    radial-gradient(62% 52% at 50% 42%, rgba(42, 43, 54, .88), transparent 72%),
+    radial-gradient(76% 56% at 82% 108%, rgba(43, 27, 45, .82), transparent 70%),
+    #050506;
   color: var(--wb-ink);
   font-family: var(--wb-font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
-#wb-ascii-stream-canvas {
+#dc-mosaic-sky {
   position: fixed;
   inset: 0;
   width: 100vw;
   height: 100vh;
   z-index: 0;
   pointer-events: none;
-  opacity: .56;
+  overflow: hidden;
+}
+#dc-mosaic-sky canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#dc-mosaic-sky .dc-sky-grain {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(5, 5, 6, .48), transparent 18%, transparent 72%, rgba(5, 5, 6, .66));
+  pointer-events: none;
 }
 [data-testid="stAppViewContainer"],
 [data-testid="stMain"] {
@@ -77,40 +260,32 @@ WORKBENCH_CSS = """
   z-index: 1;
 }
 [data-testid="stHeader"] {
-  background: rgba(5, 6, 11, .70);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid rgba(255, 255, 255, .06);
+  background: rgba(8, 8, 10, .54);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border-bottom: 1px solid var(--wb-line);
 }
-
-/* ── Browser Window Main Inset Frame ─────────────────────────────── */
 [data-testid="stMainBlockContainer"] {
   position: relative;
   z-index: 1;
-  max-width: 1420px;
-  margin: 1.1rem auto 3rem;
-  padding: 1.45rem 2rem 3.5rem;
-  background: linear-gradient(180deg, rgba(15, 18, 29, .88) 0%, rgba(10, 12, 20, .93) 100%);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--wb-line-strong);
-  border-radius: 20px;
-  box-shadow: var(--wb-shadow-window), inset 0 1px 0 rgba(255, 255, 255, .07);
+  max-width: 1260px;
+  padding: 1.5rem 2.2rem 4.2rem;
 }
 [data-testid="stSidebar"] {
-  background: rgba(8, 10, 17, .94);
-  backdrop-filter: blur(16px);
+  background: rgba(10, 10, 13, .82);
+  backdrop-filter: blur(22px) saturate(140%);
   border-right: 1px solid var(--wb-line);
 }
 
 /* ── Typography ──────────────────────────────────────────────────── */
 .stApp h1, .stApp h2, .stApp h3, .stApp h4 {
   color: var(--wb-ink);
-  font-weight: 650;
-  letter-spacing: -.025em;
+  font-weight: 600;
+  letter-spacing: -.02em;
 }
-.stApp h1 { font-size: 1.95rem; line-height: 1.3; }
-.stApp h2 { font-size: 1.42rem; line-height: 1.4; }
-.stApp h3 { font-size: 1.16rem; line-height: 1.48; }
+.stApp h1 { font-size: 1.85rem; line-height: 1.3; }
+.stApp h2 { font-size: 1.4rem; line-height: 1.38; }
+.stApp h3 { font-size: 1.12rem; line-height: 1.48; }
 [data-testid="stCaptionContainer"] {
   color: var(--wb-muted);
   line-height: 1.7;
@@ -118,19 +293,16 @@ WORKBENCH_CSS = """
 }
 [data-testid="stMarkdownContainer"] p {
   color: var(--wb-body);
-  line-height: 1.75;
+  line-height: 1.76;
 }
-[data-testid="stMarkdownContainer"] strong { color: var(--wb-ink); }
+[data-testid="stMarkdownContainer"] strong { color: #ffffff; }
 [data-testid="stMarkdownContainer"] a {
-  color: var(--wb-stream-end);
-  text-decoration-color: rgba(255, 159, 252, .4);
+  color: var(--wb-a2);
+  text-decoration-color: rgba(169, 220, 255, .42);
   text-underline-offset: 3px;
 }
-[data-testid="stMarkdownContainer"] a:hover { color: #ffd4fd; }
-[data-testid="stWidgetLabel"] {
-  color: var(--wb-ink);
-  font-weight: 500;
-}
+[data-testid="stMarkdownContainer"] a:hover { color: var(--wb-a1); }
+[data-testid="stWidgetLabel"] { color: var(--wb-ink); font-weight: 500; }
 [data-testid="stText"] {
   color: var(--wb-body);
   font-family: var(--wb-font-sans);
@@ -138,7 +310,7 @@ WORKBENCH_CSS = """
 }
 hr, [data-testid="stDivider"] { border-color: var(--wb-line); }
 
-/* ── Inputs & Select Controls ────────────────────────────────────── */
+/* ── Liquid Glass Inputs & Selectors ─────────────────────────────── */
 [data-testid="stTextInput"] input,
 [data-testid="stTextArea"] textarea,
 [data-testid="stDateInput"] input {
@@ -154,884 +326,923 @@ hr, [data-testid="stDivider"] { border-color: var(--wb-line); }
 [data-testid="stSelectbox"] [data-baseweb="select"] > div,
 [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
   background: var(--wb-surface-inset);
+  backdrop-filter: blur(16px);
   border-color: var(--wb-line);
-  border-radius: 10px;
-  transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
+  border-radius: 12px;
+  transition: border-color .22s ease, box-shadow .22s ease;
 }
 [data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
 [data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within,
 [data-testid="stDateInput"] [data-baseweb="input"]:focus-within,
 [data-testid="stSelectbox"] [data-baseweb="select"] > div:focus-within,
 [data-testid="stMultiSelect"] [data-baseweb="select"] > div:focus-within {
-  border-color: var(--wb-accent-border);
-  box-shadow: 0 0 0 3px rgba(82, 39, 255, .24), 0 0 18px rgba(255, 159, 252, .12);
+  border-color: rgba(169, 220, 255, .42);
+  box-shadow: 0 0 0 4px rgba(169, 220, 255, .10);
 }
 
-/* ── Buttons (Indigo-Violet-Pink Ribbon Glow) ────────────────────── */
+/* ── Ice Liquid Primary & Glass Ghost Buttons ────────────────────── */
 [data-testid="stButton"] button,
 [data-testid="stDownloadButton"] button,
 [data-testid="stFormSubmitButton"] button,
 [data-testid="stLinkButton"] a {
-  border-radius: 10px;
-  border: 1px solid var(--wb-line-strong);
+  border-radius: 12px;
+  border: 1px solid var(--wb-line);
   min-height: 2.65rem;
-  font-weight: 600;
-  letter-spacing: -.01em;
-  transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease, transform .15s ease, color .18s ease;
+  font-weight: 560;
+  letter-spacing: -.005em;
+  transition: background .2s ease, border-color .2s ease, filter .2s ease, transform .22s cubic-bezier(.16, 1, .3, 1), box-shadow .22s ease;
 }
 [data-testid="stButton"] button[kind="secondary"],
 [data-testid="stDownloadButton"] button,
 [data-testid="stFormSubmitButton"] button[kind="secondary"],
 [data-testid="stLinkButton"] a {
   color: var(--wb-ink);
-  background: linear-gradient(180deg, rgba(28, 32, 48, .9) 0%, rgba(17, 20, 32, .95) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .04));
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 8px 20px rgba(0, 0, 0, .28);
 }
 [data-testid="stButton"] button[kind="secondary"]:hover:not(:disabled),
 [data-testid="stDownloadButton"] button:hover:not(:disabled),
 [data-testid="stFormSubmitButton"] button[kind="secondary"]:hover:not(:disabled),
 [data-testid="stLinkButton"] a:hover {
-  background: linear-gradient(180deg, rgba(38, 42, 66, .95) 0%, rgba(24, 27, 45, .98) 100%);
-  border-color: var(--wb-accent-border);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .07));
+  border-color: rgba(214, 228, 255, .28);
   color: #ffffff;
-  box-shadow: 0 0 0 1px rgba(181, 80, 250, .24), 0 6px 22px rgba(82, 39, 255, .22);
 }
 [data-testid="stButton"] button[kind="primary"],
 [data-testid="stDownloadButton"] button[kind="primary"],
 [data-testid="stFormSubmitButton"] button[kind="primary"],
 [data-testid="stLinkButton"] a[kind="primary"] {
-  background: linear-gradient(135deg, #5227ff 0%, #9b3ef7 56%, #d96ef5 100%);
-  border-color: rgba(255, 159, 252, .45);
-  color: #ffffff;
-  box-shadow: 0 6px 24px rgba(82, 39, 255, .42), inset 0 1px 0 rgba(255, 255, 255, .32);
+  background: linear-gradient(160deg, var(--wb-a1), var(--wb-a2) 52%, var(--wb-a3));
+  border-color: rgba(232, 246, 255, .55);
+  color: var(--wb-accent-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 6px 22px var(--wb-glow);
+}
+[data-testid="stButton"] button[kind="primary"] *,
+[data-testid="stDownloadButton"] button[kind="primary"] *,
+[data-testid="stFormSubmitButton"] button[kind="primary"] *,
+[data-testid="stLinkButton"] a[kind="primary"] * {
+  color: var(--wb-accent-ink) !important;
 }
 [data-testid="stButton"] button[kind="primary"]:hover:not(:disabled),
 [data-testid="stDownloadButton"] button[kind="primary"]:hover:not(:disabled),
 [data-testid="stFormSubmitButton"] button[kind="primary"]:hover:not(:disabled) {
-  background: linear-gradient(135deg, #643cff 0%, #b052ff 56%, #ff9ffc 100%);
-  border-color: rgba(255, 198, 254, .72);
-  color: #ffffff;
-  box-shadow: 0 8px 30px rgba(181, 80, 250, .52), inset 0 1px 0 rgba(255, 255, 255, .4);
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .65), 0 8px 28px rgba(95, 178, 242, .56);
 }
 .stApp button:focus-visible, .stApp a:focus-visible {
-  outline: 2px solid var(--wb-stream-end);
-  outline-offset: 2px;
+  outline: 2px solid var(--wb-a2);
+  outline-offset: 3px;
 }
-.stApp button:disabled { opacity: .45; box-shadow: none; }
+.stApp button:disabled { opacity: .4; box-shadow: none; }
 
-/* ── Browser Window Top Tab Strip ────────────────────────────────── */
+/* ── Floating Glass Nav Pill Bar (Mosaic Header Feel) ────────────── */
 .st-key-wb-browser-nav {
-  padding: .4rem;
-  margin: .28rem 0 .85rem;
-  background: var(--wb-surface-inset);
+  padding: .42rem;
+  margin: .3rem 0 .9rem;
+  background: rgba(20, 20, 24, .58);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
   border: 1px solid var(--wb-line);
-  border-radius: 13px;
-  box-shadow: inset 0 1px 4px rgba(0, 0, 0, .5);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 14px 36px rgba(0, 0, 0, .34);
 }
 .st-key-wb-browser-nav [data-testid="stButton"] button {
-  min-height: 2.45rem;
-  border-radius: 9px;
+  min-height: 2.5rem;
+  border-radius: 11px;
   font-size: .9rem;
 }
 .st-key-wb-browser-nav [data-testid="stButton"] button[kind="secondary"] {
   background: transparent;
   border-color: transparent;
-  color: var(--wb-muted);
+  color: rgba(245, 245, 246, .76);
   box-shadow: none;
+  backdrop-filter: none;
 }
 .st-key-wb-browser-nav [data-testid="stButton"] button[kind="secondary"]:hover:not(:disabled) {
-  background: rgba(255, 255, 255, .05);
-  border-color: rgba(255, 255, 255, .09);
-  color: var(--wb-ink);
-  box-shadow: none;
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .10);
+  color: #ffffff;
 }
 
-/* ── Workflow Mode Segmented Control ─────────────────────────────── */
+/* ── Mosaic Platform-Chip Mode Selector ──────────────────────────── */
 .st-key-workflow-mode {
-  padding: .95rem 1.15rem;
-  background: var(--wb-surface);
-  border: 1px solid var(--wb-line);
-  border-radius: 14px;
-  box-shadow: var(--wb-shadow-card);
+  padding: 1rem 1.2rem;
+  background: var(--wb-glass);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  border-radius: 20px;
+  box-shadow: var(--wb-shadow-glass);
 }
-.st-key-workflow-mode [role="radiogroup"] { gap: .6rem; flex-wrap: wrap; }
+.st-key-workflow-mode [role="radiogroup"] { gap: .55rem; flex-wrap: wrap; }
 .st-key-workflow-mode label {
-  padding: .48rem 1rem;
-  border: 1px solid var(--wb-line);
-  border-radius: 999px;
-  background: var(--wb-surface-inset);
-  min-height: 2.55rem;
-  transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease;
+  padding: .45rem 1rem;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, .07);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .04));
+  min-height: 2.45rem;
+  transition: color .2s ease, background .2s ease, border-color .2s ease, box-shadow .2s ease;
 }
 .st-key-workflow-mode label:hover {
-  border-color: var(--wb-line-strong);
-  background: var(--wb-surface-elevated);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, .07));
 }
 .st-key-workflow-mode label:has(input:checked) {
-  background: linear-gradient(135deg, rgba(82, 39, 255, .24) 0%, rgba(255, 159, 252, .16) 100%);
-  border-color: var(--wb-accent-border);
-  color: #f6e7ff;
-  box-shadow: 0 0 20px rgba(82, 39, 255, .25);
+  background: linear-gradient(180deg, rgba(169, 220, 255, .20), rgba(95, 178, 242, .09));
+  border-color: rgba(169, 220, 255, .42);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 0 18px rgba(95, 178, 242, .18);
 }
 [data-testid="stRadio"] [role="radiogroup"] { row-gap: .6rem; }
 
-/* ── Tabs ────────────────────────────────────────────────────────── */
+/* ── Liquid Glass Cards, Tabs, Expanders, Metrics ────────────────── */
 [data-testid="stTabs"] [role="tablist"] {
   gap: .35rem;
   border-bottom: 1px solid var(--wb-line);
 }
 [data-testid="stTabs"] [role="tab"] {
   color: var(--wb-muted);
-  padding: .65rem 1.05rem;
-  min-height: 2.85rem;
-  border-radius: 8px 8px 0 0;
-  transition: color .15s ease, background-color .15s ease;
-}
-[data-testid="stTabs"] [role="tab"]:hover {
-  color: var(--wb-ink);
-  background: rgba(255, 255, 255, .03);
+  padding: .62rem 1rem;
+  min-height: 2.8rem;
 }
 [data-testid="stTabs"] [role="tab"][aria-selected="true"] {
-  color: var(--wb-stream-end);
-  font-weight: 650;
+  color: var(--wb-a2);
+  font-weight: 600;
 }
-
-/* ── Expanders, File Dropzone & Bordered Containers ──────────────── */
 [data-testid="stExpander"] {
-  background: var(--wb-surface);
-  border-radius: 13px;
+  background: transparent;
+  border-radius: 18px;
 }
 [data-testid="stExpander"] details {
   border: 1px solid var(--wb-line);
-  border-radius: 13px;
-  background: linear-gradient(180deg, rgba(22, 26, 40, .78) 0%, rgba(15, 18, 28, .92) 100%);
-  transition: border-color .18s ease;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .065), rgba(255, 255, 255, .025)), rgba(12, 12, 16, .52);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 14px 34px rgba(0, 0, 0, .28);
+  transition: border-color .22s ease;
 }
 [data-testid="stExpander"] details:hover { border-color: var(--wb-line-strong); }
 [data-testid="stExpander"] summary {
   color: var(--wb-ink);
-  padding: .85rem 1.05rem;
-  font-weight: 550;
+  padding: .88rem 1.1rem;
+  font-weight: 560;
 }
 [data-testid="stVerticalBlockBorderWrapper"] {
-  background: linear-gradient(180deg, rgba(20, 24, 38, .78) 0%, rgba(13, 16, 26, .9) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .065), rgba(255, 255, 255, .025)), rgba(14, 14, 18, .56);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
   border-color: var(--wb-line);
-  border-radius: 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04);
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 18px 46px rgba(0, 0, 0, .32);
 }
 [data-testid="stFileUploaderDropzone"] {
-  background: var(--wb-surface-inset);
-  border: 1px dashed rgba(181, 80, 250, .38);
-  border-radius: 13px;
+  background: rgba(12, 12, 16, .56);
+  backdrop-filter: blur(18px);
+  border: 1px dashed rgba(169, 220, 255, .30);
+  border-radius: 16px;
   padding: 1.4rem;
-  transition: border-color .18s ease, background-color .18s ease;
+  transition: border-color .2s ease, background-color .2s ease;
 }
 [data-testid="stFileUploaderDropzone"]:hover {
-  border-color: var(--wb-stream-end);
-  background: rgba(82, 39, 255, .08);
+  border-color: var(--wb-a2);
+  background: rgba(169, 220, 255, .06);
 }
 [data-testid="stDataFrame"], [data-testid="stTable"] {
   border: 1px solid var(--wb-line);
-  border-radius: 12px;
+  border-radius: 14px;
   overflow: hidden;
 }
-
-/* ── Metrics (Tabular Glass Cards) ───────────────────────────────── */
 [data-testid="stMetric"] {
-  padding: 1.05rem 1.2rem;
-  background: linear-gradient(180deg, rgba(23, 27, 43, .92) 0%, rgba(14, 17, 28, .96) 100%);
+  padding: 1.1rem 1.25rem;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .028)), rgba(14, 14, 18, .54);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
   border: 1px solid var(--wb-line);
-  border-radius: 13px;
+  border-radius: 18px;
   min-height: 7rem;
-  box-shadow: var(--wb-shadow-card);
-  transition: border-color .18s ease, box-shadow .18s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .11), 0 16px 38px rgba(0, 0, 0, .28);
+  transition: border-color .22s ease, transform .28s cubic-bezier(.16, 1, .3, 1);
 }
 [data-testid="stMetric"]:hover {
-  border-color: rgba(181, 80, 250, .32);
-  box-shadow: 0 12px 30px rgba(82, 39, 255, .14), inset 0 1px 0 rgba(255, 255, 255, .07);
+  border-color: rgba(169, 220, 255, .32);
+  transform: translateY(-2px);
 }
-[data-testid="stMetricLabel"] {
-  color: var(--wb-muted);
-  font-size: .82rem;
-}
+[data-testid="stMetricLabel"] { color: var(--wb-muted); font-size: .8rem; }
 [data-testid="stMetricValue"] {
-  color: var(--wb-ink);
-  font-size: 1.72rem;
-  font-weight: 700;
+  color: #ffffff;
+  font-size: 1.76rem;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -.02em;
+  letter-spacing: -.03em;
 }
-
-/* ── Progress & Alerts ───────────────────────────────────────────── */
 [data-testid="stProgress"] > div > div > div > div {
-  background: linear-gradient(90deg, #5227ff 0%, #b550fa 55%, #ff9ffc 100%);
+  background: linear-gradient(90deg, var(--wb-a3), var(--wb-a1));
 }
 [data-testid="stAlert"] {
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1px solid var(--wb-line);
+  backdrop-filter: blur(16px);
 }
-
-/* ── Scoped Glass Panels ─────────────────────────────────────────── */
 .st-key-wb-downloads, .st-key-wb-results, .st-key-wb-panel {
-  padding: 1.35rem 1.45rem;
-  border: 1px solid var(--wb-line);
-  border-radius: 15px;
-  background: linear-gradient(180deg, rgba(22, 26, 40, .9) 0%, rgba(14, 17, 27, .96) 100%);
-  box-shadow: var(--wb-shadow-card);
+  padding: 1.45rem 1.55rem;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, .03)), rgba(14, 14, 18, .58);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: var(--wb-shadow-glass);
 }
 .st-key-wb-downloads {
-  border-top: 2px solid var(--wb-accent);
-  box-shadow: 0 -2px 26px rgba(82, 39, 255, .18), var(--wb-shadow-card);
+  box-shadow: inset 0 0 0 1px rgba(169, 220, 255, .24), inset 0 1px 0 rgba(255, 255, 255, .18), 0 24px 64px rgba(0, 0, 0, .38), 0 0 56px -22px var(--wb-glow);
 }
 
-/* ── Browser Window Hero + Integrated ASCII Stream Ribbon ────────── */
-@keyframes wb-chrome-scan {
-  0% { background-position: 0% 50%; }
-  100% { background-position: 200% 50%; }
-}
-@keyframes wb-caret-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .22; }
-}
-@keyframes wb-ascii-drift-a {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(-50%); }
-}
-@keyframes wb-ascii-drift-b {
-  0% { transform: translateX(-50%); }
-  100% { transform: translateX(0); }
-}
-.wb-hero {
+/* ── Deep Check Entry Hero (Marker Wordmark over Liquid Glass) ───── */
+.wb-hero.dc-root {
+  --mx: 50%;
+  --my: 0%;
   position: relative;
+  isolation: isolate;
   overflow: hidden;
-  margin-bottom: .55rem;
-  background: linear-gradient(180deg, rgba(19, 22, 36, .96) 0%, rgba(11, 13, 22, .98) 100%);
-  border: 1px solid var(--wb-line-strong);
-  border-radius: 16px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, .48), 0 0 40px rgba(82, 39, 255, .12), inset 0 1px 0 rgba(255, 255, 255, .08);
-}
-.wb-chrome {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: .75rem 1rem;
-  padding: .68rem 1.05rem;
-  background: rgba(7, 9, 15, .92);
-  border-bottom: 1px solid var(--wb-line);
-}
-.wb-chrome-left {
-  display: flex;
-  align-items: center;
-  gap: .85rem;
-}
-.wb-traffic-lights {
-  display: inline-flex;
-  align-items: center;
-  gap: .42rem;
-}
-.wb-dot {
-  width: .68rem;
-  height: .68rem;
-  border-radius: 50%;
-  display: inline-block;
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, .32);
-}
-.wb-dot-close { background: #ff5f56; opacity: .9; }
-.wb-dot-min { background: #ffbd2e; opacity: .9; }
-.wb-dot-max { background: #27c93f; opacity: .9; }
-.wb-chrome-nav {
-  display: inline-flex;
-  align-items: center;
-  gap: .35rem;
-  color: var(--wb-subtle);
-  font-size: .78rem;
-  user-select: none;
-}
-.wb-chrome-nav span {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.45rem;
-  height: 1.45rem;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, .035);
-  border: 1px solid rgba(255, 255, 255, .06);
-}
-.wb-address-bar {
-  flex: 1 1 18rem;
-  max-width: 34rem;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: .45rem;
-  padding: .34rem .82rem;
-  background: rgba(15, 18, 29, .94);
-  border: 1px solid var(--wb-line);
-  border-radius: 999px;
-  font-family: var(--wb-font-mono);
-  font-size: .76rem;
-  color: var(--wb-muted);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5);
-  overflow: hidden;
-}
-.wb-address-lock {
-  color: var(--wb-emerald);
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-}
-.wb-address-scheme { color: var(--wb-subtle); flex: 0 0 auto; }
-.wb-address-path {
-  color: var(--wb-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wb-address-caret {
-  width: 2px;
-  height: .88em;
-  border-radius: 1px;
-  background: var(--wb-stream-end);
-  box-shadow: 0 0 8px var(--wb-stream-end);
-  flex: 0 0 auto;
-  animation: wb-caret-pulse 1.8s ease-in-out infinite;
-}
-.wb-chrome-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: .42rem;
-  padding: .24rem .64rem;
-  border-radius: 999px;
-  background: rgba(82, 39, 255, .14);
-  border: 1px solid rgba(181, 80, 250, .34);
-  color: #f0d6ff;
-  font-family: var(--wb-font-mono);
-  font-size: .68rem;
-  letter-spacing: .06em;
-  white-space: nowrap;
-}
-.wb-chrome-pulse {
-  width: .42rem;
-  height: .42rem;
-  border-radius: 50%;
-  background: var(--wb-emerald);
-  box-shadow: 0 0 8px rgba(52, 211, 153, .9);
-}
-.wb-chrome-progress {
-  position: relative;
-  z-index: 2;
-  height: 2px;
   width: 100%;
-  background: linear-gradient(90deg, transparent 0%, #5227ff 28%, #b550fa 50%, #ff9ffc 68%, transparent 100%);
-  background-size: 200% 100%;
-  animation: wb-chrome-scan 6.5s linear infinite;
-}
-.wb-hero-body {
-  position: relative;
-  overflow: hidden;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.2rem;
-  padding: 1.55rem 1.7rem 1.6rem;
-}
-
-/* ── Hero ASCII Stream Ribbons of Light ──────────────────────────── */
-.wb-ascii-ribbon {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, .18) 0%, rgba(0, 0, 0, .92) 38%, rgba(0, 0, 0, .92) 72%, rgba(0, 0, 0, .12) 100%);
-  mask-image: linear-gradient(90deg, rgba(0, 0, 0, .18) 0%, rgba(0, 0, 0, .92) 38%, rgba(0, 0, 0, .92) 72%, rgba(0, 0, 0, .12) 100%);
-}
-.wb-ascii-ribbon-svg {
-  position: absolute;
-  inset: -12% -6%;
-  width: 112%;
-  height: 124%;
-  opacity: .72;
-}
-.wb-ascii-streams {
-  position: absolute;
-  inset: -10% -4%;
   display: flex;
   flex-direction: column;
-  justify-content: space-evenly;
-  transform: rotate(-4.5deg);
-  font-family: var(--wb-font-mono);
-  font-size: .72rem;
-  letter-spacing: .16em;
-  line-height: 1.25;
-  white-space: nowrap;
-  user-select: none;
+  padding: clamp(22px, 2.8vw, 38px) clamp(22px, 3vw, 40px) clamp(18px, 2.4vw, 28px);
+  margin-bottom: .55rem;
+  background:
+    radial-gradient(460px circle at var(--mx) var(--my), rgba(255, 255, 255, .07), transparent 58%),
+    linear-gradient(180deg, rgba(20, 20, 25, .64), rgba(10, 10, 13, .76));
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  color: var(--wb-bone);
+  border-radius: 24px;
+  box-shadow: var(--wb-shadow-glass);
+  touch-action: pan-y;
 }
-.wb-ascii-row {
-  display: inline-flex;
-  width: max-content;
-  background: linear-gradient(90deg, #5227ff 0%, #b550fa 45%, #ff9ffc 82%, #5227ff 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  text-shadow: 0 0 18px rgba(181, 80, 250, .28);
-}
-.wb-ascii-row-1 { opacity: .26; animation: wb-ascii-drift-a 34s linear infinite; }
-.wb-ascii-row-2 { opacity: .36; animation: wb-ascii-drift-b 26s linear infinite; }
-.wb-ascii-row-3 { opacity: .28; animation: wb-ascii-drift-a 40s linear infinite; }
-.wb-ascii-row-4 { opacity: .20; animation: wb-ascii-drift-b 30s linear infinite; }
-
-.wb-hero-copy,
-.wb-hero-meta {
+.dc-stage {
   position: relative;
-  z-index: 1;
+  width: 100%;
+  height: clamp(190px, 23vw, 280px);
+  display: block;
 }
-.wb-hero-copy { flex: 1 1 24rem; min-width: 0; }
-.wb-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: .4rem;
-  padding: .22rem .65rem;
-  margin-bottom: .58rem;
-  border-radius: 999px;
-  background: linear-gradient(135deg, rgba(82, 39, 255, .24) 0%, rgba(255, 159, 252, .14) 100%);
-  border: 1px solid rgba(255, 159, 252, .34);
-  font-family: var(--wb-font-mono);
-  font-size: .68rem;
-  font-weight: 700;
-  letter-spacing: .14em;
-  color: #f3c8ff;
-  backdrop-filter: blur(8px);
+.dc-svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  display: block;
+  overflow: visible;
+  cursor: default;
+  filter: drop-shadow(0 8px 28px rgba(0, 0, 0, .48));
 }
-.wb-hero h1 {
+.dc-in, .dc-in > g {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes dc-letter-enter {
+  from { opacity: .88; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes dc-col-rise {
+  from { opacity: .92; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.dc-in {
+  animation: dc-letter-enter .65s cubic-bezier(.2, .7, .1, 1) both;
+  animation-delay: calc(var(--i) * 40ms);
+}
+.dc-dr {
+  stroke-dasharray: none;
+  stroke-dashoffset: 0;
+}
+.dc-l { cursor: grab; touch-action: none; }
+.dc-root[data-drag], .dc-root[data-drag] .dc-l { cursor: grabbing; }
+
+/* Four quiet uppercase editorial columns below the wordmark */
+.dc-cols {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px 24px;
+  padding-top: clamp(18px, 2.2vw, 28px);
+  margin-top: clamp(8px, 1.2vw, 14px);
+  border-top: 1px solid rgba(214, 228, 255, .14);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.dc-rise {
+  animation: dc-col-rise .55s cubic-bezier(.2, .7, .1, 1) both;
+  animation-delay: calc(120ms + var(--i) * 50ms);
+}
+.dc-h {
+  color: rgba(239, 233, 221, .46);
+  margin: 0 0 8px;
+  font-weight: 500;
+}
+.dc-val {
+  color: #f5f5f6;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: none;
   margin: 0;
-  padding: 0;
-  font-size: 1.82rem;
-  line-height: 1.32;
-  background: linear-gradient(180deg, #ffffff 10%, #e4d4ff 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.wb-hero p {
-  margin: .48rem 0 0;
-  color: var(--wb-body);
-  font-size: .92rem;
-  text-shadow: 0 2px 12px rgba(5, 6, 11, .9);
-}
-.wb-hero-meta {
-  max-width: 100%;
-  min-width: 13rem;
-  background: rgba(8, 10, 17, .82);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, .13);
-  padding: .85rem 1.08rem;
-  border-radius: 12px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .07);
   overflow-wrap: anywhere;
 }
-.wb-hero-meta span {
-  display: block;
-  color: var(--wb-muted);
-  font-size: .72rem;
-  letter-spacing: .04em;
-  margin-bottom: .28rem;
-}
-.wb-hero-meta strong {
-  color: var(--wb-ink);
-  font-size: .94rem;
-  font-weight: 650;
-}
-.wb-hero-meta .wb-hero-meta-sub {
-  margin-top: .34rem;
-  margin-bottom: 0;
-  color: var(--wb-stream-end);
+.dc-sub {
+  color: var(--wb-a2);
+  font-size: 11px;
   font-family: var(--wb-font-mono);
-  font-size: .74rem;
+  letter-spacing: .03em;
+  text-transform: none;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.dc-list { list-style: none; margin: 0; padding: 0; }
+.dc-list li + li { margin-top: 3px; }
+.dc-link-item {
+  position: relative;
+  display: inline-block;
+  padding: 1px 0;
+  color: rgba(245, 245, 246, .84);
+  transition: transform .42s cubic-bezier(.2, .7, .1, 1), color .25s ease;
+}
+.dc-link-item::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--wb-a2);
+  transform: scaleX(0);
+  transform-origin: right center;
+  transition: transform .45s cubic-bezier(.2, .7, .1, 1);
+}
+.dc-link-item:hover { transform: translateX(4px); color: #ffffff; }
+.dc-link-item:hover::after { transform: scaleX(1); transform-origin: left center; }
+.dc-time {
+  margin: 6px 0 0;
+  color: rgba(245, 245, 246, .76);
+  font-family: var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.dc-avail {
+  margin: 4px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(245, 245, 246, .78);
+}
+.dc-dot {
+  position: relative;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wb-lime);
+}
+.dc-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px solid var(--wb-lime);
+  opacity: 0;
+  animation: dc-ping 2.8s ease-out infinite;
+}
+@keyframes dc-ping {
+  0% { opacity: .72; transform: scale(.5); }
+  100% { opacity: 0; transform: scale(1.65); }
 }
 
-/* ── Workflow Stepper Strip ──────────────────────────────────────── */
+/* ── Workflow Stepper Strip (Glass Chips with Ice Highlight) ─────── */
 .wb-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: .6rem;
   padding: .15rem 0;
-  margin: .25rem 0 .75rem;
+  margin: .3rem 0 .85rem;
   list-style: none;
 }
 .wb-steps li {
   display: flex;
   align-items: center;
   gap: .62rem;
-  padding: .72rem .9rem;
+  padding: .72rem .92rem;
   color: var(--wb-muted);
   border: 1px solid var(--wb-line);
-  border-radius: 11px;
-  background: var(--wb-surface-inset);
-  font-size: .84rem;
+  border-radius: 13px;
+  background: rgba(16, 16, 20, .54);
+  backdrop-filter: blur(18px);
+  font-size: .83rem;
   overflow-wrap: anywhere;
-  transition: border-color .18s ease, background-color .18s ease;
+  transition: border-color .2s ease, background-color .2s ease, color .2s ease, box-shadow .2s ease;
 }
 .wb-step-index {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.6rem;
-  height: 1.6rem;
-  flex: 0 0 1.6rem;
-  border-radius: 50%;
+  width: 1.55rem;
+  height: 1.55rem;
+  flex: 0 0 1.55rem;
+  border-radius: 8px;
   background: rgba(255, 255, 255, .06);
-  border: 1px solid var(--wb-line);
+  border: 1px solid rgba(255, 255, 255, .10);
   color: var(--wb-muted);
   font-family: var(--wb-font-mono);
-  font-size: .74rem;
+  font-size: .72rem;
   font-weight: 700;
 }
 .wb-steps li[aria-current="step"] {
-  background: linear-gradient(135deg, rgba(82, 39, 255, .24) 0%, rgba(181, 80, 250, .14) 55%, rgba(20, 24, 38, .96) 100%);
-  color: var(--wb-ink);
-  border-color: var(--wb-accent-border);
+  background: linear-gradient(180deg, rgba(169, 220, 255, .16), rgba(95, 178, 242, .06)), rgba(18, 18, 24, .68);
+  color: #ffffff;
+  border-color: rgba(169, 220, 255, .44);
   font-weight: 600;
-  box-shadow: 0 0 24px rgba(82, 39, 255, .22), inset 0 1px 0 rgba(255, 255, 255, .1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 10px 28px rgba(0, 0, 0, .28), 0 0 28px -12px var(--wb-glow);
 }
 .wb-steps li[aria-current="step"] .wb-step-index {
-  background: linear-gradient(135deg, #5227ff 0%, #b550fa 60%, #ff9ffc 100%);
-  border-color: rgba(255, 255, 255, .32);
-  color: #ffffff;
-  box-shadow: 0 0 14px rgba(181, 80, 250, .65);
+  background: linear-gradient(160deg, var(--wb-a1), var(--wb-a2) 52%, var(--wb-a3));
+  border-color: transparent;
+  color: var(--wb-accent-ink);
 }
 
-/* ── Section Heading ─────────────────────────────────────────────── */
+/* ── Mosaic Kicker + Section Heading ─────────────────────────────── */
 .wb-section {
-  margin: .45rem 0 .85rem;
-  padding-bottom: .6rem;
+  margin: .55rem 0 .9rem;
+  padding-bottom: .65rem;
   border-bottom: 1px solid var(--wb-line);
 }
-.wb-section h2 { font-size: 1.24rem; padding: 0; margin: 0; color: var(--wb-ink); }
-.wb-section p { margin: .32rem 0 0; font-size: .88rem; color: var(--wb-muted); }
+.wb-section-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 10px;
+  margin-bottom: 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #d8d8dd;
+  background: rgba(255, 255, 255, .06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .10);
+}
+.wb-section-kicker i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--wb-a2);
+  box-shadow: 0 0 10px var(--wb-a2);
+}
+.wb-section h2 { font-size: 1.32rem; padding: 0; margin: 0; color: #ffffff; }
+.wb-section p { margin: .34rem 0 0; font-size: .88rem; color: var(--wb-muted); }
 
 /* ── Responsive ──────────────────────────────────────────────────── */
-@media (max-width: 780px) {
-  [data-testid="stMainBlockContainer"] {
-    margin: .5rem .45rem 2.2rem;
-    padding: 1rem .95rem 2.5rem;
-    border-radius: 14px;
-  }
-  .wb-chrome { padding: .6rem .8rem; }
-  .wb-chrome-nav { display: none; }
-  .wb-address-bar { order: 3; flex-basis: 100%; max-width: none; }
-  .wb-hero-body { padding: 1.15rem 1.05rem; gap: .85rem; }
-  .wb-hero h1 { font-size: 1.45rem; }
-  .wb-hero-copy { flex-basis: 100%; }
+@media (max-width: 820px) {
+  [data-testid="stMainBlockContainer"] { padding: 1.1rem 1rem 3rem; }
+  .dc-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wb-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wb-steps li { font-size: .8rem; padding: .62rem; }
-  .st-key-wb-downloads, .st-key-wb-results, .st-key-wb-panel { padding: 1rem; }
-  .st-key-workflow-mode { padding: .82rem; }
-  .st-key-workflow-mode label { padding: .42rem .72rem; }
+  .st-key-wb-downloads, .st-key-wb-results, .st-key-wb-panel { padding: 1.05rem; }
+  .st-key-workflow-mode { padding: .85rem; }
+}
+@media (max-width: 540px) {
+  .dc-cols { grid-template-columns: 1fr; gap: 16px; }
 }
 
 /* ── Reduced Motion ──────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  .wb-chrome-progress,
-  .wb-address-caret,
-  .wb-ascii-row-1,
-  .wb-ascii-row-2,
-  .wb-ascii-row-3,
-  .wb-ascii-row-4 { animation: none; }
+  .dc-in, .dc-rise, .dc-dr { animation: none; opacity: 1; transform: none; stroke-dashoffset: 0; }
+  .dc-l { cursor: default; }
+  .dc-dot::after { animation: none; }
+  .dc-link-item, .dc-link-item::after,
+  [data-testid="stMetric"],
   [data-testid="stButton"] button,
   [data-testid="stDownloadButton"] button,
-  [data-testid="stFormSubmitButton"] button,
-  [data-testid="stLinkButton"] a,
-  [data-testid="stMetric"],
-  [data-testid="stExpander"] details,
-  .wb-steps li { transition: none; }
+  [data-testid="stFormSubmitButton"] button { transition: none; }
 }
 
 /* ── Print Readability Override ──────────────────────────────────── */
 @media print {
-  #wb-ascii-stream-canvas,
-  .wb-ascii-ribbon,
-  .wb-chrome-progress { display: none !important; }
-  .stApp {
-    background: #ffffff !important;
-    background-image: none !important;
-    color: #111827 !important;
-  }
-  [data-testid="stMainBlockContainer"] {
-    max-width: none;
-    margin: 0;
-    padding: 0;
+  #dc-mosaic-sky { display: none !important; }
+  .stApp { background: #ffffff !important; color: #111827 !important; }
+  [data-testid="stMainBlockContainer"] { max-width: none; padding: 0; }
+  .wb-hero.dc-root, .st-key-wb-downloads, .st-key-wb-results, .st-key-wb-panel, [data-testid="stMetric"] {
     background: #ffffff !important;
     backdrop-filter: none !important;
-    border: none !important;
-    box-shadow: none !important;
-  }
-  .wb-hero, .st-key-wb-downloads, .st-key-wb-results, .st-key-wb-panel, [data-testid="stMetric"] {
-    background: #ffffff !important;
     color: #111827 !important;
     border-color: #d1d5db !important;
     box-shadow: none !important;
   }
-  .wb-hero h1 {
-    background: none !important;
-    -webkit-background-clip: border-box !important;
-    background-clip: border-box !important;
-    color: #111827 !important;
-  }
-  .wb-hero p, [data-testid="stMarkdownContainer"] p, [data-testid="stCaptionContainer"] {
+  .dc-svg { stroke: #111827 !important; filter: none !important; }
+  .dc-svg path[stroke="#08080a"] { stroke: #ffffff !important; }
+  .dc-val, .dc-h, .dc-sub, .dc-time, .dc-avail,
+  [data-testid="stMarkdownContainer"] p, [data-testid="stCaptionContainer"] {
     color: #374151 !important;
-    text-shadow: none !important;
   }
 }
 </style>
 """
 
-# Fixed local decorative backdrop inspired by React Bits Pro "ASCII Stream":
-# streams of glyphs flowing along undulating funnel ribbons of light (#5227FF -> #FF9FFC).
-# Contains zero user/company/document input and mounts a single idempotent canvas.
-_ASCII_STREAM_SCRIPT = """
+# Fixed local script combining:
+# 1) MosaicPromptTemplate WebGL Sky (mosaic -> prism -> waves, re-tiling on scroll + pointer light)
+# 2) MarkerWordmarkFooter damped-spring physics for "Deep Check" + pointer sheen + live clock
+# Zero user/company/document data enters this script; singleton guards prevent duplicate mounts on rerun.
+_DEEPCHECK_MOSAIC_SCRIPT = """
 <script>
 (() => {
-  if (document.getElementById('wb-ascii-stream-canvas')) return;
-  const host = document.querySelector('.stApp') || document.body;
-  if (!host) return;
-  const canvas = document.createElement('canvas');
-  canvas.id = 'wb-ascii-stream-canvas';
-  canvas.setAttribute('aria-hidden', 'true');
-  host.insertBefore(canvas, host.firstChild);
+  /* ── 1. Living WebGL Mosaic Sky (idempotent singleton) ── */
+  function mountMosaicSky() {
+    if (document.getElementById('dc-mosaic-sky')) return;
+    const host = document.querySelector('.stApp') || document.body;
+    if (!host) return;
+    const sky = document.createElement('div');
+    sky.id = 'dc-mosaic-sky';
+    sky.setAttribute('aria-hidden', 'true');
+    const grain = document.createElement('div');
+    grain.className = 'dc-sky-grain';
+    const canvas = document.createElement('canvas');
+    sky.appendChild(canvas);
+    sky.appendChild(grain);
+    host.insertBefore(sky, host.firstChild);
 
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+    const gl = canvas.getContext('webgl', { antialias: false, premultipliedAlpha: false, powerPreference: 'low-power' });
+    if (!gl) { canvas.remove(); return; }
 
-  const glyphs = ' .:-=+*#%@01/\\|:+=';
-  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let width = 0;
-  let height = 0;
-  let dpr = 1;
-  let cols = 0;
-  let rows = 0;
-  const cellW = 16;
-  const cellH = 20;
+    const VERT = 'attribute vec2 aPos;void main(){gl_Position=vec4(aPos,0.0,1.0);}';
+    const FRAG = `precision highp float;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uMix;
+uniform vec2 uPtr;
+uniform float uPtrOn;
+uniform vec3 uAccent;
 
-  function resize() {
-    width = window.innerWidth || 1280;
-    height = window.innerHeight || 800;
-    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    cols = Math.ceil(width / cellW) + 2;
-    rows = Math.ceil(height / cellH) + 2;
+float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p){ float v = 0.0; float a = 0.5; for (int i = 0; i < 4; i++){ v += a * noise(p); p = p * 2.03 + 17.0; a *= 0.5; } return v; }
+vec3 spectrum(float x){ return 0.5 + 0.5 * cos(6.28318 * (x + vec3(0.0, 0.33, 0.67))); }
+
+vec3 mosaic(vec2 frag){
+  float cell = max(uRes.y / 30.0, 9.0);
+  vec2 id = floor(frag / cell);
+  vec2 f = fract(frag / cell);
+  vec2 p = (id + 0.5) * cell / uRes.y;
+  float ax = uRes.x / uRes.y;
+  float t = uTime * 0.07;
+  vec2 l1 = vec2(ax * 0.5 + 0.38 * sin(t * 2.1), 0.56 + 0.14 * cos(t * 1.7));
+  vec2 l2 = vec2(ax * 0.5 - 0.55 * cos(t * 1.3), 0.2 + 0.1 * sin(t * 2.3));
+  vec2 l3 = vec2(ax * 0.5 + 0.62 * cos(t * 0.9 + 2.0), 0.86 + 0.08 * sin(t * 1.1));
+  float L = 0.62 * exp(-2.6 * dot(p - l1, p - l1)) + 0.42 * exp(-3.8 * dot(p - l2, p - l2)) + 0.3 * exp(-5.0 * dot(p - l3, p - l3));
+  L += uPtrOn * 0.5 * exp(-14.0 * dot(p - uPtr, p - uPtr));
+  float n = fbm(p * 3.0 + vec2(t * 1.6, -t * 1.1));
+  L *= 0.45 + n;
+  float h = hash(id);
+  L *= 0.8 + 0.28 * sin(uTime * (0.5 + h * 1.4) + h * 40.0);
+  L = clamp(L, 0.0, 1.0);
+  L = floor(L * 8.0 + h * 0.6) / 8.0;
+  vec2 q = abs(f - 0.5);
+  float tile = smoothstep(0.47, 0.41, max(q.x, q.y));
+  vec3 cool = vec3(0.60, 0.70, 0.86);
+  vec3 warm = vec3(0.96, 0.88, 0.78);
+  vec3 col = mix(cool, warm, smoothstep(0.25, 0.75, n)) * L * 0.6;
+  col = mix(col, uAccent * L * 0.75, 0.22 * L);
+  col *= tile * (0.82 + 0.36 * f.y);
+  return col + vec3(0.010, 0.010, 0.014);
+}
+
+vec3 prism(vec2 frag){
+  vec2 p = frag / uRes.y;
+  float t = uTime * 0.05;
+  vec3 col = mix(vec3(0.06, 0.08, 0.13), vec3(0.17, 0.22, 0.31), smoothstep(-0.2, 1.3, p.y + p.x * 0.15));
+  float d = dot(p, normalize(vec2(1.0, -0.58)));
+  float warp = fbm(vec2(d * 1.2 - t, p.y * 0.8 + t)) * 0.7;
+  float bands = d * 2.6 + warp - t * 1.6;
+  float s = fract(bands);
+  float facet = smoothstep(0.0, 0.03, s) * (1.0 - smoothstep(0.03, 0.6, s));
+  vec3 spec = spectrum(bands * 0.31 + p.y * 0.25 + t * 0.5);
+  float beam = exp(-pow((d - (0.55 + 0.35 * sin(t * 2.0))) * 2.4, 2.0));
+  col += spec * facet * (0.09 + 0.3 * beam);
+  col += spec * beam * 0.06;
+  float glint = pow(max(0.0, 1.0 - abs(s - 0.02) * 30.0), 3.0) * beam;
+  col += vec3(0.9, 0.95, 1.0) * glint * 0.22;
+  col += uAccent * 0.03;
+  return col;
+}
+
+vec3 waves(vec2 frag){
+  vec2 p = frag / uRes.y;
+  float t = uTime * 0.11;
+  vec3 col = mix(vec3(0.07, 0.04, 0.08), vec3(0.20, 0.11, 0.19), smoothstep(0.0, 1.1, p.y));
+  for (int i = 0; i < 5; i++){
+    float fi = float(i);
+    float y = 0.52 + (fi - 2.0) * 0.055
+      + 0.16 * sin(p.x * (1.5 + fi * 0.3) + t * (1.0 + fi * 0.22) + fi * 1.7)
+      + 0.05 * sin(p.x * 3.7 - t * 1.4 + fi * 2.3);
+    float dist = abs(p.y - y);
+    vec3 c = spectrum(fi * 0.16 + p.x * 0.12 - t * 0.25);
+    col += c * (exp(-dist * 42.0) * 0.28 + exp(-dist * 7.0) * 0.05);
   }
-  resize();
-  let resizeTimer = null;
-  window.addEventListener('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { resize(); if (reduceMotion) draw(0); }, 160);
-  });
+  col *= 0.88 + 0.24 * fbm(p * 2.2 + t);
+  return col;
+}
 
-  function lerp(a, b, t) { return a + (b - a) * t; }
-  function ribbonColor(t, alpha) {
-    const c = Math.max(0, Math.min(1, t));
-    let r, g, b;
-    if (c < 0.52) {
-      const k = c / 0.52;
-      r = Math.round(lerp(82, 181, k));
-      g = Math.round(lerp(39, 80, k));
-      b = Math.round(lerp(255, 250, k));
-    } else {
-      const k = (c - 0.52) / 0.48;
-      r = Math.round(lerp(181, 255, k));
-      g = Math.round(lerp(80, 159, k));
-      b = Math.round(lerp(250, 252, k));
+void main(){
+  vec2 frag = gl_FragCoord.xy;
+  float m = clamp(uMix, 0.0, 2.0);
+  vec3 a; vec3 b = vec3(0.0); float k;
+  if (m < 1.0) { k = m; a = mosaic(frag); if (k > 0.001) b = prism(frag); }
+  else { k = m - 1.0; a = prism(frag); if (k > 0.001) b = waves(frag); }
+  float cell = max(uRes.y / 30.0, 9.0);
+  float thr = hash(floor(frag / cell) + 7.0) * 0.65 + (frag.y / uRes.y) * 0.35;
+  float w = smoothstep(thr - 0.06, thr + 0.06, k * 1.12 - 0.06);
+  vec3 col = mix(a, b, w);
+  vec2 uv = frag / uRes;
+  float vig = smoothstep(1.25, 0.25, length((uv - 0.5) * vec2(1.0, 1.15)));
+  col *= 0.55 + 0.45 * vig;
+  col += (hash(frag + fract(uTime)) - 0.5) / 255.0;
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      if (!sh) return null;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { gl.deleteShader(sh); return null; }
+      return sh;
     }
-    return `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+    const vs = compile(gl.VERTEX_SHADER, VERT);
+    const fs = compile(gl.FRAGMENT_SHADER, FRAG);
+    const prog = gl.createProgram();
+    if (!vs || !fs || !prog) { canvas.remove(); return; }
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { canvas.remove(); return; }
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    const U = {
+      res: gl.getUniformLocation(prog, 'uRes'),
+      time: gl.getUniformLocation(prog, 'uTime'),
+      mix: gl.getUniformLocation(prog, 'uMix'),
+      ptr: gl.getUniformLocation(prog, 'uPtr'),
+      ptrOn: gl.getUniformLocation(prog, 'uPtrOn'),
+      accent: gl.getUniformLocation(prog, 'uAccent'),
+    };
+    gl.uniform3f(U.accent, 0.55, 0.78, 1.0);
+
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const state = { ptr: [0.5, 0.5], ptrOn: 0, mix: 0, dirty: true };
+    let w = 0, h = 0;
+
+    function resize() {
+      const r = sky.getBoundingClientRect();
+      const scale = Math.min(window.devicePixelRatio || 1, 1.5) * 0.75;
+      w = Math.max(1, Math.round(r.width * scale));
+      h = Math.max(1, Math.round(r.height * scale));
+      canvas.width = w;
+      canvas.height = h;
+      gl.viewport(0, 0, w, h);
+      state.dirty = true;
+    }
+    resize();
+    new ResizeObserver(resize).observe(sky);
+
+    function readScrollMix() {
+      const main = document.querySelector('[data-testid="stAppViewContainer"]') || document.documentElement;
+      const top = main.scrollTop || window.scrollY || 0;
+      const maxScroll = Math.max(1, (main.scrollHeight || document.documentElement.scrollHeight) - window.innerHeight);
+      state.mix = Math.min(2.0, Math.max(0.0, (top / maxScroll) * 2.0));
+      state.dirty = true;
+    }
+    window.addEventListener('scroll', readScrollMix, { passive: true });
+    const scroller = document.querySelector('[data-testid="stAppViewContainer"]');
+    if (scroller) scroller.addEventListener('scroll', readScrollMix, { passive: true });
+
+    window.addEventListener('pointermove', (e) => {
+      const r = sky.getBoundingClientRect();
+      state.ptr = [(e.clientX - r.left) / Math.max(1, r.height), (r.bottom - e.clientY) / Math.max(1, r.height)];
+      state.ptrOn = 1;
+    }, { passive: true });
+    window.addEventListener('pointerleave', () => { state.ptrOn = 0; }, { passive: true });
+
+    const t0 = performance.now();
+    let ptrOn = 0;
+    let smoothMix = 0;
+    function frame(now) {
+      requestAnimationFrame(frame);
+      if (document.hidden) return;
+      if (reduce && !state.dirty) return;
+      state.dirty = false;
+      ptrOn += (state.ptrOn - ptrOn) * 0.08;
+      smoothMix += (state.mix - smoothMix) * 0.10;
+      gl.uniform2f(U.res, w, h);
+      gl.uniform1f(U.time, reduce ? 12.0 : (now - t0) / 1000);
+      gl.uniform1f(U.mix, reduce ? state.mix : smoothMix);
+      gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1]);
+      gl.uniform1f(U.ptrOn, reduce ? 0 : ptrOn);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    requestAnimationFrame(frame);
   }
 
-  function draw(now) {
-    ctx.clearRect(0, 0, width, height);
-    const t = now * 0.00055;
+  /* ── 2. Deep Check Marker Wordmark Physics + Clock + Sheen ── */
+  const SPRING_K = 70;
+  const SPRING_C = 2 * Math.sqrt(SPRING_K) * 0.62;
+  function springStep(s, target, k, c, dt) {
+    const a = k * (target - s.p) - c * s.v;
+    s.v += a * dt;
+    s.p += s.v * dt;
+  }
 
-    // Two undulating light ribbons in a subtle funnel geometry
-    const ribbons = [
-      { yBase: height * 0.22, amp: height * 0.11, freq: 2.4, phase: 0.4, spread: 74, dir: 1 },
-      { yBase: height * 0.78, amp: height * 0.10, freq: 2.1, phase: 2.3, spread: 68, dir: -1 },
-    ];
+  function bindWordmark() {
+    const root = document.getElementById('dc-wordmark-root');
+    const svg = document.getElementById('dc-wordmark-svg');
+    if (!root || !svg || root.dataset.dcBound === '1') return;
+    root.dataset.dcBound = '1';
 
-    ctx.font = '600 12px "JetBrains Mono", "Cascadia Code", Consolas, monospace';
-    ctx.textBaseline = 'middle';
-
-    for (const rb of ribbons) {
-      // Soft ambient ribbon glow band
-      const grad = ctx.createLinearGradient(0, rb.yBase - rb.spread, width, rb.yBase + rb.spread);
-      grad.addColorStop(0.0, 'rgba(82, 39, 255, 0)');
-      grad.addColorStop(0.25, 'rgba(82, 39, 255, 0.12)');
-      grad.addColorStop(0.55, 'rgba(181, 80, 250, 0.14)');
-      grad.addColorStop(0.82, 'rgba(255, 159, 252, 0.10)');
-      grad.addColorStop(1.0, 'rgba(255, 159, 252, 0)');
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = rb.spread * 0.75;
-      ctx.beginPath();
-      for (let x = 0; x <= width; x += 48) {
-        const nx = x / Math.max(width, 1);
-        const y = rb.yBase + Math.sin(nx * Math.PI * rb.freq + t * 1.15 * rb.dir + rb.phase) * rb.amp;
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-
-    for (let c = 0; c < cols; c++) {
-      const x = c * cellW;
-      const nx = x / Math.max(width, 1);
-      // Funnel pinch near horizontal center, opening outward along edges
-      const funnel = 0.55 + Math.abs(nx - 0.5) * 1.15;
-      for (let r = 0; r < rows; r++) {
-        const y = r * cellH;
-        let energy = 0;
-        let tint = nx;
-        for (const rb of ribbons) {
-          const centerY = rb.yBase + Math.sin(nx * Math.PI * rb.freq + t * 1.15 * rb.dir + rb.phase) * rb.amp;
-          const dist = Math.abs(y - centerY) / (rb.spread * funnel);
-          if (dist < 1.0) {
-            const local = Math.pow(1 - dist, 1.85);
-            if (local > energy) {
-              energy = local;
-              tint = (nx * 0.85 + 0.15 * Math.sin(t + r * 0.2));
-            }
-          }
+    const clockEl = root.querySelector('[data-dc-clock]');
+    if (clockEl) {
+      const updateClock = () => {
+        try {
+          const fmt = new Intl.DateTimeFormat('en-GB', {
+            hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai',
+          }).format(new Date());
+          clockEl.textContent = fmt + ' CST';
+        } catch (e) {
+          clockEl.textContent = 'LIVE CST';
         }
-        if (energy < 0.14) continue;
-        const flow = Math.floor(c * 0.65 - now * 0.0085 + r * 1.7 + Math.sin(c * 0.3 + t) * 2.2);
-        const idx = Math.abs(Math.floor(energy * (glyphs.length - 1)) + (flow % 3)) % glyphs.length;
-        const ch = glyphs[idx];
-        if (ch === ' ') continue;
-        ctx.fillStyle = ribbonColor(tint, Math.min(0.72, energy * 0.78));
-        ctx.fillText(ch, x, y);
+      };
+      updateClock();
+      if (window.__dcClockTimer) clearInterval(window.__dcClockTimer);
+      window.__dcClockTimer = setInterval(updateClock, 15000);
+    }
+
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+    const letterNodes = Array.from(svg.querySelectorAll('.dc-l'));
+    const letters = letterNodes.map((g) => ({
+      g,
+      cx: Number(g.getAttribute('data-cx') || 0),
+      cy: Number(g.getAttribute('data-cy') || 0),
+    }));
+    const springs = letters.map(() => ({
+      x: { p: 0, v: 0 },
+      y: { p: 0, v: 0 },
+      r: { p: 0, v: 0 },
+    }));
+
+    const pointer = { x: 0, y: 0, active: false };
+    const kick = { x: 0, y: 0, power: 0, at: 0 };
+    const drag = { i: -1, gx: 0, gy: 0 };
+    let raf = 0;
+    let last = 0;
+
+    function toSvg(clientX, clientY) {
+      const m = svg.getScreenCTM && svg.getScreenCTM();
+      if (!m) return null;
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      return pt.matrixTransform(m.inverse());
+    }
+
+    function frame(now) {
+      if (!document.body.contains(root)) { raf = 0; return; }
+      const dt = Math.min(0.033, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      let busy = false;
+      const kickAge = (now - kick.at) / 1000;
+
+      for (let i = 0; i < letters.length; i++) {
+        const l = letters[i];
+        const s = springs[i];
+        let tx = 0, ty = 0, tr = 0, k = SPRING_K, c = SPRING_C;
+        if (drag.i === i) {
+          tx = Math.max(-320, Math.min(320, pointer.x - drag.gx));
+          ty = Math.max(-240, Math.min(200, pointer.y - drag.gy));
+          tr = Math.max(-22, Math.min(22, s.x.v * 0.03));
+          k = 210;
+          c = 2 * Math.sqrt(k) * 0.9;
+        } else if (pointer.active && drag.i < 0) {
+          const dx = pointer.x - l.cx;
+          const dy = pointer.y - l.cy;
+          const f = Math.exp(-(dx * dx + dy * dy) / (2 * 230 * 230));
+          tr = Math.max(-1, Math.min(1, dx / 260)) * f * 9;
+          tx = Math.max(-1, Math.min(1, dx / 260)) * f * 14;
+          ty = -f * 20;
+        }
+        if (kick.power > 0 && kickAge < 0.05) {
+          const dx = l.cx - kick.x;
+          const dy = l.cy - kick.y;
+          const f = Math.exp(-(dx * dx + dy * dy) / (2 * 200 * 200));
+          s.y.v += 520 * f * kick.power;
+          s.r.v += (dx >= 0 ? 1 : -1) * 260 * f * kick.power;
+        }
+        springStep(s.x, tx, k, c, dt);
+        springStep(s.y, ty, k, c, dt);
+        springStep(s.r, tr, k * 0.8, c * 0.9, dt);
+        l.g.style.transform =
+          'translate(' + s.x.p.toFixed(2) + 'px,' + s.y.p.toFixed(2) + 'px) rotate(' + s.r.p.toFixed(2) + 'deg)';
+        if (
+          Math.abs(s.x.p) + Math.abs(s.y.p) + Math.abs(s.r.p) +
+          Math.abs(s.x.v) + Math.abs(s.y.v) + Math.abs(s.r.v) > 0.02
+        ) {
+          busy = true;
+        }
       }
+      kick.power = 0;
+      raf = busy || pointer.active || drag.i >= 0 ? requestAnimationFrame(frame) : 0;
     }
+
+    function wake() {
+      if ((reduce && reduce.matches) || raf) return;
+      last = performance.now();
+      raf = requestAnimationFrame(frame);
+    }
+
+    root.addEventListener('pointermove', (e) => {
+      const rect = root.getBoundingClientRect();
+      root.style.setProperty('--mx', ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100 + '%');
+      root.style.setProperty('--my', ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100 + '%');
+      const p = toSvg(e.clientX, e.clientY);
+      if (!p) return;
+      pointer.x = p.x;
+      pointer.y = p.y;
+      pointer.active = true;
+      wake();
+    });
+    root.addEventListener('pointerleave', () => { pointer.active = false; wake(); });
+    root.addEventListener('pointerdown', (e) => {
+      const p = toSvg(e.clientX, e.clientY);
+      if (!p || (reduce && reduce.matches) || e.button > 0) return;
+      const target = e.target;
+      const hit = target && target.closest ? target.closest('[data-i]') : null;
+      pointer.x = p.x;
+      pointer.y = p.y;
+      pointer.active = true;
+      if (hit) {
+        const i = Number(hit.getAttribute('data-i'));
+        const s = springs[i];
+        if (!s) return;
+        drag.i = i;
+        drag.gx = p.x - s.x.p;
+        drag.gy = p.y - s.y.p;
+        root.setAttribute('data-drag', '');
+        try { root.setPointerCapture(e.pointerId); } catch (err) {}
+        e.preventDefault();
+      } else if (target && target.closest && target.closest('.dc-stage')) {
+        kick.x = p.x;
+        kick.y = p.y;
+        kick.power = 1;
+        kick.at = performance.now();
+      }
+      wake();
+    });
+    const endDrag = () => {
+      if (drag.i < 0) return;
+      drag.i = -1;
+      drag.gx = 0;
+      drag.gy = 0;
+      root.removeAttribute('data-drag');
+      wake();
+    };
+    root.addEventListener('pointerup', endDrag);
+    root.addEventListener('pointercancel', endDrag);
   }
 
-  if (reduceMotion) {
-    draw(0);
-    return;
-  }
-
-  let lastFrame = 0;
-  function tick(now) {
-    if (!document.hidden && now - lastFrame >= 42) {
-      lastFrame = now;
-      draw(now);
-    }
-    requestAnimationFrame(tick);
-  }
-  requestAnimationFrame(tick);
+  mountMosaicSky();
+  bindWordmark();
+  requestAnimationFrame(() => { mountMosaicSky(); bindWordmark(); });
 })();
 </script>
 """
 
-_ASCII_TRACK_1 = (
-    "· : - = + * # % @  VIEWPOINT // SOURCE-BACKED // EVIDENCE // FILING // DELTA // "
-)
-_ASCII_TRACK_2 = (
-    ":: == ++ ** ## %% @@  FINANCIAL // RESEARCH // SYNTHESIS // AUDIT // TRACE // "
-)
-_ASCII_TRACK_3 = (
-    ". . : - = + * # @  01 10 // VERIFIED // CITATION // GROUNDING // ARCHIVE // "
-)
-_ASCII_TRACK_4 = (
-    "- - = + * # % @ :  RIBBON // STREAM // PERIOD // METRIC // CLAIM // REPORT // "
-)
-
 STEPS = ("选择分析与公司", "准备并选定资料", "开始分析", "结果、复核与报告")
-_VIEW_ROUTES = {
-    "新建分析": "workspace",
-    "查询结果": "archive/results",
-    "报告下载与打印": "archive/reports",
-}
-_MODE_SLUGS = {
-    "financial": "financial",
-    "research": "research",
-    "comprehensive": "comprehensive",
-}
-_MODE_BADGES = {
-    "financial": "FINANCIAL · VERIFIED",
-    "research": "RESEARCH · VERIFIED",
-    "comprehensive": "SYNTHESIS · VERIFIED",
+_MODE_LABELS = {
+    "financial": "财报分析 · FINANCIAL",
+    "research": "研报分析 · RESEARCH",
+    "comprehensive": "综合分析 · SYNTHESIS",
 }
 
 
 def apply_workbench_style() -> None:
     """Apply once near the page root, after ``st.set_page_config``."""
     st.markdown(WORKBENCH_CSS, unsafe_allow_html=True)
-    st.html(_ASCII_STREAM_SCRIPT, unsafe_allow_javascript=True)
-
-
-def _active_route(
-    company: Mapping[str, object] | None = None,
-    *,
-    view: str | None = None,
-    mode: str | None = None,
-) -> tuple[str, str]:
-    """Build a display-only Browser Window address path and status badge."""
-    active_view = view if view is not None else st.session_state.get("workflow-view")
-    active_mode = mode if mode is not None else st.session_state.get("workflow-mode")
-    base = _VIEW_ROUTES.get(str(active_view or ""), "workspace")
-    mode_slug = _MODE_SLUGS.get(str(active_mode or ""), "")
-    segments = ["viewpoint.local", base]
-    if base == "workspace" and mode_slug:
-        segments.append(mode_slug)
-    if company:
-        identifier = str(company.get("code") or company.get("short_name") or company.get("name") or "").strip()
-        if identifier:
-            segments.append(identifier)
-    badge = _MODE_BADGES.get(mode_slug, "LOCAL · VERIFIED")
-    return "/".join(segments), badge
-
-
-def _ascii_ribbon_markup() -> str:
-    """Pure CSS + SVG ASCII Stream ribbon layer inside the Browser Window hero."""
-    svg = (
-        '<svg class="wb-ascii-ribbon-svg" viewBox="0 0 1200 220" preserveAspectRatio="none" '
-        'xmlns="http://www.w3.org/2000/svg">'
-        '<defs>'
-        '<linearGradient id="wb-ribbon-grad-a" x1="0%" y1="0%" x2="100%" y2="0%">'
-        '<stop offset="0%" stop-color="#5227ff" stop-opacity="0"/>'
-        '<stop offset="28%" stop-color="#5227ff" stop-opacity="0.34"/>'
-        '<stop offset="60%" stop-color="#b550fa" stop-opacity="0.28"/>'
-        '<stop offset="86%" stop-color="#ff9ffc" stop-opacity="0.22"/>'
-        '<stop offset="100%" stop-color="#ff9ffc" stop-opacity="0"/>'
-        '</linearGradient>'
-        '<linearGradient id="wb-ribbon-grad-b" x1="0%" y1="0%" x2="100%" y2="0%">'
-        '<stop offset="0%" stop-color="#ff9ffc" stop-opacity="0"/>'
-        '<stop offset="32%" stop-color="#b550fa" stop-opacity="0.24"/>'
-        '<stop offset="72%" stop-color="#5227ff" stop-opacity="0.30"/>'
-        '<stop offset="100%" stop-color="#5227ff" stop-opacity="0"/>'
-        '</linearGradient>'
-        '<filter id="wb-ribbon-blur"><feGaussianBlur stdDeviation="16"/></filter>'
-        '</defs>'
-        '<path d="M-40,165 C220,55 460,185 760,92 C940,36 1080,82 1240,38" '
-        'fill="none" stroke="url(#wb-ribbon-grad-a)" stroke-width="58" filter="url(#wb-ribbon-blur)"/>'
-        '<path d="M-40,56 C240,145 520,38 820,128 C990,178 1110,124 1240,152" '
-        'fill="none" stroke="url(#wb-ribbon-grad-b)" stroke-width="44" filter="url(#wb-ribbon-blur)"/>'
-        '</svg>'
-    )
-    rows = (
-        f'<div class="wb-ascii-row wb-ascii-row-1"><span>{_ASCII_TRACK_1 * 2}</span></div>'
-        f'<div class="wb-ascii-row wb-ascii-row-2"><span>{_ASCII_TRACK_2 * 2}</span></div>'
-        f'<div class="wb-ascii-row wb-ascii-row-3"><span>{_ASCII_TRACK_3 * 2}</span></div>'
-        f'<div class="wb-ascii-row wb-ascii-row-4"><span>{_ASCII_TRACK_4 * 2}</span></div>'
-    )
-    return (
-        '<div class="wb-ascii-ribbon" aria-hidden="true">'
-        + svg
-        + '<div class="wb-ascii-streams">'
-        + rows
-        + '</div></div>'
-    )
+    st.html(_DEEPCHECK_MOSAIC_SCRIPT, unsafe_allow_javascript=True)
 
 
 def _hero_markup(
@@ -1040,55 +1251,46 @@ def _hero_markup(
     view: str | None = None,
     mode: str | None = None,
 ) -> str:
-    route_path, badge_label = _active_route(company, view=view, mode=mode)
+    active_view = str(view if view is not None else (st.session_state.get("workflow-view") or "新建分析"))
+    active_mode = str(mode if mode is not None else (st.session_state.get("workflow-mode") or "financial"))
+    mode_label = _MODE_LABELS.get(active_mode, "财报分析 · FINANCIAL")
+
     if company:
-        label = str(company.get("short_name") or company.get("name") or "目标公司")
-        details = " · ".join(str(company[k]) for k in ("code", "exchange") if company.get(k))
-        meta = (
-            f'<div class="wb-hero-meta"><span>当前研究对象</span><strong>{escape(label)}</strong>'
-            + (f'<span class="wb-hero-meta-sub">{escape(details)}</span>' if details else "")
-            + "</div>"
-        )
+        company_name = str(company.get("short_name") or company.get("name") or "目标公司")
+        company_details = " · ".join(str(company[k]) for k in ("code", "exchange") if company.get(k))
     else:
-        meta = (
-            '<div class="wb-hero-meta"><span>研究工作流</span>'
-            '<strong>分析 · 复核 · 留档</strong>'
-            '<span class="wb-hero-meta-sub">SOURCE-BACKED ARCHIVE</span></div>'
-        )
-    chrome = (
-        '<div class="wb-chrome" aria-hidden="true">'
-        '<div class="wb-chrome-left">'
-        '<div class="wb-traffic-lights">'
-        '<span class="wb-dot wb-dot-close"></span>'
-        '<span class="wb-dot wb-dot-min"></span>'
-        '<span class="wb-dot wb-dot-max"></span>'
-        '</div>'
-        '<div class="wb-chrome-nav"><span>‹</span><span>›</span><span>↻</span></div>'
-        '</div>'
-        '<div class="wb-address-bar">'
-        '<span class="wb-address-lock">'
-        '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-        'stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">'
-        '<rect x="3" y="11" width="18" height="11" rx="2"></rect>'
-        '<path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></span>'
-        '<span class="wb-address-scheme">https://</span>'
-        f'<span class="wb-address-path">{escape(route_path)}</span>'
-        '<span class="wb-address-caret"></span>'
-        '</div>'
-        f'<div class="wb-chrome-badge"><span class="wb-chrome-pulse"></span><span>{escape(badge_label)}</span></div>'
-        '</div>'
-        '<div class="wb-chrome-progress" aria-hidden="true"></div>'
-    )
+        company_name = "观点变迁 · 投研工作台"
+        company_details = "从原始资料到研究结论，让每一次判断有据可查"
+
+    wordmark = _wordmark_svg_markup("Deep Check")
     return (
-        '<section class="wb-hero" aria-label="投研工作台">'
-        + chrome
-        + '<div class="wb-hero-body">'
-        + _ascii_ribbon_markup()
-        + '<div class="wb-hero-copy"><div class="wb-eyebrow">EVIDENCE-BASED RESEARCH</div>'
-        '<h1>观点变迁 · 投研工作台</h1>'
-        '<p>从原始资料到研究结论，让每一次判断有据可查。</p></div>'
-        + meta
-        + '</div></section>'
+        '<section class="wb-hero dc-root dc-on" id="dc-wordmark-root" aria-label="Deep Check 投研工作台">'
+        f'<div class="dc-stage">{wordmark}</div>'
+        '<div class="dc-cols">'
+        '<div class="dc-rise" style="--i:0">'
+        '<p class="dc-h">Research Target</p>'
+        f'<p class="dc-val">{escape(company_name)}</p>'
+        + (f'<p class="dc-sub">{escape(company_details)}</p>' if company_details else "")
+        + "</div>"
+        '<div class="dc-rise" style="--i:1">'
+        '<p class="dc-h">Active Scope</p>'
+        '<ul class="dc-list">'
+        f'<li><span class="dc-link-item">{escape(active_view)}</span></li>'
+        f'<li><span class="dc-link-item">{escape(mode_label)}</span></li>'
+        "</ul></div>"
+        '<div class="dc-rise" style="--i:2">'
+        '<p class="dc-h">Discipline</p>'
+        '<ul class="dc-list">'
+        '<li><span class="dc-link-item">原格核对 · 留档可溯</span></li>'
+        '<li><span class="dc-link-item">未再提及不等于撤回</span></li>'
+        "</ul></div>"
+        '<div class="dc-rise" style="--i:3">'
+        '<p class="dc-h">Workbench Status</p>'
+        '<p class="dc-time" data-dc-clock>LOCAL ARCHIVE</p>'
+        '<p class="dc-avail"><span class="dc-dot" aria-hidden="true"></span><span>Source-backed ready</span></p>'
+        "</div>"
+        "</div>"
+        "</section>"
     )
 
 
@@ -1098,7 +1300,7 @@ def render_hero(
     view: str | None = None,
     mode: str | None = None,
 ) -> None:
-    """Compact browser-window page identity with ASCII Stream ribbons; all text is HTML-escaped."""
+    """Deep Check marker-wordmark hero over liquid glass; all dynamic text is HTML-escaped."""
     st.markdown(_hero_markup(company, view=view, mode=mode), unsafe_allow_html=True)
 
 
@@ -1110,11 +1312,16 @@ def render_steps(active: int | str = 0) -> None:
     items = []
     for index, label in enumerate(STEPS):
         current = ' aria-current="step"' if index == active else ""
-        items.append(f'<li{current}><span class="wb-step-index">{index + 1}</span><span>{label}</span></li>')
+        items.append(f'<li{current}><span class="wb-step-index">{index + 1:02d}</span><span>{label}</span></li>')
     st.markdown('<ol class="wb-steps" aria-label="分析流程">' + "".join(items) + "</ol>", unsafe_allow_html=True)
 
 
 def render_section_heading(title: str, description: str = "") -> None:
-    """Optional section heading for a result or report-download panel."""
+    """Optional section heading with Mosaic kicker pill for result or download panels."""
     detail = f"<p>{escape(description)}</p>" if description else ""
-    st.markdown(f'<div class="wb-section"><h2>{escape(title)}</h2>{detail}</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="wb-section">'
+        '<span class="wb-section-kicker"><i></i>Deep Check</span>'
+        f"<h2>{escape(title)}</h2>{detail}</div>",
+        unsafe_allow_html=True,
+    )

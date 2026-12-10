@@ -635,7 +635,7 @@ def results_page(archive: RunArchive, selected_run=None, scoped_rows=None, manag
 
 
 def main() -> None:
-    st.set_page_config(page_title="观点变迁 · 投研工作台", page_icon="📊", layout="wide")
+    st.set_page_config(page_title="Deep Check · 投研工作台", page_icon="📊", layout="wide")
     from viewpoint_archive.workbench_style import apply_workbench_style, render_hero
     apply_workbench_style()
     render_hero()

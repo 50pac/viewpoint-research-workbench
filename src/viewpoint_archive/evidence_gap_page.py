@@ -14,7 +14,7 @@ import streamlit as st
 from .evidence_gap import REASONS, AtomicClaim, apply_confirmation, decompose_claims
 from .temporal_material_plan import _mentioned_periods
 
-_REASON_COLORS = {"缺材料（可补）": "#fbbf24", "材料本身无此数据": "#94a3b8", "研报表述过模糊": "#c084fc"}
+_REASON_COLORS = {"缺材料（可补）": "#f4c078", "材料本身无此数据": "#9d9da4", "研报表述过模糊": "#a9dcff"}
 
 
 def _percent(value):
@@ -129,7 +129,7 @@ def show_gap_fill(summary, *, key, widget, maximum, origin, store):
             with st.container(border=True):
                 head, tail = st.columns([5, 2])
                 checked = head.checkbox(f"**{item['label']}** · {item['title']}", key=f"{key}-gap-{item['gap_id']}")
-                tail.markdown(f"<div style='text-align:right;font-size:1.05rem;color:var(--wb-amber, #fbbf24)'>"
+                tail.markdown(f"<div style='text-align:right;font-size:1.05rem;color:var(--wb-amber, #f4c078)'>"
                               f"预计多验证 <b>{item['unlock_count']}</b> 条</div>", unsafe_allow_html=True)
                 version = (f" · 本版本公开 {item['available_at']}"
                            if item.get("available_at") and item["available_at"] != item["first_announced_at"] else "")

@@ -27,7 +27,7 @@ def test_visual_layer_preserves_controls_and_escapes_company_text():
     at = AppTest.from_function(page).run()
     assert not at.exception
     assert at.radio(key="workflow-mode").options == ["财报分析", "研报分析", "综合分析"]
-    hero = next(value.value for value in at.markdown if 'class="wb-hero"' in value.value)
+    hero = next(value.value for value in at.markdown if 'class="wb-hero' in value.value)
     assert "<script>" not in hero and "&lt;script&gt;" in hero
     assert at.get("download_button")[0].label == "下载报告"
     assert at.warning[0].value == "原件存在未识别内容"
@@ -37,7 +37,7 @@ def test_visual_layer_preserves_controls_and_escapes_company_text():
     assert at.success[0].value == "已显示本次结果"
 
 
-def test_browser_window_chrome_and_ascii_stream_render_safely():
+def test_deep_check_marker_wordmark_renders_safely():
     def page():
         import streamlit as st
 
@@ -47,22 +47,20 @@ def test_browser_window_chrome_and_ascii_stream_render_safely():
         st.session_state["workflow-view"] = "查询结果"
         st.session_state["workflow-mode"] = "comprehensive"
         apply_workbench_style()
-        render_hero({"name": '<b>测试公司</b>', "code": "000333", "exchange": "深交所"})
+        render_hero({"name": "<b>测试公司</b>", "code": "000333", "exchange": "深交所"})
         with st.container(key="wb-browser-nav"):
             if st.button("新建分析", key="workflow-go-新建分析", type="secondary"):
                 st.session_state["workflow-view"] = "新建分析"
 
     at = AppTest.from_function(page).run()
     assert not at.exception
-    hero = next(value.value for value in at.markdown if 'class="wb-hero"' in value.value)
-    assert 'class="wb-chrome"' in hero
-    assert 'class="wb-address-bar"' in hero
-    assert 'class="wb-chrome-progress"' in hero
-    assert 'class="wb-ascii-ribbon"' in hero
-    assert "viewpoint.local/archive/results/000333" in hero
-    assert "SYNTHESIS · VERIFIED" in hero
+    hero = next(value.value for value in at.markdown if 'class="wb-hero' in value.value)
+    assert 'id="dc-wordmark-svg"' in hero
+    assert 'aria-label="Deep Check"' in hero
+    assert 'class="dc-cols"' in hero
+    assert "综合分析 · SYNTHESIS" in hero
     assert "<b>" not in hero and "&lt;b&gt;" in hero
-    assert any("wb-ascii-stream-canvas" in item.proto.body for item in at.get("html"))
+    assert any("dc-wordmark-root" in item.proto.body and "dc-mosaic-sky" in item.proto.body for item in at.get("html"))
     at.button(key="workflow-go-新建分析").click().run()
     assert not at.exception
     assert at.session_state["workflow-view"] == "新建分析"

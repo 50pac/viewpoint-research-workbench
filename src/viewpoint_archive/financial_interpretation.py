@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date, timedelta
+from datetime import date
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from pathlib import Path
 
@@ -19,7 +19,13 @@ from .financial_applicability import (
     not_applicable,
     resolve_financial_profile,
 )
-from .financial_dimensions import DimensionValue, _calculation_amount, _filing
+from .financial_dimensions import (
+    _JANUARY_OPENING_NOTE,
+    DimensionValue,
+    _calculation_amount,
+    _filing,
+    _matches_balance_point,
+)
 
 METHOD_SOURCES = (
     {"title": "CFA Institute：财务分析技巧", "url": "https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/financial-analysis-techniques"},
@@ -200,13 +206,10 @@ class _Report:
             # February is never a filing endpoint, but explicit month/day matching
             # is retained instead of relabelling FY/Q3 or annualising a quarter.
             end = date(end.year - 1, end.month, end.day)
-        elif side == "begin":
-            start = end = self.start - timedelta(days=1)
-        elif side == "end":
-            start = end = self.end
-        temporal = "instant" if side in {"begin", "end"} else "duration"
-        candidates = [v for v in self.values if v.metric == metric and v.start == start
-                      and v.end == end and v.temporal == temporal]
+        candidates = [v for v in self.values if v.metric == metric and (
+            _matches_balance_point(v, self.start, self.end, side) if side in {"begin", "end"}
+            else v.start == start and v.end == end and v.temporal == "duration"
+        )]
         label = LABELS.get(metric, metric)
         description = {"current": "本期", "prior": "上年同期", "begin": "期初", "end": "期末"}[side] + label
         if metric in self.invalid:
@@ -244,6 +247,8 @@ class _Report:
         return same_disclosure_restated_comparison(values, self.filing_id, self.sha)
 
     def finding(self, key, title, text, meaning, values, calculations, *, changed=False, limitations=()):
+        if any(v.temporal == "instant" and v.end == self.start for v in values):
+            limitations = (*limitations, _JANUARY_OPENING_NOTE)
         observations = list(dict.fromkeys(v.observation_id for v in values))
         evidence, seen = [], set()
         for value in values:

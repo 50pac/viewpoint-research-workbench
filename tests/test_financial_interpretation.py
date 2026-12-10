@@ -18,6 +18,17 @@ def by_key(result):
     return {row["key"]: row for row in result["conclusions"]}
 
 
+def test_interpretation_uses_the_same_printed_opening_balance_as_ratio_calculation(tmp_path):
+    from test_financial_dimensions_annual import result
+
+    data = bundle(result(tmp_path, balance_header=("项目", "2025年12月31日", "2025年1月1日")))
+    frozen = copy.deepcopy(data)
+    finding = by_key(build_financial_interpretation(data))["dupont_relationship"]
+    assert any(value["end"] == "2025-01-01" for value in finding["inputs"])
+    assert finding["status"] == "calculated"
+    assert data == frozen
+
+
 def cash_bridge_rows(**changes):
     rows={"investing_cash_flow":("-130","-120"),"financing_cash_flow":("30","25"),
           "fx_cash_effect":("-5","-3"),"cash_net_change":("15","2")}
@@ -42,6 +53,7 @@ def test_cash_bridge_reconciles_native_rows_and_explains_financing_dependency(tm
 
 def bank_word_cash_bundle(*, cross_table=False):
     from test_financial_bank_statements import SHA, cash_page, profile
+
     from viewpoint_archive._financial_words import _recipe
     from viewpoint_archive.financial_bank_statements import _derive_statement
     from viewpoint_archive.financial_dimensions import DimensionValue, FinancialDimensions

@@ -826,9 +826,23 @@ def _calculation_amount(value):
     return value.amount_cny
 
 
+_JANUARY_OPENING_NOTE = "期初余额采用原表的1月1日列，日期按原文保留。"
+
+
+def _matches_balance_point(value, start, end, side):
+    if value.temporal != "instant":
+        return False
+    if side == "end":
+        return value.end == end
+    return value.end == start - timedelta(days=1) or (
+        value.end == start and value.statement == "balance"
+        and (value.relative_proof or {}).get("version") == "annual-native-v1"
+        and value.relative_proof.get("side") == 1
+    )
+
+
 def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
     start, end = _filing(filing_id)
-    beginning = start - timedelta(days=1)
     # Revalidate instances because model_copy can bypass Pydantic validators.
     validated, invalid = [], []
     for value in values:
@@ -841,17 +855,6 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
                 invalid.append(value.metric)
     output = []
 
-    def matches_balance_point(value, side):
-        if value.temporal != "instant":
-            return False
-        if side == "end":
-            return value.end == end
-        return value.end == beginning or (
-            value.end == start and value.statement == "balance"
-            and (value.relative_proof or {}).get("version") == "annual-native-v1"
-            and value.relative_proof.get("side") == 1
-        )
-
     def run(key, name, requests, formula, unit, operation, limitations=(), positive=(), nonnegative=()):
         chosen, gaps, conflicts = [], [], []
         for metric, side in requests:
@@ -860,7 +863,7 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
                 for v in validated
                 if v.metric == metric
                 and (
-                    matches_balance_point(v, side)
+                    _matches_balance_point(v, start, end, side)
                     if side in {"end", "begin"}
                     else (v.temporal == "duration" and v.start == start and v.end == end)
                 )
@@ -873,7 +876,7 @@ def dimension_results(values, filing_id: str) -> tuple[DimensionResult, ...]:
             else:
                 chosen.append(sorted(candidates, key=lambda v: v.observation_id)[0])
         if any(v.temporal == "instant" and v.end == start for v in chosen):
-            limitations = (*limitations, "期初余额采用原表的1月1日列，日期按原文保留。")
+            limitations = (*limitations, _JANUARY_OPENING_NOTE)
         if chosen and (
             len({(v.pdf_sha256, v.scope, v.currency) for v in chosen}) > 1
             or len({v.adjustment for v in chosen}) > 1

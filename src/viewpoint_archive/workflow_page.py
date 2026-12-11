@@ -781,21 +781,37 @@ def _material_checklist(title, options, *, widget, maximum, by_id, eligible_ids,
     return selected
 
 
-def _show_material_coverage(mode, rows):
-    from .material_coverage import material_coverage
+def _show_material_coverage(mode, rows, *, start_date=None, end_date=None):
+    from .material_coverage import summarize_three_checklists
 
-    st.caption("财报按报告期，研报按可用发布日期所在季度统计。缺期提示当前清单已有期别之间的空档。")
-    filings, reports = material_coverage(rows)
+    st.caption("财报按法定报告期核对初版/更正版与缺期；研报按公开季度、机构及关联事件统计；缺原件清单列出目录已命中但尚未入库的资料。")
+    checklists = summarize_three_checklists(list(rows), start_date=start_date, end_date=end_date)
+    filings, reports, missing = checklists["filings"], checklists["reports"], checklists["missing_originals"]
     if mode != "research":
+        st.markdown("**1. 应有财报与缺期（含初版与更正版）**")
         if filings:
-            st.dataframe(filings, hide_index=True, width="stretch")
+            has_revision = any(row.get("更正版日期") not in ("", "—") for row in filings)
+            display_filings = filings if has_revision else [
+                {k: row[k] for k in ("报告期", "已入库", "已下载待核", "目录待取", "状态")}
+                for row in filings
+            ]
+            st.dataframe(display_filings, hide_index=True, width="stretch")
         else:
             st.caption("当前清单没有已识别报告期的财报。")
     if mode != "financial":
+        st.markdown("**2. 各机构各季度与关联事件研报**")
         if reports:
             st.dataframe(reports, hide_index=True, width="stretch")
         else:
             st.caption("当前清单没有范围内研报。")
+    st.markdown("**3. 已有目录但尚缺原件的资料**")
+    if missing:
+        st.dataframe(
+            [{k: row[k] for k in ("资料类型", "标题", "机构", "目录日期", "来源", "当前状态")} for row in missing],
+            hide_index=True, width="stretch",
+        )
+    else:
+        st.caption("当前日期范围内目录已命中的资料均已入库。")
 
 
 def _select_documents(archive, company, mode, store, key, cutoff=None):

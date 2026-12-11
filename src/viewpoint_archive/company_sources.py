@@ -143,6 +143,7 @@ def link_filing_versions(items):
 class DiscoveryResult:
     candidates: list[Candidate]
     warnings: list[str]
+    resume_state: dict | None = None
 
 
 @dataclass
@@ -378,12 +379,31 @@ def _safe_url(url: str) -> str:
     return url
 
 
+_FILING_CATEGORIES = "category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh"
+_EVENT_ANNOUNCEMENT_CATEGORIES = (
+    "category_yjygjxz_szsh;category_qyfpxzcs_szsh;category_rcjy_szsh;category_zdsx_szsh"
+)
+
+
+def _year_slices(start: date, end: date) -> list[tuple[date, date]]:
+    """Split a multi-year window into inclusive calendar-year ranges (cninfo-disclosure pattern)."""
+    slices: list[tuple[date, date]] = []
+    for year in range(start.year, end.year + 1):
+        left = start if year == start.year else date(year, 1, 1)
+        right = end if year == end.year else date(year, 12, 31)
+        if left <= right:
+            slices.append((left, right))
+    return slices
+
+
 class MaterialDiscovery:
     def __init__(self, cache_dir: Path, *, client: httpx.Client | None = None):
         self.cache_dir, self.client = Path(cache_dir), client
 
     def search(self, company: Company | dict, *, kind: str = "disclosure", start_date: date | None = None,
-               end_date: date | None = None, cutoff: date | None = None, limit: int = 50) -> DiscoveryResult:
+               end_date: date | None = None, cutoff: date | None = None, limit: int = 50,
+               include_announcements: bool = False, by_year: bool = False,
+               resume_from: dict | None = None) -> DiscoveryResult:
         company = _company(company)
         if not re.fullmatch(r"\d{6}", company.code):
             raise SourceLookupError("联网找资料前须选定已匹配股票代码的公司")
@@ -396,8 +416,15 @@ class MaterialDiscovery:
         limit = min(max(int(limit), 1), 200)
         try:
             with _client_context(self.client) as client:
-                result = self._filings(client, company, start, end, limit) if kind == "disclosure" else \
-                    self._reports(client, company, start, end, limit)
+                if kind == "disclosure":
+                    result = self._filings(
+                        client, company, start, end, limit,
+                        include_announcements=include_announcements,
+                        by_year=by_year,
+                        resume_from=resume_from,
+                    )
+                else:
+                    result = self._reports(client, company, start, end, limit, resume_from=resume_from)
         except (httpx.HTTPError, OSError) as exc:
             raise SourceLookupError(f"联网检索失败（{type(exc).__name__}），可稍后重试或上传原件") from exc
         unique = {item.id: item for item in result.candidates}
@@ -414,10 +441,11 @@ class MaterialDiscovery:
                            and Path(records.get(item.id, {}).get("path", "")).is_file()) for item in ordered]
         _write(self.cache_dir / f"candidates-{company.code}-{kind}.json",
                {"fetched_at": datetime.now(timezone.utc).isoformat(), "start": str(start), "end": str(end),
-                "items": [asdict(item) for item in ordered]})
-        return DiscoveryResult(ordered, result.warnings)
+                "items": [asdict(item) for item in ordered], "resume_state": result.resume_state})
+        return DiscoveryResult(ordered, result.warnings, resume_state=result.resume_state)
 
-    def _filings(self, client, company, start, end, limit) -> DiscoveryResult:
+    def _filings(self, client, company, start, end, limit, *, include_announcements: bool = False,
+                 by_year: bool = False, resume_from: dict | None = None) -> DiscoveryResult:
         deadline = time.monotonic() + 45
         if not company.org_id:
             raw = _query_json(client, "POST", SEARCH_URL, data={"keyWord": company.code, "maxNum": 10},
@@ -429,75 +457,129 @@ class MaterialDiscovery:
             if not match:
                 raise SourceLookupError("该股票代码尚未匹配到巨潮公司机构标识")
             company = replace(company, org_id=match.org_id)
-        items, warnings = [], []
-        for page in range(1, 5):
-            data = _query_json(client, "POST", ANNOUNCEMENTS_URL, data={
-                "pageNum": page, "pageSize": 50, "column": "szse", "tabName": "fulltext",
-                "stock": f"{company.code},{company.org_id}", "searchkey": "", "secid": "", "plate": "",
-                "category": "category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh",
-                "trade": "", "seDate": f"{start}~{end}", "sortName": "time", "sortType": "desc",
-                "isHLtitle": "false"}, headers=_HEADERS, deadline=deadline)
-            if not isinstance(data, dict) or "announcements" not in data:
-                raise SourceLookupError("巨潮公告查询格式变化，未当作零结果")
-            rows = data["announcements"]
-            if rows is None and int(data.get("totalAnnouncement", 0)) == 0:
-                break
-            if not isinstance(rows, list):
-                raise SourceLookupError("巨潮公告列表无法读取")
-            for row in rows:
-                if not isinstance(row, dict):
-                    raise SourceLookupError("巨潮公告条目格式变化")
-                source_code = str(row.get("secCode", ""))
-                # BSE migrated to 920xxx codes in 2025. Keep older filings only
-                # when the official issuer identifier AND short name still agree.
-                historical_bse_code = (company.exchange == "北交所" and company.code.startswith("920")
-                                       and bool(re.fullmatch(r"[48]\d{5}", source_code))
-                                       and _clean(row.get("secName")) == company.short_name
-                                       and str(row.get("orgId")) == company.org_id)
-                if ((source_code != company.code and not historical_bse_code)
-                        or str(row.get("orgId")) != company.org_id):
-                    warnings.append("已排除与所选公司代码或机构标识不符的公告")
-                    continue
-                published = _date(row.get("announcementTime"))
-                if not start <= published <= end:
-                    continue
-                title = _clean(row.get("announcementTitle"))
-                identifier, adjunct = str(row.get("announcementId", "")), str(row.get("adjunctUrl", ""))
-                if not identifier or not title:
-                    raise SourceLookupError("公告缺少可追溯的标题或编号")
-                if re.search(r"港股公告|H\s*股(?:公告|年报)|英文|English|\b(?:GDR|ADR)\b|"
-                             r"(?:境外|海外|美国|全球)存托|存托凭证.*(?:境外|海外)", title, re.I):
-                    warnings.append("已排除港股、境外存托或英文披露，避免与目标 A 股财报混合口径")
-                    continue
-                abstract = "摘要" in title
-                url = urljoin("https://static.cninfo.com.cn/", adjunct) if adjunct else ""
-                if url:
-                    _safe_url(url)
-                items.append(Candidate(
-                    f"cninfo:{identifier}", company.id, company.name, company.code, company.exchange,
-                    "disclosure", title, _period(title), str(published), company.name, "巨潮资讯（官方披露）",
-                    f"https://www.cninfo.com.cn/new/disclosure/detail?stockCode={source_code}"
-                    f"&announcementId={identifier}", url, verification=("仅摘要，不能替代完整财报" if abstract
-                    else (f"官方目录历史代码 {source_code}、机构标识与简称匹配；原文待核验"
-                          if historical_bse_code else "官方目录公司代码与机构标识匹配；原文待核验")),
-                    fulltext_available=bool(url) and not abstract, date_basis="巨潮官方公告披露日期（北京时间）",
-                    org_id=company.org_id, short_name=company.short_name, source_code=source_code))
-            if len(items) >= limit or not data.get("hasMore"):
-                break
-        if len(items) > limit or (data.get("hasMore") and (page == 4 or len(items) >= limit)):
-            warnings.append(f"候选最多展示 {limit} 份，请缩小日期范围查找其余资料")
-        return DiscoveryResult(link_filing_versions(items[:limit]), list(dict.fromkeys(warnings)))
+        categories = (
+            f"{_FILING_CATEGORIES};{_EVENT_ANNOUNCEMENT_CATEGORIES}"
+            if include_announcements else _FILING_CATEGORIES
+        )
+        slices = _year_slices(start, end) if by_year else [(start, end)]
+        items: list[Candidate] = []
+        if resume_from and isinstance(resume_from.get("collected"), list):
+            items.extend(_candidate(row) for row in resume_from["collected"])
+        start_slice = int(resume_from.get("slice_index", 0)) if resume_from else 0
+        start_page_first = int(resume_from.get("next_page", 1)) if resume_from else 1
+        warnings: list[str] = []
+        resume_state: dict | None = None
+        has_more_truncated = False
 
-    def _reports(self, client, company, start, end, limit) -> DiscoveryResult:
+        for slice_index, (slice_start, slice_end) in enumerate(slices):
+            if slice_index < start_slice:
+                continue
+            first_page = start_page_first if slice_index == start_slice else 1
+            data: dict = {}
+            page = first_page
+            for page in range(first_page, 5):
+                try:
+                    data = _query_json(client, "POST", ANNOUNCEMENTS_URL, data={
+                        "pageNum": page, "pageSize": 50, "column": "szse", "tabName": "fulltext",
+                        "stock": f"{company.code},{company.org_id}", "searchkey": "", "secid": "", "plate": "",
+                        "category": categories,
+                        "trade": "", "seDate": f"{slice_start}~{slice_end}", "sortName": "time",
+                        "sortType": "desc", "isHLtitle": "false"}, headers=_HEADERS, deadline=deadline)
+                    if not isinstance(data, dict) or "announcements" not in data:
+                        raise SourceLookupError("巨潮公告查询格式变化，未当作零结果")
+                except (SourceLookupError, httpx.HTTPError, OSError) as exc:
+                    if page == 1 and slice_index == 0 and not items:
+                        raise
+                    warnings.append(
+                        f"巨潮 {slice_start}~{slice_end} 第 {page} 页未取到（{type(exc).__name__}），"
+                        "已保留此前候选，可从断点续查。"
+                    )
+                    resume_state = {
+                        "kind": "disclosure",
+                        "slice_index": slice_index,
+                        "next_page": page,
+                        "collected": [asdict(item) for item in items],
+                    }
+                    break
+                rows = data["announcements"]
+                if rows is None and int(data.get("totalAnnouncement", 0)) == 0:
+                    break
+                if not isinstance(rows, list):
+                    raise SourceLookupError("巨潮公告列表无法读取")
+                for row in rows:
+                    if not isinstance(row, dict):
+                        raise SourceLookupError("巨潮公告条目格式变化")
+                    source_code = str(row.get("secCode", ""))
+                    # BSE migrated to 920xxx codes in 2025. Keep older filings only
+                    # when the official issuer identifier AND short name still agree.
+                    historical_bse_code = (company.exchange == "北交所" and company.code.startswith("920")
+                                           and bool(re.fullmatch(r"[48]\d{5}", source_code))
+                                           and _clean(row.get("secName")) == company.short_name
+                                           and str(row.get("orgId")) == company.org_id)
+                    if ((source_code != company.code and not historical_bse_code)
+                            or str(row.get("orgId")) != company.org_id):
+                        warnings.append("已排除与所选公司代码或机构标识不符的公告")
+                        continue
+                    published = _date(row.get("announcementTime"))
+                    if not start <= published <= end:
+                        continue
+                    title = _clean(row.get("announcementTitle"))
+                    identifier, adjunct = str(row.get("announcementId", "")), str(row.get("adjunctUrl", ""))
+                    if not identifier or not title:
+                        raise SourceLookupError("公告缺少可追溯的标题或编号")
+                    if re.search(r"港股公告|H\s*股(?:公告|年报)|英文|English|\b(?:GDR|ADR)\b|"
+                                 r"(?:境外|海外|美国|全球)存托|存托凭证.*(?:境外|海外)", title, re.I):
+                        warnings.append("已排除港股、境外存托或英文披露，避免与目标 A 股财报混合口径")
+                        continue
+                    abstract = "摘要" in title
+                    url = urljoin("https://static.cninfo.com.cn/", adjunct) if adjunct else ""
+                    if url:
+                        _safe_url(url)
+                    period = _period(title)
+                    is_periodic = period != "待原文确认"
+                    source_label = "巨潮资讯（官方披露）" if is_periodic else "巨潮资讯（相关公告）"
+                    items.append(Candidate(
+                        f"cninfo:{identifier}", company.id, company.name, company.code, company.exchange,
+                        "disclosure", title, period if is_periodic else "相关公告", str(published),
+                        company.name, source_label,
+                        f"https://www.cninfo.com.cn/new/disclosure/detail?stockCode={source_code}"
+                        f"&announcementId={identifier}", url, verification=("仅摘要，不能替代完整财报" if abstract
+                        else (f"官方目录历史代码 {source_code}、机构标识与简称匹配；原文待核验"
+                              if historical_bse_code else "官方目录公司代码与机构标识匹配；原文待核验")),
+                        fulltext_available=bool(url) and not abstract, date_basis="巨潮官方公告披露日期（北京时间）",
+                        org_id=company.org_id, short_name=company.short_name, source_code=source_code))
+                if len(items) >= limit or not data.get("hasMore"):
+                    break
+            if resume_state is not None:
+                break
+            if data.get("hasMore") and (page == 4 or len(items) >= limit):
+                has_more_truncated = True
+            if len(items) >= limit:
+                break
+        if len(items) > limit or has_more_truncated:
+            warnings.append(f"候选最多展示 {limit} 份，请缩小日期范围查找其余资料")
+        return DiscoveryResult(
+            link_filing_versions(items[:limit]),
+            list(dict.fromkeys(warnings)),
+            resume_state=resume_state,
+        )
+
+    def _reports(self, client, company, start, end, limit, *, resume_from: dict | None = None) -> DiscoveryResult:
         size = min(50, limit)
         params = {
             "industryCode": "*", "pageSize": size, "industry": "*", "rating": "*", "ratingChange": "*",
             "beginTime": str(start), "endTime": str(end), "pageNo": 1, "fields": "", "qType": 0,
             "code": company.code}
         deadline = time.monotonic() + 45
-        rows, warnings = [], []
-        total = None
-        for page in range(1, (limit + size - 1) // size + 1):
+        warnings: list[str] = []
+        items: list[Candidate] = []
+        if resume_from and isinstance(resume_from.get("collected"), list):
+            items.extend(_candidate(row) for row in resume_from["collected"])
+        start_page = int(resume_from.get("next_page", 1)) if resume_from else 1
+        total = int(resume_from["total"]) if resume_from and resume_from.get("total") is not None else None
+        resume_state: dict | None = None
+        max_pages = (limit + size - 1) // size
+        for page in range(start_page, max_pages + 1):
             try:
                 data = _query_json(client, "GET", REPORTS_URL, params={**params, "pageNo": page},
                     headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"), deadline=deadline)
@@ -507,43 +589,49 @@ class MaterialDiscovery:
                     raise SourceLookupError("东方财富研报接口格式变化，不能视为没有研报")
                 hits = int(data["hits"])
             except (SourceLookupError, httpx.HTTPError, OSError) as exc:
-                if page == 1:
+                if page == 1 and not items:
                     raise
                 warnings.append(f"东方财富第 {page} 页未取到（{type(exc).__name__}），此前候选已保留，可重试检索。")
+                resume_state = {
+                    "kind": "report",
+                    "next_page": page,
+                    "total": total,
+                    "collected": [asdict(item) for item in items],
+                }
                 break
             if total is None:
                 total = hits
             if (hits != total or str(data.get("pageNo", page)) != str(page)
                     or len(data["data"]) != min(size, max(0, total - (page - 1) * size))):
                 warnings.append(f"东方财富第 {page} 页的数量或页码与目录不一致，当前清单可能不完整。")
-            rows.extend(data["data"])
-            if page * size >= total:
+            for row in data["data"]:
+                if len(items) >= limit:
+                    break
+                if not isinstance(row, dict):
+                    raise SourceLookupError("研报候选列表条目格式变化")
+                if str(row.get("stockCode")) != company.code:
+                    warnings.append("已排除与所选公司股票代码不符的研报")
+                    continue
+                published = _date(row.get("publishDate"))
+                if not start <= published <= end:
+                    continue
+                identifier = str(row.get("infoCode", ""))
+                institution, title = _clean(row.get("orgSName") or row.get("orgName")), _clean(row.get("title"))
+                if not re.fullmatch(r"AP\d+", identifier) or not institution or not title:
+                    raise SourceLookupError("研报缺少机构、标题或可追溯编号")
+                items.append(Candidate(
+                    f"eastmoney:{identifier}", company.id, company.name, company.code, company.exchange, "report",
+                    title, _period(title), str(published), institution, "东方财富研报中心（转载平台）",
+                    f"https://data.eastmoney.com/report/zw_stock.jshtml?infocode={identifier}",
+                    verification="目录代码匹配；公司、券商与发布日期须经原文核验", fulltext_available=None,
+                    date_basis="平台标示的研报日期，下载后与原文核对", short_name=company.short_name))
+            if page * size >= total or len(items) >= limit:
                 break
-        items = []
-        for row in rows[:limit]:
-            if not isinstance(row, dict):
-                raise SourceLookupError("研报候选列表条目格式变化")
-            if str(row.get("stockCode")) != company.code:
-                warnings.append("已排除与所选公司股票代码不符的研报")
-                continue
-            published = _date(row.get("publishDate"))
-            if not start <= published <= end:
-                continue
-            identifier = str(row.get("infoCode", ""))
-            institution, title = _clean(row.get("orgSName") or row.get("orgName")), _clean(row.get("title"))
-            if not re.fullmatch(r"AP\d+", identifier) or not institution or not title:
-                raise SourceLookupError("研报缺少机构、标题或可追溯编号")
-            items.append(Candidate(
-                f"eastmoney:{identifier}", company.id, company.name, company.code, company.exchange, "report",
-                title, _period(title), str(published), institution, "东方财富研报中心（转载平台）",
-                f"https://data.eastmoney.com/report/zw_stock.jshtml?infocode={identifier}",
-                verification="目录代码匹配；公司、券商与发布日期须经原文核验", fulltext_available=None,
-                date_basis="平台标示的研报日期，下载后与原文核对", short_name=company.short_name))
-        if total > limit:
+        if total is not None and total > limit:
             warnings.append(f"当前展示最新 {limit} 份候选，可缩小日期范围查看更早的研报")
-        if len({item.id for item in items}) < min(total, limit) and not warnings:
+        if total is not None and len({item.id for item in items}) < min(total, limit) and not warnings:
             warnings.append("东方财富返回的有效独立候选少于目录数量，当前清单可能不完整。")
-        return DiscoveryResult(items, list(dict.fromkeys(warnings)))
+        return DiscoveryResult(items, list(dict.fromkeys(warnings)), resume_state=resume_state)
 
 
 def candidate_from_url(company: Company | dict, url: str, *, kind: str, title: str,

@@ -1,4 +1,4 @@
-"""Reusable two-year material catalog builder (CNInfo, Eastmoney, Wind import, optional AKShare/Tushare).
+"""Reusable two-year material catalog builder (CNInfo, Eastmoney, Wind import, AKShare).
 
 Inputs: stock code / company and cutoff date (defaulting to a two-year window).
 Outputs: deduplicated candidates + three standard reconciliation checklists:
@@ -12,7 +12,6 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -20,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from .company_sources import (
     Candidate,
@@ -272,96 +272,75 @@ def import_local_catalog(
     )
 
 
+def _normalize_akshare_cninfo_url(raw_url: object) -> str:
+    """Upgrade AKShare's http:// CNInfo detail URLs and percent-encode spaces safely."""
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    scheme = "https" if parts.scheme == "http" and parts.hostname == "www.cninfo.com.cn" else parts.scheme
+    query = quote(parts.query, safe="=&%+-_.:")
+    rebuilt = urlunsplit((scheme, parts.netloc, parts.path, query, ""))
+    try:
+        return _safe_url(rebuilt)
+    except ValueError:
+        return ""
+
+
 def fetch_akshare_announcements(
     company: Company | dict,
     start_date: date,
     end_date: date,
+    *,
+    include_relations: bool = True,
 ) -> tuple[list[Candidate], list[str]]:
-    """Optional AKShare announcement adapter; degrades explicitly if akshare is unavailable."""
+    """Query AKShare CNInfo announcements and investor-relations Q&A records.
+
+    Degrades explicitly if ``akshare`` is not installed or an upstream call fails.
+    """
     comp = _company(company)
     try:
         import akshare as ak  # type: ignore[import-not-found]
     except ImportError:
         return [], ["当前环境未安装 akshare，已跳过 AKShare 公告补充（仍使用巨潮官方披露检索）。"]
-    func = getattr(ak, "stock_zh_a_disclosure_report_cninfo", None)
-    if func is None:
-        return [], ["当前 akshare 版本不含公告检索接口，已跳过。"]
-    try:
-        frame = func(
-            symbol=comp.code,
-            market="沪深京",
-            start_date=start_date.strftime("%Y%m%d"),
-            end_date=end_date.strftime("%Y%m%d"),
-        )
-        rows = frame.to_dict(orient="records") if hasattr(frame, "to_dict") else []
-    except Exception as exc:
-        return [], [f"AKShare 公告接口调用未完成（{type(exc).__name__}），已保留其他渠道目录。"]
-    normalized = [
-        {
-            "code": row.get("代码") or comp.code,
-            "title": row.get("公告标题") or row.get("标题") or "",
-            "published_at": row.get("公告时间") or row.get("日期") or "",
-            "institution": comp.name,
-            "kind": "disclosure",
-            "source_url": row.get("公告链接") or "",
-            "source_name": "AKShare（巨潮公告）",
-        }
-        for row in rows
-    ]
-    return parse_local_catalog_rows(
-        normalized, comp, start_date=start_date, end_date=end_date, default_source="AKShare（巨潮公告）"
-    )
 
+    endpoints: list[tuple[str, str]] = [("stock_zh_a_disclosure_report_cninfo", "AKShare（巨潮公告）")]
+    if include_relations:
+        endpoints.append(("stock_zh_a_disclosure_relation_cninfo", "AKShare（投资者关系调研）"))
 
-def fetch_tushare_catalog(
-    company: Company | dict,
-    start_date: date,
-    end_date: date,
-    *,
-    token: str | None = None,
-) -> tuple[list[Candidate], list[str]]:
-    """Optional Tushare adapter for anns_d and report_rc when token & package are present."""
-    comp = _company(company)
-    api_token = (token or os.environ.get("TUSHARE_TOKEN") or "").strip()
-    if not api_token:
-        return [], ["未配置 TUSHARE_TOKEN，已跳过 Tushare anns_d / report_rc 目录补充。"]
-    try:
-        import tushare as ts  # type: ignore[import-not-found]
-    except ImportError:
-        return [], ["当前环境未安装 tushare，已跳过 Tushare 目录补充。"]
-
-    suffix = ".SH" if comp.exchange == "上交所" else ".SZ" if comp.exchange == "深交所" else ".BJ"
-    ts_code = f"{comp.code}{suffix}"
-    pro = ts.pro_api(api_token)
-    raw_rows: list[dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
     warnings: list[str] = []
-
-    for endpoint, kind, source_label in (
-        ("anns_d", "disclosure", "Tushare anns_d"),
-        ("report_rc", "report", "Tushare report_rc"),
-    ):
+    for func_name, source_label in endpoints:
+        func = getattr(ak, func_name, None)
+        if func is None:
+            warnings.append(f"当前 akshare 版本不含 {func_name} 接口，已跳过。")
+            continue
         try:
-            frame = pro.query(
-                endpoint,
-                ts_code=ts_code,
+            frame = func(
+                symbol=comp.code,
+                market="沪深京",
                 start_date=start_date.strftime("%Y%m%d"),
                 end_date=end_date.strftime("%Y%m%d"),
             )
-            records = frame.to_dict(orient="records") if hasattr(frame, "to_dict") else []
-            for rec in records:
-                raw_rows.append({
-                    "code": comp.code,
-                    "title": rec.get("title") or rec.get("report_title") or "",
-                    "published_at": rec.get("ann_date") or rec.get("report_date") or "",
-                    "institution": rec.get("org_name") or (comp.name if kind == "disclosure" else ""),
-                    "kind": kind,
-                    "source_url": rec.get("url") or "",
-                    "source_name": source_label,
-                })
+            rows = frame.to_dict(orient="records") if hasattr(frame, "to_dict") else []
         except Exception as exc:
-            warnings.append(f"Tushare {endpoint} 查询未完成（{type(exc).__name__}），保留其他来源目录。")
+            warnings.append(f"{source_label} 接口调用未完成（{type(exc).__name__}），已保留其他渠道目录。")
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            normalized.append({
+                "code": row.get("代码") or comp.code,
+                "title": row.get("公告标题") or row.get("标题") or "",
+                "published_at": row.get("公告时间") or row.get("日期") or "",
+                "institution": comp.name,
+                "kind": "disclosure",
+                "source_url": _normalize_akshare_cninfo_url(row.get("公告链接") or ""),
+                "source_name": source_label,
+            })
+
     candidates, parse_warnings = parse_local_catalog_rows(
-        raw_rows, comp, start_date=start_date, end_date=end_date, default_source="Tushare 目录"
+        normalized, comp, start_date=start_date, end_date=end_date, default_source="AKShare（巨潮公告）"
     )
     return candidates, warnings + parse_warnings
 
@@ -369,9 +348,16 @@ def fetch_tushare_catalog(
 def _dedupe_candidates(candidates: list[Candidate]) -> list[Candidate]:
     """Merge multi-source candidates, preferring official/direct URLs over Wind/local stubs."""
     by_key: dict[tuple[str, str, str, str], Candidate] = {}
-    priority = {"巨潮资讯（官方披露）": 3, "巨潮资讯（相关公告）": 2, "东方财富研报中心（转载平台）": 2}
+    priority = {
+        "巨潮资讯（官方披露）": 4,
+        "巨潮资讯（相关公告）": 3,
+        "东方财富研报中心（转载平台）": 3,
+        "AKShare（投资者关系调研）": 2,
+        "AKShare（巨潮公告）": 2,
+    }
     for item in candidates:
-        key = (item.kind, item.published_at, item.institution, source_title_identity(item.title))
+        key = (item.kind, item.published_at, source_title_identity(item.title),
+               item.institution if item.kind == "report" else "")
         existing = by_key.get(key)
         if existing is None:
             by_key[key] = item
@@ -415,8 +401,6 @@ class TwoYearCatalogBuilder:
         include_announcements: bool = True,
         wind_files: list[Path] = (),
         use_akshare: bool = False,
-        use_tushare: bool = False,
-        tushare_token: str | None = None,
         resume_states: dict[str, dict] | None = None,
     ) -> TwoYearCatalogResult:
         end_date = cutoff or date.today()
@@ -464,13 +448,6 @@ class TwoYearCatalogBuilder:
             ak_items, ak_warnings = fetch_akshare_announcements(company, start_date, end_date)
             collected.extend(ak_items)
             warnings.extend(ak_warnings)
-
-        if use_tushare:
-            ts_items, ts_warnings = fetch_tushare_catalog(
-                company, start_date, end_date, token=tushare_token
-            )
-            collected.extend(ts_items)
-            warnings.extend(ts_warnings)
 
         merged = _dedupe_candidates(collected)
         coverage_rows: list[dict[str, Any]] = []

@@ -12,8 +12,8 @@ from viewpoint_archive.company_sources import Company, MaterialDiscovery
 from viewpoint_archive.material_coverage import expected_filing_periods, summarize_three_checklists
 from viewpoint_archive.two_year_catalog import (
     TwoYearCatalogBuilder,
+    _normalize_akshare_cninfo_url,
     fetch_akshare_announcements,
-    fetch_tushare_catalog,
     import_local_catalog,
 )
 
@@ -275,7 +275,7 @@ def test_cninfo_year_slicing_announcements_and_wind_import_in_two_year_builder(t
     assert "2026年半年度业绩预告" in missing_titles
 
 
-def test_import_local_catalog_json_and_optional_adapters_degrade_explicitly(tmp_path):
+def test_import_local_catalog_json_and_akshare_adapter_url_normalization(monkeypatch):
     payload = json.dumps([
         {"code": "000988", "title": "2025三季报点评", "published_at": "2025-11-01", "institution": "开源证券"}
     ]).encode("utf-8")
@@ -286,9 +286,73 @@ def test_import_local_catalog_json_and_optional_adapters_degrade_explicitly(tmp_
     assert items[0].institution == "开源证券"
     assert not warnings
 
-    ak_items, ak_warnings = fetch_akshare_announcements(_hgtech(), date(2025, 1, 1), date(2026, 12, 9))
-    assert isinstance(ak_items, list) and (ak_items or ak_warnings)
+    # AKShare CNInfo URL normalization upgrades http:// and encodes spaces safely
+    raw_url = (
+        "http://www.cninfo.com.cn/new/disclosure/detail"
+        "?stockCode=000988&announcementId=1225699584&announcementTime=2026-12-02 00:00:00"
+    )
+    normalized_url = _normalize_akshare_cninfo_url(raw_url)
+    assert normalized_url.startswith("https://www.cninfo.com.cn/new/disclosure/detail")
+    assert " " not in normalized_url
 
-    ts_items, ts_warnings = fetch_tushare_catalog(_hgtech(), date(2025, 1, 1), date(2026, 12, 9), token="")
-    assert ts_items == []
-    assert any("TUSHARE_TOKEN" in w for w in ts_warnings)
+    class _FakeFrame:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def to_dict(self, orient="records"):
+            return list(self._rows)
+
+    fake_ak = SimpleNamespace(
+        stock_zh_a_disclosure_report_cninfo=lambda **kw: _FakeFrame([
+            {
+                "代码": "000988",
+                "公告标题": "关于继续开展外汇衍生品套期保值交易业务的公告",
+                "公告时间": "2026-12-02 00:00:00",
+                "公告链接": raw_url,
+            }
+        ]),
+        stock_zh_a_disclosure_relation_cninfo=lambda **kw: _FakeFrame([
+            {
+                "代码": "000988",
+                "公告标题": "2026年10月30日投资者关系活动记录表",
+                "公告时间": "2026-10-30 17:02:14",
+                "公告链接": raw_url.replace("1225699584", "1225647394"),
+            }
+        ]),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "akshare", fake_ak)
+    ak_items, ak_warnings = fetch_akshare_announcements(_hgtech(), date(2025, 1, 1), date(2026, 12, 9))
+    assert not ak_warnings
+    assert len(ak_items) == 2
+    assert all(item.source_url.startswith("https://www.cninfo.com.cn/") for item in ak_items)
+    assert {item.source_name for item in ak_items} == {"AKShare（巨潮公告）", "AKShare（投资者关系调研）"}
+
+
+def test_related_announcements_do_not_pollute_expected_filings_checklist():
+    rows = [
+        {
+            "kind": "disclosure",
+            "value": {"id": "cninfo:ann1", "title": "关于2024年年度日常关联交易预计的公告", "kind": "disclosure", "published_at": "2024-12-31"},
+            "candidate": {"id": "cninfo:ann1", "source_name": "巨潮资讯（相关公告）", "source_url": "https://www.cninfo.com.cn/a"},
+            "published_at": "2024-12-31",
+            "institution": "华工科技",
+            "online": True,
+            "downloaded": False,
+        },
+        {
+            "kind": "disclosure",
+            "value": {"id": "cninfo:fy24", "title": "2024年年度报告", "kind": "disclosure", "published_at": "2025-03-27"},
+            "candidate": {"id": "cninfo:fy24", "source_name": "巨潮资讯（官方披露）", "source_url": "https://www.cninfo.com.cn/b"},
+            "published_at": "2025-03-27",
+            "institution": "华工科技",
+            "online": True,
+            "downloaded": False,
+        },
+    ]
+    out = summarize_three_checklists(rows, start_date=date(2024, 12, 10), end_date=date(2025, 4, 30))
+    by_period = {r["报告期"]: r for r in out["filings"]}
+    assert by_period["2024FY"]["初版日期"] == "2025-03-27"
+    assert by_period["2024FY"]["目录待取"] == 1
+    by_title = {r["标题"]: r for r in out["missing_originals"]}
+    assert by_title["关于2024年年度日常关联交易预计的公告"]["资料类型"] == "相关公告"
+    assert by_title["2024年年度报告"]["资料类型"] == "定期报告"

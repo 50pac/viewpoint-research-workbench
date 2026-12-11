@@ -25,8 +25,7 @@ def main() -> None:
     parser.add_argument("--resume", type=Path, default=None, help="Resume state JSON saved from an interrupted run")
     parser.add_argument("--save-resume", type=Path, default=None, help="Where to save resume state if paging fails")
     parser.add_argument("--no-announcements", action="store_true", help="Exclude non-periodic CNInfo announcements")
-    parser.add_argument("--akshare", action="store_true", help="Also query AKShare announcements if installed")
-    parser.add_argument("--tushare", action="store_true", help="Also query Tushare anns_d/report_rc if configured")
+    parser.add_argument("--akshare", action="store_true", help="Also query AKShare announcements and IR records")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args()
 
@@ -48,7 +47,6 @@ def main() -> None:
         include_announcements=not args.no_announcements,
         wind_files=args.wind,
         use_akshare=args.akshare,
-        use_tushare=args.tushare,
         resume_states=resume_states,
     )
 

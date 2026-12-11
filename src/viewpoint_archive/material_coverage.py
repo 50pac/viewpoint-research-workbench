@@ -33,6 +33,22 @@ _REPORT_EARLIEST = {
 _EVENT_PATTERN = re.compile(
     r"(20\d{2})\s*年?\s*(年报|年度报告|半年报|半年度报告|中报|一季报|一季度报告|第一季度报告|三季报|三季度报告|第三季度报告)"
 )
+_PERIODIC_REPORT_TITLE = re.compile(
+    r"(?:年度报告|年报|半年度报告|半年报|第一季度报告|一季度报告|一季报|第三季度报告|三季度报告|三季报)"
+)
+_NON_PERIODIC_NOTICE = re.compile(
+    r"摘要|英文|更正公告|补充公告|提示性公告|预告|快报|说明会|审计报告|审阅报告|权益分派|关联交易|"
+    r"决议|意见|核查|鉴证|承诺|专项报告|募集资金|内控|内部控制|社会责任|ESG|可持续发展|估值提升|投资者关系|调研"
+)
+_ANNOUNCEMENT_ONLY_SOURCES = {"巨潮资讯（相关公告）", "AKShare（投资者关系调研）"}
+
+
+def _is_periodic_filing(title: str, source_name: str) -> bool:
+    """Distinguish full periodic financial filings from related announcements / notices."""
+    if source_name in _ANNOUNCEMENT_ONLY_SOURCES:
+        return False
+    text = str(title or "")
+    return bool(_PERIODIC_REPORT_TITLE.search(text)) and not bool(_NON_PERIODIC_NOTICE.search(text))
 
 
 def expected_filing_periods(start_date: date, end_date: date) -> list[str]:
@@ -124,7 +140,9 @@ def summarize_three_checklists(
         kind = str(row.get("kind") or "")
 
         if kind == "disclosure":
-            eligible = financial_candidates([row["value"]])
+            source_name = _row_source_name(row)
+            is_periodic = _is_periodic_filing(title, source_name)
+            eligible = financial_candidates([row["value"]]) if is_periodic else []
             if eligible:
                 period = eligible[0]["report_period"]
                 filings[period][status] += 1
@@ -150,8 +168,13 @@ def summarize_three_checklists(
                 report_events[(quarter, institution)].add(event_tag)
 
         if is_online:
+            doc_type = (
+                "研报" if kind == "report"
+                else "定期报告" if _is_periodic_filing(title, _row_source_name(row))
+                else "相关公告"
+            )
             missing_originals.append({
-                "资料类型": "研报" if kind == "report" else "财报／公告",
+                "资料类型": doc_type,
                 "标题": title or "未命名资料",
                 "机构": str(row.get("institution") or "公司披露"),
                 "目录日期": published_at or "日期待核",

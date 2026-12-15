@@ -133,8 +133,9 @@ def test_cross_company_dynamic_mainlines_and_strict_three_layer_separation():
     # Profit (+28%) significantly outpaces flat revenue -> profitability divergence detected!
     prof = next(item for item in yl.what_changed if item.dimension == "profitability")
     assert prof.direction == "diverging"
-    # No MD&A quotes provided for Yili -> Layer 2 stays empty (evidence-depth ceiling honored!)
+    # No MD&A quotes provided for Yili -> Layer 2 stays empty & depth honestly reports facts_and_inference!
     assert yl.management_explanations == ()
+    assert yl.evidence_depth_reached == "facts_and_inference"
     assert any("未绑定管理层" in u for u in yl.uncertainties)
 
 
@@ -266,3 +267,61 @@ def test_bridge_from_existing_financial_result_snapshot():
     review = TwoYearFinancialReviewGenerator().generate("华工科技", snaps, stock_code="000988", use_ai=False)
     assert len(review.what_changed) == 3  # business_mix, profitability, cash_flow
     assert any("资本开支" in u for u in review.uncertainties)
+
+
+def test_loss_turnaround_prior_year_filtering_and_empty_metrics_honesty():
+    # 1. Negative-to-positive turnaround handled cleanly without dividing by negative base
+    gen = TwoYearFinancialReviewGenerator()
+    snaps = [
+        PeriodFinancialSnapshot(
+            period="2024FY",
+            revenue_cny=Decimal("5000000000"),
+            parent_profit_cny=Decimal("-200000000"),
+        ),
+        PeriodFinancialSnapshot(
+            period="2025FY",
+            revenue_cny=Decimal("6500000000"),
+            parent_profit_cny=Decimal("350000000"),
+        ),
+    ]
+    turn = gen.generate("示例反转公司", snaps, use_ai=False)
+    prof = next(i for i in turn.what_changed if i.dimension == "profitability")
+    assert "扭亏为盈" in prof.disclosed_fact
+    assert "扭亏为盈" in turn.headline
+    assert prof.direction == "improving"
+
+    # 2. dimensions.values containing prior-year column first MUST still pick current-year end date!
+    mixed_snapshot = {
+        "financial_result": {
+            "reports": [
+                {
+                    "filing_id": "000988-2025FY",
+                    "document_id": "d25",
+                    "source_sha256": "b" * 64,
+                    "dimensions": {
+                        "values": [
+                            {"metric": "revenue", "scope": "consolidated", "end": "2024-12-31", "amount_cny": "11709000000"},
+                            {"metric": "revenue", "scope": "consolidated", "end": "2025-12-31", "amount_cny": "14355000000"},
+                        ]
+                    },
+                    "business_segments": {
+                        "rows": [
+                            {"name": "光电器件系列产品", "category": "分产品", "revenue_cny": "6097000000", "gross_margin_pct": "13.26"}
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    extracted = period_snapshots_from_financial_result(mixed_snapshot)
+    assert extracted[0].revenue_cny == Decimal("14355000000")
+    assert extracted[0].segments[0].segment_name == "光电器件系列产品"
+
+    # 3. Two periods with empty metrics MUST NOT produce fake cross-period comparison
+    empty_pair = [
+        PeriodFinancialSnapshot(period="2024FY"),
+        PeriodFinancialSnapshot(period="2025FY"),
+    ]
+    honest = gen.generate("缺数据公司", empty_pair, use_ai=False)
+    assert honest.what_changed == ()
+    assert honest.evidence_depth_reached == "facts_only"

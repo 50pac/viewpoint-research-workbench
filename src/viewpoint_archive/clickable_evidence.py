@@ -269,9 +269,13 @@ def infer_file_version(title: str, page_text: str = "") -> tuple[Literal["initia
 def original_identity_from_document(document: Document, *, stock_code: str = "") -> OriginalIdentity:
     """Project an archived Document into a Pydantic-validated OriginalIdentity."""
     meta = document.meta
-    period = filing_period(meta.title, "")
-    period_str = f"{period[0]}{period[1]}" if isinstance(period, tuple) and len(period) == 2 else ""
     first_page = document.pages[0].text if document.pages else ""
+    period = filing_period(meta.title, "") or filing_period(first_page[:600], "")
+    if isinstance(period, tuple) and len(period) == 2:
+        period_str = f"{period[0]}{period[1]}"
+    else:
+        m_code = re.search(r"(20\d{2})(FY|H1|Q1|Q3)", meta.title, re.I)
+        period_str = f"{m_code.group(1)}{m_code.group(2).upper()}" if m_code else ""
     code = stock_code.strip()
     if not code:
         for text in (meta.source_url, meta.title, first_page[:1200]):

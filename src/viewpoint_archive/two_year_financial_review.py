@@ -166,7 +166,7 @@ class TwoYearFinancialReview(Record):
     window_start: str = ""
     window_end: str = ""
     periods_covered: tuple[str, ...] = ()
-    evidence_depth_reached: Literal["facts_only", "facts_and_management", "full_three_layers"]
+    evidence_depth_reached: Literal["facts_only", "facts_and_management", "facts_and_inference", "full_three_layers"]
     headline: str = Field(min_length=1)
     how_it_makes_money: RevenueDriverProfile
     what_changed: tuple[OperatingInflection, ...] = ()
@@ -213,10 +213,17 @@ class _AiTwoYearNarrative(Record):
     uncertainties: list[str] = Field(max_length=8)
 
 
+def _has_comparable_metrics(old: PeriodFinancialSnapshot, new: PeriodFinancialSnapshot) -> bool:
+    return any(
+        getattr(old, field) is not None and getattr(new, field) is not None
+        for field in ("revenue_cny", "parent_profit_cny", "operating_cash_flow_cny", "capex_cny")
+    ) or bool(old.segments and new.segments)
+
+
 def _select_like_for_like_pair(
     snapshots: Sequence[PeriodFinancialSnapshot],
 ) -> tuple[PeriodFinancialSnapshot, PeriodFinancialSnapshot] | None:
-    """Pick the most informative like-for-like comparison pair (preferring FY vs FY, then H1, Q3, Q1)."""
+    """Pick the most informative like-for-like comparison pair with populated metrics."""
     by_kind: dict[str, list[PeriodFinancialSnapshot]] = defaultdict(list)
     for snap in snapshots:
         m = _PERIOD_RE.fullmatch(snap.period)
@@ -224,8 +231,13 @@ def _select_like_for_like_pair(
             by_kind[m.group(2)].append(snap)
     for kind in ("FY", "H1", "Q3", "Q1"):
         items = sorted(by_kind.get(kind, ()), key=lambda s: _period_sort_key(s.period))
-        if len(items) >= 2:
-            return items[0], items[-1]
+        if len(items) < 2:
+            continue
+        # Prefer earliest vs latest pair that actually shares populated metrics
+        for i in range(len(items) - 1):
+            for j in range(len(items) - 1, i, -1):
+                if _has_comparable_metrics(items[i], items[j]):
+                    return items[i], items[j]
     return None
 
 
@@ -345,7 +357,10 @@ def _build_deterministic_review(
     inferences: list[LayeredStatement] = []
 
     if pair is None:
-        latest = ordered[-1] if ordered else None
+        latest = next(
+            (s for s in reversed(ordered) if s.revenue_cny is not None or s.parent_profit_cny is not None or s.segments),
+            ordered[-1] if ordered else None,
+        )
         headline = (
             f"{company}当前仅具备 {latest.period} 单期可核验财报数据，已列出本期披露事实，尚不足以构成两年跨期经营转折判断。"
             if latest else f"{company}当前暂无已核验财报数据。"
@@ -454,21 +469,45 @@ def _build_deterministic_review(
             evidence_targets=tuple(dict.fromkeys(ev_targets)),
         ))
 
-    # 2. Profitability & Margin Inflection
+    # 2. Profitability & Margin Inflection (handles positive, negative, and turnaround bases!)
     profit_growth: Decimal | None = None
-    if old.parent_profit_cny is not None and new.parent_profit_cny is not None and old.parent_profit_cny > 0:
-        profit_growth = (new.parent_profit_cny - old.parent_profit_cny) / old.parent_profit_cny * Decimal(100)
+    profit_turnaround_label = ""
+    if old.parent_profit_cny is not None and new.parent_profit_cny is not None:
         gm_note = ""
         if old.gross_margin_pct is not None and new.gross_margin_pct is not None:
             gm_diff = new.gross_margin_pct - old.gross_margin_pct
             gm_note = f"；综合毛利率由 {_fmt_pct(old.gross_margin_pct)} 变为 {_fmt_pct(new.gross_margin_pct)}（{'+' if gm_diff > 0 else ''}{gm_diff.quantize(Decimal('0.01'))}个百分点）"
+        delta_cny = new.parent_profit_cny - old.parent_profit_cny
+        if old.parent_profit_cny > 0 and new.parent_profit_cny >= 0:
+            profit_growth = delta_cny / old.parent_profit_cny * Decimal(100)
+            change_desc = _fmt_pct(profit_growth, signed=True)
+        elif old.parent_profit_cny <= 0 < new.parent_profit_cny:
+            profit_turnaround_label = "扭亏为盈"
+            change_desc = f"扭亏为盈，同比增加 {_fmt_cny(delta_cny)}"
+        elif old.parent_profit_cny > 0 > new.parent_profit_cny:
+            profit_turnaround_label = "由盈转亏"
+            change_desc = f"由盈转亏，同比减少 {_fmt_cny(abs(delta_cny))}"
+        else:
+            profit_turnaround_label = "亏损收窄" if delta_cny > 0 else "亏损扩大"
+            change_desc = f"{profit_turnaround_label} {_fmt_cny(abs(delta_cny))}"
         fact_p = (
             f"{span}，归母净利润由 {_fmt_cny(old.parent_profit_cny)} 变更为 {_fmt_cny(new.parent_profit_cny)}"
-            f"（{_fmt_pct(profit_growth, signed=True)}）{gm_note}。"
+            f"（{change_desc}）{gm_note}。"
         )
         q_gm = _match_quote_for_keywords(all_quotes, ("毛利率", "利润", "成本", "产品结构", "费用"))
-        if rev_growth is not None and abs(profit_growth - rev_growth) >= 8:
-            p_dir: Any = "diverging"
+        if profit_turnaround_label == "扭亏为盈":
+            p_dir: Any = "improving"
+            p_infer = "盈利由负转正，经营拐点初步显现，后续需核查扣非净利润与现金流是否同步转正。"
+        elif profit_turnaround_label in {"由盈转亏", "亏损扩大"}:
+            p_dir = "pressured"
+            p_infer = "归母净利润承压转亏或亏损扩大，需重点排查主业毛利下滑、减值计提或费用刚性。"
+            uncertainties.append("盈利处于亏损或转亏状态，止损与毛利修复节奏仍待后续季报验证。")
+        elif profit_turnaround_label == "亏损收窄":
+            p_dir = "improving"
+            p_infer = "亏损幅度同比收窄，但尚未实现全面盈利，扭亏节奏仍需结合订单与费用控制跟踪。"
+            uncertainties.append("公司仍处于亏损收窄阶段，盈亏平衡时点尚未确认。")
+        elif profit_growth is not None and rev_growth is not None and abs(profit_growth - rev_growth) >= 8:
+            p_dir = "diverging"
             p_infer = (
                 "利润增速明显快于收入增速，体现高毛利产品占比提升或费用率摊薄带来的经营杠杆释放。"
                 if profit_growth > rev_growth
@@ -477,7 +516,7 @@ def _build_deterministic_review(
             if profit_growth < rev_growth:
                 uncertainties.append("利润增速慢于收入增速，毛利率与费用率修复节奏尚待后续季报验证。")
         else:
-            p_dir = "improving" if profit_growth > 3 else "pressured" if profit_growth < -3 else "stable"
+            p_dir = "improving" if (profit_growth or 0) > 3 else "pressured" if (profit_growth or 0) < -3 else "stable"
             p_infer = "盈利与收入基本同步变动，利润率中枢保持相对稳定。"
         p_labels = [format_clickable_anchor(q_gm)] if q_gm else list(driver_profile.evidence_labels[:1])
         p_targets = [q_gm.click_target] if q_gm else list(driver_profile.evidence_targets[:1])
@@ -620,17 +659,22 @@ def _build_deterministic_review(
     # Compose dynamic hero headline
     engine_str = "、".join(driver_profile.primary_engines[:2]) if driver_profile.primary_engines else "主营业务"
     rev_str = f"营收{_fmt_pct(rev_growth, signed=True)}" if rev_growth is not None else "营收数据待核"
-    prof_str = f"归母净利{_fmt_pct(profit_growth, signed=True)}" if profit_growth is not None else "利润数据待核"
+    prof_str = (
+        f"归母净利{profit_turnaround_label}" if profit_turnaround_label
+        else f"归母净利{_fmt_pct(profit_growth, signed=True)}" if profit_growth is not None
+        else "利润数据待核"
+    )
     headline = f"{span}，{company}以{engine_str}为核心主线，实现{rev_str}、{prof_str}；关键观察点集中在利润率延续性与现金回款节奏。"
 
-    depth_reached: Literal["facts_only", "facts_and_management", "full_three_layers"] = (
-        "full_three_layers" if (facts and mgmt_items and inferences)
-        else "facts_and_management" if (facts and mgmt_items)
-        else "facts_only" if not inferences
-        else "full_three_layers"
-    )
-    if not mgmt_items and not all_anchors and not facts:
+    if facts and mgmt_items and inferences:
+        depth_reached: Literal["facts_only", "facts_and_management", "facts_and_inference", "full_three_layers"] = "full_three_layers"
+    elif facts and mgmt_items:
+        depth_reached = "facts_and_management"
+    elif facts and inferences:
+        depth_reached = "facts_and_inference"
+    else:
         depth_reached = "facts_only"
+    del all_anchors
 
     return TwoYearFinancialReview(
         company=company,
@@ -715,6 +759,15 @@ def period_snapshot_from_evidence_bundle(
     )
 
 
+def _expected_period_end_prefix(period: str) -> str:
+    m = _PERIOD_RE.fullmatch(period)
+    if not m:
+        return ""
+    year, kind = m.group(1), m.group(2)
+    month = {"Q1": "03", "H1": "06", "Q3": "09", "FY": "12"}[kind]
+    return f"{year}-{month}"
+
+
 def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[PeriodFinancialSnapshot]:
     """Extract PeriodFinancialSnapshot records from an existing RunArchive financial_result snapshot."""
     financial = snapshot.get("financial_result") or {}
@@ -733,18 +786,26 @@ def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[Per
             continue
         seen_periods.add(period)
 
+        end_prefix = _expected_period_end_prefix(period)
         metrics: dict[str, Decimal] = {}
-        # Read verified dimension values when available
         dims = raw.get("dimensions") or (raw.get("analysis") or {}).get("dimensions") or {}
-        for val in dims.get("values") or []:
-            if not isinstance(val, dict):
-                continue
-            metric = str(val.get("metric") or "")
-            if val.get("scope") not in (None, "", "consolidated"):
-                continue
-            amt = _dec(val.get("amount_cny"))
-            if metric and amt is not None and metric not in metrics:
-                metrics[metric] = amt
+        raw_values = dims.get("values") or []
+        # Match target reporting period's end date first (avoid picking prior-year column!)
+        for prefer_exact_end in (True, False):
+            for val in raw_values:
+                if not isinstance(val, dict):
+                    continue
+                metric = str(val.get("metric") or "")
+                if val.get("scope") not in (None, "", "consolidated"):
+                    continue
+                val_end = str(val.get("end") or "")
+                if prefer_exact_end and end_prefix and not val_end.startswith(end_prefix):
+                    continue
+                if not prefer_exact_end and end_prefix and val_end and not val_end.startswith(end_prefix[:4]):
+                    continue
+                amt = _dec(val.get("amount_cny"))
+                if metric and amt is not None and metric not in metrics:
+                    metrics[metric] = amt
         for obs in raw.get("observations") or []:
             if not isinstance(obs, dict):
                 continue
@@ -759,6 +820,28 @@ def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[Per
         if rev and rev > 0 and cost is not None:
             gm = ((rev - cost) / rev * Decimal(100)).quantize(Decimal("0.01"))
 
+        segments: list[SegmentMetricPoint] = []
+        bs = raw.get("business_segments") or {}
+        for row in bs.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name") or row.get("segment") or row.get("label") or "").strip()
+            if not name:
+                continue
+            seg_rev = _dec(row.get("revenue_cny") or row.get("revenue"))
+            seg_cost = _dec(row.get("cost_cny") or row.get("cost"))
+            seg_gm = _dec(row.get("gross_margin_pct") or row.get("gross_margin"))
+            if seg_gm is None and seg_rev and seg_rev > 0 and seg_cost is not None:
+                seg_gm = ((seg_rev - seg_cost) / seg_rev * Decimal(100)).quantize(Decimal("0.01"))
+            segments.append(SegmentMetricPoint(
+                period=period,
+                segment_name=name,
+                category=str(row.get("category") or "分产品"),
+                revenue_cny=seg_rev,
+                cost_cny=seg_cost,
+                gross_margin_pct=seg_gm,
+            ))
+
         out.append(PeriodFinancialSnapshot(
             period=period,
             published_at=str(raw.get("published_at") or ""),
@@ -770,6 +853,7 @@ def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[Per
             operating_cash_flow_cny=metrics.get("operating_cash_flow"),
             capex_cny=metrics.get("cash_capex"),
             gross_margin_pct=gm,
+            segments=tuple(segments),
         ))
     return sorted(out, key=lambda s: _period_sort_key(s.period))
 
@@ -895,15 +979,16 @@ class TwoYearFinancialReviewGenerator:
             return tuple(converted)
 
         mgmt_final = _convert_bullets(ai_out.management_explanations, "management_explanation") if has_mgmt_quotes else ()
+        inf_final = _convert_bullets(ai_out.ai_inferences, "ai_inference") or base.ai_inferences
         return base.model_copy(update={
             "headline": ai_out.headline,
             "how_it_makes_money": base.how_it_makes_money.model_copy(update={"summary": ai_out.revenue_driver_summary}),
             "what_changed": tuple(inflections_out) or base.what_changed,
             "disclosed_facts": _convert_bullets(ai_out.disclosed_facts, "disclosed_fact") or base.disclosed_facts,
             "management_explanations": mgmt_final,
-            "ai_inferences": _convert_bullets(ai_out.ai_inferences, "ai_inference") or base.ai_inferences,
+            "ai_inferences": inf_final,
             "uncertainties": tuple(dict.fromkeys([*ai_out.uncertainties, *base.uncertainties])),
-            "evidence_depth_reached": "full_three_layers" if mgmt_final else "facts_only",
+            "evidence_depth_reached": "full_three_layers" if (mgmt_final and inf_final) else "facts_and_inference" if inf_final else "facts_only",
             "generation_mode": "ai_synthesized",
             "model_calls": routed.model_calls,
             "cached": routed.cached,

@@ -632,6 +632,14 @@ def locate_segment_margin_tables(
                     basis=basis, parser_engine=engine,
                 ))
                 active_group = ""
+                rev_col = next(
+                    (i for i, h in enumerate(headers) if h in {"营业收入", "主营业务收入"} or ("营业收入" in h and "比" not in h and len(h) <= 10)),
+                    None,
+                )
+                cost_col = next(
+                    (i for i, h in enumerate(headers) if h in {"营业成本", "主营业务成本"} or ("营业成本" in h and "比" not in h and len(h) <= 10)),
+                    None,
+                )
                 for r_idx, row in enumerate(cells[header_idx + 1:], start=header_idx + 1):
                     if not row:
                         continue
@@ -649,6 +657,13 @@ def locate_segment_margin_tables(
                     if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
                         cell_bbox = _normalize_bbox(cell_bboxes[r_idx][margin_col], table_bbox)
                     display_row = f"{active_group} / {row_label}" if active_group else row_label
+                    rev_text = _clean_cell(row[rev_col]) if rev_col is not None and rev_col < len(row) else ""
+                    cost_text = _clean_cell(row[cost_col]) if cost_col is not None and cost_col < len(row) else ""
+                    extra_parts = [f"{display_row} {headers[margin_col]}：{val}"]
+                    if rev_text and _NUMBER_CLEAN_RE.fullmatch(rev_text):
+                        extra_parts.append(f"营业收入：{rev_text}")
+                    if cost_text and _NUMBER_CLEAN_RE.fullmatch(cost_text):
+                        extra_parts.append(f"营业成本：{cost_text}")
                     anchors.append(make_table_anchor(
                         identity,
                         label=f"看分业务毛利 · {display_row}",
@@ -657,7 +672,7 @@ def locate_segment_margin_tables(
                             row=r_idx, col=margin_col, bbox=cell_bbox,
                             row_label=display_row, column_header=headers[margin_col],
                         ),
-                        exact_text=f"{display_row} {headers[margin_col]}：{val}",
+                        exact_text="；".join(extra_parts),
                         anchor_kind="table_cell",
                         basis=basis, parser_engine=engine,
                     ))

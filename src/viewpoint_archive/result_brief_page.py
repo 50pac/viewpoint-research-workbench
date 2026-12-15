@@ -135,9 +135,15 @@ def _show_two_year_financial_review(snapshot, key, cache):
 
     st.subheader("这家公司两年里发生了什么变化（两年经营复盘）")
     st.info(review.headline)
+    depth_labels = {
+        "full_three_layers": "披露事实＋管理层解释＋AI推论",
+        "facts_and_management": "披露事实＋管理层解释",
+        "facts_and_inference": "披露事实＋财务联动推论（缺管理层原句）",
+        "facts_only": "仅披露事实",
+    }
     st.caption(
         f"覆盖期间：{' / '.join(review.periods_covered) or '待补充'} · "
-        f"证据支撑层级：{'披露事实＋管理层解释＋AI推论' if review.evidence_depth_reached == 'full_three_layers' else '披露事实＋管理层解释' if review.evidence_depth_reached == 'facts_and_management' else '仅披露事实'}"
+        f"证据支撑层级：{depth_labels.get(review.evidence_depth_reached, review.evidence_depth_reached)}"
     )
     st.markdown(f"**靠什么赚钱**：{review.how_it_makes_money.summary}")
     for heading, items in (

@@ -61,7 +61,7 @@ _YEAR_OR_CODE_RE = re.compile(r"^(?:19|20)\d{2}[EF]?$|^\d{6}(?:\.(?:SH|SZ|BJ))?$
 _MONETARY_AMOUNT_RE = re.compile(r"^[-+]?(?:\d{1,3}(?:,\d{3})+|\d{5,})(?:\.\d+)?$")
 _MONETARY_HEADER_RE = re.compile(r"营业收入|营业成本|净利润|利润总额|现金流量|资产|负债|金额|收入|成本|费用|余额|账面|坏账")
 _NON_MONETARY_TABLE_RE = re.compile(
-    r"姓名|性别|年龄|职务|任职状态|股东总数|普通股股东|持股数量|持股比例|股数|限售股|本次变动前|市场份额|专利|员工数量|在职员工"
+    r"姓名|性别|年龄|职务|任职状态|股东总数|普通股股东|前十名股东|持股情况|持股数量|持股比例|股数|股份数|限售股|有限售条件|本次变动前|市场份额|专利|员工数量|在职员工"
 )
 _SPLIT_NUMBER_RE = re.compile(r"\d[\d,]*\s+\d+(?:\.\d+)?")
 _MIXED_ALPHA_NUM_RE = re.compile(r"(?:\d[A-Za-zIlOo?？*#]\d|\d+\.\d+\.\d+)")
@@ -798,6 +798,9 @@ def locate_management_explanations(
             if len(sent) < 12 or len(sent) > 360:
                 continue
             if _COVER_NOISE_RE.search(sent):
+                continue
+            # Skip numeric-dense table rows that happen to contain financial keywords
+            if sum(ch.isdigit() for ch in sent) / len(sent) > 0.25:
                 continue
             score = 0
             if keywords:

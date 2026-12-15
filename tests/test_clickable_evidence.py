@@ -357,3 +357,72 @@ def test_real_ashare_edge_cases_boilerplate_restate_sse_units_pct_tables_and_sub
     assert cell.table_coord is not None and cell.table_coord.col == 3
     assert "13.26%" in cell.exact_text
     assert cell.basis is not None and cell.basis.currency == "CNY" and cell.basis.unit_scale == "元"
+
+    # 4. URLs/IPv4 addresses must NOT trigger unclear-amount alerts
+    url_alerts = detect_unclear_amounts(
+        "doc-url",
+        31,
+        [{"table_id": "t1", "bbox": [0, 0, 200, 80], "cells": [["序号", "名称", "环保公示网址"], ["1", "工厂A", "https://39.145.37.16:8081/zh"]]}],
+        page_text="环保信息公示",
+    )
+    assert url_alerts == []
+
+    # 5. Goodwill impairment table must NOT match as segment margin; SSE H1 revenue+cost & segment matrix DO match
+    sse_identity = OriginalIdentity(
+        document_id="doc-sse-h1",
+        source_sha256="c" * 64,
+        company="伊利股份",
+        stock_code="600887",
+        title="2026年半年度报告",
+        kind="disclosure",
+        report_period="2026H1",
+        verifiable_published_at="2026-08-27",
+    )
+    sse_pages = {
+        144: {
+            "text": "商誉减值测试 单位：万元 币种：人民币",
+            "tables": [{
+                "table_id": "p144-t1",
+                "bbox": [0, 0, 500, 150],
+                "cells": [
+                    ["项目", "账面价值", "可收回金额", "减值金额", "关键参数"],
+                    ["子公司A", "952,773.14", "691,400.00", "261,373.14", "增长率5%、毛利率37.53%、折现率10.27%"],
+                ],
+                "cell_bboxes": [],
+                "parser_engine": "pdfplumber",
+            }],
+        },
+        162: {
+            "text": "营业收入和营业成本 单位：元 币种：人民币",
+            "tables": [{
+                "table_id": "p162-t2",
+                "bbox": [0, 0, 500, 150],
+                "cells": [
+                    ["合同分类", "合计", None],
+                    [None, "营业收入", "营业成本"],
+                    ["商品类型", "", ""],
+                    ["液体乳", "36,590,165,256.23", "24,094,164,863.58"],
+                ],
+                "cell_bboxes": [],
+                "parser_engine": "pdfplumber",
+            }],
+        },
+        202: {
+            "text": "分部报告 单位：元 币种：人民币",
+            "tables": [{
+                "table_id": "p202-t1",
+                "bbox": [0, 0, 500, 150],
+                "cells": [
+                    ["项目", "液体乳", "奶粉及奶制品", "分部间抵销", "合计"],
+                    ["主营业务收入", "36,590,165,256.23", "17,053,271,850.01", "", "53,643,437,106.24"],
+                    ["主营业务成本", "24,094,164,863.58", "9,999,008,882.36", "", "34,093,173,745.94"],
+                ],
+                "cell_bboxes": [],
+                "parser_engine": "pdfplumber",
+            }],
+        },
+    }
+    sse_anchors, _ = locate_segment_margin_tables(sse_identity, sse_pages, document_declares_rmb=True)
+    assert not any(a.physical_page == 144 for a in sse_anchors)
+    assert any(a.physical_page == 162 and "液体乳" in a.label for a in sse_anchors)
+    assert any(a.physical_page == 202 and "分部 / 奶粉及奶制品" in a.label for a in sse_anchors)

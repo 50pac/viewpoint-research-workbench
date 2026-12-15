@@ -65,6 +65,9 @@ _NON_MONETARY_TABLE_RE = re.compile(
 )
 _SPLIT_NUMBER_RE = re.compile(r"\d[\d,]*\s+\d+(?:\.\d+)?")
 _MIXED_ALPHA_NUM_RE = re.compile(r"(?:\d[A-Za-zIlOo?？*#]\d|\d+\.\d+\.\d+)")
+_URL_OR_DATE_RE = re.compile(r"(?:https?://|www\.|^\d{4}\.\d{1,2}\.\d{1,2}$|^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$)", re.I)
+_GOODWILL_NOISE_RE = re.compile(r"可收回金额|减值金额|折现率|商誉")
+_SEGMENT_REVENUE_COST_TITLE_RE = re.compile(r"合同分类|商品类型|分产品|分行业|分地区|分部报告|报告分部|主营业务分")
 _SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?]?")
 
 
@@ -328,6 +331,9 @@ def detect_unclear_amounts(
                 if not val or val in {"-", "—", "--", "不适用", "N/A", "/"}:
                     continue
 
+                if _URL_OR_DATE_RE.search(val):
+                    continue
+
                 if _NUMBER_CLEAN_RE.fullmatch(val):
                     continue
 
@@ -524,16 +530,53 @@ class DoclingPageFallback:
 
 
 def _find_header_and_margin_col(cells: Sequence[Sequence[Any]]) -> tuple[int, list[str], int | None]:
-    """Find the header row (row 0 or 1) and the primary '毛利率' column (not YoY change)."""
+    """Find the header row (row 0 or 1) and the primary '毛利率' column (not YoY change or prose)."""
+    top_text = " ".join(_compact_cell(c) for row in cells[:2] for c in row)
+    if _GOODWILL_NOISE_RE.search(top_text):
+        return 0, [_compact_cell(c) for c in cells[0]], None
     for header_idx in range(min(2, len(cells))):
         headers = [_compact_cell(c) for c in cells[header_idx]]
         exact = next(
-            (i for i, h in enumerate(headers) if "毛利率" in h and not any(k in h for k in ("增减", "变动", "同比", "差"))),
+            (
+                i for i, h in enumerate(headers)
+                if "毛利率" in h and len(h) <= 18
+                and not any(k in h for k in ("增减", "变动", "同比", "差", "折现率", "增长率"))
+            ),
             None,
         )
         if exact is not None:
             return header_idx, headers, exact
     return 0, [_compact_cell(c) for c in cells[0]], None
+
+
+def _find_rev_cost_segment_cols(cells: Sequence[Sequence[Any]]) -> tuple[int, list[str], int, int] | None:
+    """Detect Note/H1 segment revenue+cost tables (e.g. 合同分类/商品类型 with 营业收入 & 营业成本)."""
+    for header_idx in range(min(2, len(cells))):
+        headers = [_compact_cell(c) for c in cells[header_idx]]
+        rev_col = next((i for i, h in enumerate(headers) if h in {"营业收入", "主营业务收入", "收入"} or (len(h) <= 10 and "营业收入" in h and "比" not in h)), None)
+        cost_col = next((i for i, h in enumerate(headers) if h in {"营业成本", "主营业务成本", "成本"} or (len(h) <= 10 and "营业成本" in h and "比" not in h)), None)
+        if rev_col is not None and cost_col is not None:
+            # Verify it is a product/segment breakdown table (not a generic 2-row summary)
+            col0_vals = [_compact_cell(row[0]) for row in cells if row]
+            if any(_SEGMENT_REVENUE_COST_TITLE_RE.search(v) for v in col0_vals):
+                return header_idx, headers, rev_col, cost_col
+    return None
+
+
+def _find_segment_matrix(cells: Sequence[Sequence[Any]]) -> tuple[list[str], int, int] | None:
+    """Detect transposed segment report matrix: columns=segments, rows include 主营业务收入 & 主营业务成本."""
+    if len(cells) < 3 or len(cells[0]) < 3:
+        return None
+    headers = [_compact_cell(c) for c in cells[0]]
+    if headers[0] not in {"项目", "分部项目", ""}:
+        return None
+    rev_row = next((r for r, row in enumerate(cells[1:], start=1) if row and _compact_cell(row[0]) in {"主营业务收入", "营业收入", "对外交易收入"}), None)
+    cost_row = next((r for r, row in enumerate(cells[1:], start=1) if row and _compact_cell(row[0]) in {"主营业务成本", "营业成本", "对外交易成本"}), None)
+    if rev_row is None or cost_row is None:
+        return None
+    if any(k in "".join(headers[1:]) for k in ("抵销", "合计")) or len(headers) >= 4:
+        return headers, rev_row, cost_row
+    return None
 
 
 def locate_segment_margin_tables(
@@ -542,7 +585,7 @@ def locate_segment_margin_tables(
     *,
     document_declares_rmb: bool = False,
 ) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
-    """Locate '看分业务毛利' original tables and per-segment gross-margin cells."""
+    """Locate '看分业务毛利' original tables (direct margin column, rev/cost breakdown, or segment matrix)."""
     anchors: list[ClickableEvidenceAnchor] = []
     basis_list: list[AccountingBasisCheck] = []
 
@@ -554,89 +597,164 @@ def locate_segment_margin_tables(
             cells = table.get("cells") or []
             if len(cells) < 2:
                 continue
-            header_idx, headers, margin_col = _find_header_and_margin_col(cells)
-            if margin_col is None:
-                continue
-            header_line = " ".join(headers)
-            has_rev_or_cost = any(k in header_line for k in ("营业收入", "主营业务收入", "营业成本", "收入"))
-            has_subheaders = any(_SEGMENT_SUBHEADER_RE.fullmatch(_compact_cell(row[0])) for row in cells[header_idx + 1:] if row)
-            is_segment = bool(_SEGMENT_TITLE_RE.search(page_text)) or has_subheaders or any(
-                k in header_line for k in ("分行业", "分产品", "分地区", "业务", "产品")
-            )
-            if not (has_rev_or_cost or is_segment):
-                continue
-
             engine: Any = table.get("parser_engine") or "pdfplumber"
             table_id = str(table.get("table_id") or f"p{page_no}-t{t_idx + 1}")
             table_bbox = _normalize_bbox(table.get("bbox"))
             cell_bboxes = table.get("cell_bboxes") or []
-            basis = inspect_accounting_basis(
-                page_text,
-                headers,
-                title=identity.title,
-                report_period=identity.report_period,
-                document_declares_rmb=document_declares_rmb,
-            )
-            basis_list.append(basis)
 
-            # 1. Table-level anchor: "看分业务毛利"
-            summary_text = " | ".join(h for h in headers if h)
-            anchors.append(make_table_anchor(
-                identity,
-                label="看分业务毛利",
-                table_coord=TableCoordinate(
-                    physical_page=page_no,
-                    table_index=t_idx,
-                    table_id=table_id,
-                    row=None,
-                    col=None,
-                    bbox=table_bbox,
-                    row_label="分业务毛利原表",
-                    column_header=summary_text[:80],
-                ),
-                exact_text=summary_text or "分业务毛利原表",
-                anchor_kind="segment_margin_table",
-                basis=basis,
-                parser_engine=engine,
-            ))
-
-            # 2. Cell-level anchors for each segment row's primary 毛利率
-            active_group = ""
-            for r_idx, row in enumerate(cells[header_idx + 1:], start=header_idx + 1):
-                if not row:
+            # Layout A: Explicit 毛利率 column (annual report MD&A standard)
+            header_idx, headers, margin_col = _find_header_and_margin_col(cells)
+            if margin_col is not None:
+                header_line = " ".join(headers)
+                has_rev_or_cost = any(k in header_line for k in ("营业收入", "主营业务收入", "营业成本", "收入"))
+                has_subheaders = any(_SEGMENT_SUBHEADER_RE.fullmatch(_compact_cell(row[0])) for row in cells[header_idx + 1:] if row)
+                is_segment = bool(_SEGMENT_TITLE_RE.search(page_text)) or has_subheaders or any(
+                    k in header_line for k in ("分行业", "分产品", "分地区", "业务", "产品")
+                )
+                if not (has_rev_or_cost or is_segment):
                     continue
-                row_label = _clean_cell(row[0])
-                compact_label = _compact_cell(row[0])
-                if _SEGMENT_SUBHEADER_RE.fullmatch(compact_label):
-                    active_group = compact_label
-                    continue
-                if margin_col >= len(row):
-                    continue
-                val = _clean_cell(row[margin_col])
-                if not row_label or not val or row_label in {"合计", "总计"}:
-                    continue
-                cell_bbox = table_bbox
-                if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
-                    cell_bbox = _normalize_bbox(cell_bboxes[r_idx][margin_col], table_bbox)
-                display_row = f"{active_group} / {row_label}" if active_group else row_label
+                basis = inspect_accounting_basis(
+                    page_text, headers, title=identity.title,
+                    report_period=identity.report_period, document_declares_rmb=document_declares_rmb,
+                )
+                basis_list.append(basis)
+                summary_text = " | ".join(h for h in headers if h)
                 anchors.append(make_table_anchor(
                     identity,
-                    label=f"看分业务毛利 · {display_row}",
+                    label="看分业务毛利",
                     table_coord=TableCoordinate(
-                        physical_page=page_no,
-                        table_index=t_idx,
-                        table_id=table_id,
-                        row=r_idx,
-                        col=margin_col,
-                        bbox=cell_bbox,
-                        row_label=display_row,
-                        column_header=headers[margin_col],
+                        physical_page=page_no, table_index=t_idx, table_id=table_id,
+                        row=None, col=None, bbox=table_bbox,
+                        row_label="分业务毛利原表", column_header=summary_text[:80],
                     ),
-                    exact_text=f"{display_row} {headers[margin_col]}：{val}",
-                    anchor_kind="table_cell",
-                    basis=basis,
-                    parser_engine=engine,
+                    exact_text=summary_text or "分业务毛利原表",
+                    anchor_kind="segment_margin_table",
+                    basis=basis, parser_engine=engine,
                 ))
+                active_group = ""
+                for r_idx, row in enumerate(cells[header_idx + 1:], start=header_idx + 1):
+                    if not row:
+                        continue
+                    row_label = _clean_cell(row[0])
+                    compact_label = _compact_cell(row[0])
+                    if _SEGMENT_SUBHEADER_RE.fullmatch(compact_label):
+                        active_group = compact_label
+                        continue
+                    if margin_col >= len(row):
+                        continue
+                    val = _clean_cell(row[margin_col])
+                    if not row_label or not val or row_label in {"合计", "总计"}:
+                        continue
+                    cell_bbox = table_bbox
+                    if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
+                        cell_bbox = _normalize_bbox(cell_bboxes[r_idx][margin_col], table_bbox)
+                    display_row = f"{active_group} / {row_label}" if active_group else row_label
+                    anchors.append(make_table_anchor(
+                        identity,
+                        label=f"看分业务毛利 · {display_row}",
+                        table_coord=TableCoordinate(
+                            physical_page=page_no, table_index=t_idx, table_id=table_id,
+                            row=r_idx, col=margin_col, bbox=cell_bbox,
+                            row_label=display_row, column_header=headers[margin_col],
+                        ),
+                        exact_text=f"{display_row} {headers[margin_col]}：{val}",
+                        anchor_kind="table_cell",
+                        basis=basis, parser_engine=engine,
+                    ))
+                continue
+
+            # Layout B: Revenue + Cost breakdown table (e.g., 合同分类 / 商品类型 in SSE H1 notes)
+            rev_cost = _find_rev_cost_segment_cols(cells)
+            if rev_cost is not None:
+                h_idx, rc_headers, rev_col, cost_col = rev_cost
+                basis = inspect_accounting_basis(
+                    page_text, rc_headers, title=identity.title,
+                    report_period=identity.report_period, document_declares_rmb=document_declares_rmb,
+                )
+                basis_list.append(basis)
+                anchors.append(make_table_anchor(
+                    identity,
+                    label="看分业务毛利（收入成本原表）",
+                    table_coord=TableCoordinate(
+                        physical_page=page_no, table_index=t_idx, table_id=table_id,
+                        row=None, col=None, bbox=table_bbox,
+                        row_label="分业务收入成本原表",
+                        column_header=" | ".join(h for h in rc_headers if h)[:80],
+                    ),
+                    exact_text=" | ".join(h for h in rc_headers if h) or "分业务收入成本原表",
+                    anchor_kind="segment_margin_table",
+                    basis=basis, parser_engine=engine,
+                ))
+                for r_idx, row in enumerate(cells[h_idx + 1:], start=h_idx + 1):
+                    if not row or max(rev_col, cost_col) >= len(row):
+                        continue
+                    row_label = _clean_cell(row[0])
+                    rev_val, cost_val = _clean_cell(row[rev_col]), _clean_cell(row[cost_col])
+                    if not row_label or not rev_val or not cost_val or row_label in {"合计", "总计", "商品类型", "合同分类"}:
+                        continue
+                    if not (_NUMBER_CLEAN_RE.fullmatch(rev_val) and _NUMBER_CLEAN_RE.fullmatch(cost_val)):
+                        continue
+                    cell_bbox = table_bbox
+                    if r_idx < len(cell_bboxes) and rev_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][rev_col]:
+                        cell_bbox = _normalize_bbox(cell_bboxes[r_idx][rev_col], table_bbox)
+                    anchors.append(make_table_anchor(
+                        identity,
+                        label=f"看分业务毛利 · {row_label}",
+                        table_coord=TableCoordinate(
+                            physical_page=page_no, table_index=t_idx, table_id=table_id,
+                            row=r_idx, col=rev_col, bbox=cell_bbox,
+                            row_label=row_label, column_header=f"{rc_headers[rev_col]}／{rc_headers[cost_col]}",
+                        ),
+                        exact_text=f"{row_label} 营业收入：{rev_val}；营业成本：{cost_val}",
+                        anchor_kind="table_cell",
+                        basis=basis, parser_engine=engine,
+                    ))
+                continue
+
+            # Layout C: Transposed Segment Report Matrix (columns=segments, rows=主营业务收入 & 主营业务成本)
+            matrix = _find_segment_matrix(cells)
+            if matrix is not None:
+                m_headers, rev_row, cost_row = matrix
+                basis = inspect_accounting_basis(
+                    page_text, m_headers, title=identity.title,
+                    report_period=identity.report_period, document_declares_rmb=document_declares_rmb,
+                )
+                basis_list.append(basis)
+                anchors.append(make_table_anchor(
+                    identity,
+                    label="看分业务毛利（分部报告原表）",
+                    table_coord=TableCoordinate(
+                        physical_page=page_no, table_index=t_idx, table_id=table_id,
+                        row=None, col=None, bbox=table_bbox,
+                        row_label="分部报告原表",
+                        column_header=" | ".join(h for h in m_headers if h)[:80],
+                    ),
+                    exact_text=" | ".join(h for h in m_headers if h),
+                    anchor_kind="segment_margin_table",
+                    basis=basis, parser_engine=engine,
+                ))
+                for c_idx, seg_name in enumerate(m_headers[1:], start=1):
+                    if not seg_name or any(skip in seg_name for skip in ("抵销", "合计", "总计")):
+                        continue
+                    rev_val = _clean_cell(cells[rev_row][c_idx]) if c_idx < len(cells[rev_row]) else ""
+                    cost_val = _clean_cell(cells[cost_row][c_idx]) if c_idx < len(cells[cost_row]) else ""
+                    if not (_NUMBER_CLEAN_RE.fullmatch(rev_val) and _NUMBER_CLEAN_RE.fullmatch(cost_val)):
+                        continue
+                    cell_bbox = table_bbox
+                    if rev_row < len(cell_bboxes) and c_idx < len(cell_bboxes[rev_row]) and cell_bboxes[rev_row][c_idx]:
+                        cell_bbox = _normalize_bbox(cell_bboxes[rev_row][c_idx], table_bbox)
+                    anchors.append(make_table_anchor(
+                        identity,
+                        label=f"看分业务毛利 · 分部 / {seg_name}",
+                        table_coord=TableCoordinate(
+                            physical_page=page_no, table_index=t_idx, table_id=table_id,
+                            row=rev_row, col=c_idx, bbox=cell_bbox,
+                            row_label=_clean_cell(cells[rev_row][0]), column_header=seg_name,
+                        ),
+                        exact_text=f"{seg_name} 主营业务收入：{rev_val}；主营业务成本：{cost_val}",
+                        anchor_kind="table_cell",
+                        basis=basis, parser_engine=engine,
+                    ))
 
     return anchors, basis_list
 

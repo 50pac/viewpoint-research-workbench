@@ -855,8 +855,17 @@ def build_evidence_bundle_from_reading(
     explanation_query: str = "",
     use_docling: bool = True,
     docling_fallback: DoclingPageFallback | None = None,
+    auto_review: bool = True,
+    use_review_subagent: bool = True,
+    review_provider: Any = None,
+    review_subagent: Any = None,
+    review_calls_dir: Path | None = None,
 ) -> DocumentEvidenceBundle:
-    """Build a Pydantic-validated DocumentEvidenceBundle from an already-frozen reading packet (O(N))."""
+    """Build a Pydantic-validated DocumentEvidenceBundle from an already-frozen reading packet (O(N)).
+
+    When ``auto_review=True`` (the default), automatically runs Stage-1 deterministic
+    verification followed by the post-PDF review sub-agent (``PdfReviewSubagent``).
+    """
     identity = original_identity_from_document(document, stock_code=stock_code)
     declares_rmb = _document_declares_rmb(document)
     packet_pages = _load_all_packet_pages(Path(reading_dir), receipt)
@@ -937,7 +946,7 @@ def build_evidence_bundle_from_reading(
     all_anchors = tuple([*segment_anchors, *explanation_anchors])
     all_basis = tuple([*basis_checks, *seg_basis])
 
-    return DocumentEvidenceBundle(
+    bundle = DocumentEvidenceBundle(
         original=identity,
         anchors=all_anchors,
         unclear_amounts=tuple(unclear_alerts),
@@ -945,6 +954,23 @@ def build_evidence_bundle_from_reading(
         difficult_pages=sorted_difficult,
         docling_report=docling_report,
     )
+    if auto_review:
+        from .evidence_review import run_post_pdf_review
+
+        calls_target = review_calls_dir or (Path(reading_dir) / "review-subagent-calls")
+        review = run_post_pdf_review(
+            bundle,
+            document,
+            reading_dir=Path(reading_dir),
+            receipt=receipt,
+            packet_pages=packet_pages,
+            use_subagent=use_review_subagent,
+            review_provider=review_provider,
+            review_subagent=review_subagent,
+            calls_dir=calls_target,
+        )
+        bundle = bundle.model_copy(update={"review": review.model_dump(mode="json")})
+    return bundle
 
 
 def build_document_evidence_bundle(
@@ -956,8 +982,13 @@ def build_document_evidence_bundle(
     explanation_query: str = "",
     use_docling: bool = True,
     docling_fallback: DoclingPageFallback | None = None,
+    auto_review: bool = True,
+    use_review_subagent: bool = True,
+    review_provider: Any = None,
+    review_subagent: Any = None,
+    review_calls_dir: Path | None = None,
 ) -> tuple[Document, ReadingReceipt, DocumentEvidenceBundle]:
-    """End-to-end Step 3 indexer: pdfplumber primary -> Docling on difficult pages -> Pydantic bundle."""
+    """End-to-end Step 3 indexer: pdfplumber -> Docling on difficult pages -> auto sub-agent review."""
     pdf_path = Path(pdf_path)
     cleanup_dir: tempfile.TemporaryDirectory[str] | None = None
     if reading_dir is None:
@@ -977,6 +1008,11 @@ def build_document_evidence_bundle(
             explanation_query=explanation_query,
             use_docling=use_docling,
             docling_fallback=docling_fallback,
+            auto_review=auto_review,
+            use_review_subagent=use_review_subagent,
+            review_provider=review_provider,
+            review_subagent=review_subagent,
+            review_calls_dir=review_calls_dir,
         )
         return document, receipt, bundle
     finally:

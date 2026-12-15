@@ -191,7 +191,7 @@ class DoclingFallbackReport(Record):
 
 
 class DocumentEvidenceBundle(Record):
-    """Validated bundle of clickable anchors, basis checks, and unclear-amount alerts for one PDF."""
+    """Validated bundle of clickable anchors, basis checks, unclear-amount alerts, and review."""
 
     schema_version: Literal["clickable-evidence-v1"] = "clickable-evidence-v1"
     original: OriginalIdentity
@@ -200,6 +200,7 @@ class DocumentEvidenceBundle(Record):
     basis_checks: tuple[AccountingBasisCheck, ...] = ()
     difficult_pages: tuple[int, ...] = ()
     docling_report: DoclingFallbackReport
+    review: dict[str, Any] | None = None
 
 
 def build_click_target(

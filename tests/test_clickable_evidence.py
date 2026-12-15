@@ -128,7 +128,12 @@ def test_real_pdf_clickable_anchors_segment_margin_mda_and_unclear_amount(tmp_pa
         explanation_query="毛利率 光模块",
         use_docling=True,
         docling_fallback=fallback,
+        use_review_subagent=False,
     )
+    assert bundle.review is not None
+    assert bundle.review["replay_passed_anchors"] == bundle.review["checked_anchors"]
+    assert bundle.review["arithmetic_checked_rows"] >= 2
+    assert bundle.review["arithmetic_mismatches"] == 0
 
     # 1. Original identity records SHA256, period, verifiable publish date, version
     assert bundle.original.source_sha256 == document.sha256

@@ -27,6 +27,8 @@ def main() -> None:
     parser.add_argument("--query", default="", help="Optional keywords for locating management explanations")
     parser.add_argument("--reading-dir", type=Path, default=None, help="Optional directory to persist reading packet")
     parser.add_argument("--no-docling", action="store_true", help="Disable Docling fallback on difficult pages")
+    parser.add_argument("--no-subagent", action="store_true", help="Disable automatic post-PDF review sub-agent")
+    parser.add_argument("--no-review", action="store_true", help="Disable post-PDF review entirely")
     parser.add_argument("--output", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args()
 
@@ -46,6 +48,8 @@ def main() -> None:
         stock_code=args.code,
         explanation_query=args.query,
         use_docling=not args.no_docling,
+        auto_review=not args.no_review,
+        use_review_subagent=not args.no_subagent,
     )
     encoded = json.dumps(bundle.model_dump(mode="json"), ensure_ascii=False, indent=2)
     if args.output:

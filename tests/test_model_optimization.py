@@ -217,3 +217,57 @@ def test_anthropic_financial_skills_merged_into_task_outlines():
         "dcf-model",
     }
     assert expected <= all_skills
+
+
+def test_run_archive_call_uses_sqlite_exact_cache_and_tiered_effort_end_to_end(tmp_path):
+    import time
+
+    from viewpoint_archive.archive import RunArchive
+    from viewpoint_archive.domain import Record
+
+    class _MiniOut(Record):
+        tag: str
+        effort_seen: str
+
+    class _RecordingCodex(CodexProvider):
+        def __init__(self):
+            super().__init__(model="gpt-6-astra", executable="fake-codex", reasoning_effort="low")
+            self.invocations: list[tuple[str, str]] = []
+
+        def propose(self, task, payload, schema, output_dir, deadline, cancelled, *, reasoning_effort=None):
+            eff = reasoning_effort or self.reasoning_effort
+            self.invocations.append((task, eff))
+            return {"tag": task, "effort_seen": eff}
+
+    provider = _RecordingCodex()
+    archive = RunArchive(tmp_path / "archive", provider=provider)
+    with archive._db() as db:
+        db.execute(
+            "INSERT INTO runs(id,request_id,spec,budget_root,status) VALUES(?,?,?,?,?)",
+            ("run-1", "req-1", json.dumps({"mode": "research"}), "run-1", "running"),
+        )
+    snap = {"id": "run-1", "status": "running", "analysis_spec": {"mode": "research"}}
+    deadline = time.monotonic() + 60
+
+    # 1. Routine extract -> light tier ('low'), populates SQLite exact cache
+    out1 = archive._call(snap, "extract", {"text": "doc-A"}, _MiniOut, deadline)
+    assert out1.effort_seen == "low"
+    assert provider.invocations == [("extract", "low")]
+
+    # 2. Repeat exact same extract -> SQLite O(1) hit, 0 new model calls!
+    out2 = archive._call(snap, "extract", {"text": "doc-A"}, _MiniOut, deadline)
+    assert out2 == out1
+    assert provider.invocations == [("extract", "low")]
+    assert snap["model_cache_hits"] == 1
+
+    # 3. Critical disagreement task 'align' -> automatically routes to strong tier ('medium')
+    out_align = archive._call(snap, "align", {"pair": "p1"}, _MiniOut, deadline)
+    assert out_align.effort_seen == "medium"
+    assert provider.invocations[-1] == ("align", "medium")
+
+    # 4. High-intensity review on same extract payload -> escalates to 'high' & does NOT hit 'low' cache!
+    snap_high = {"id": "run-1", "status": "running", "high_intensity_review": True, "analysis_spec": {"mode": "research"}}
+    out_high = archive._call(snap_high, "extract", {"text": "doc-A"}, _MiniOut, deadline)
+    assert out_high.effort_seen == "high"
+    assert provider.invocations[-1] == ("extract", "high")
+    assert archive._model_cache().stats()["entries"] == 3

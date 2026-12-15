@@ -151,6 +151,8 @@ _TASK_TO_OUTLINE = {
     "chart": "routine_extraction",
     "pdf_review": "pdf_review",
     "align": "broker_thesis_tracker",
+    "assess": "broker_thesis_tracker",
+    "revise": "broker_thesis_tracker",
     "verify": "broker_thesis_tracker",
     "synthesize": "broker_thesis_tracker",
     "broker_review": "broker_thesis_tracker",

@@ -34,6 +34,8 @@ TaskTier = Literal["light", "strong"]
 LIGHT_TASKS = frozenset({"select", "extract", "chart", "pdf_review", "routine_extraction"})
 STRONG_TASKS = frozenset({
     "align",
+    "assess",
+    "revise",
     "verify",
     "synthesize",
     "financial_review",
@@ -86,15 +88,20 @@ def build_exact_cache_key(
     prompt_version: str,
     input_evidence: Any,
     output_schema: dict[str, Any],
+    image_digests: Sequence[str] = (),
 ) -> ExactCacheKey:
     """Build a validated ExactCacheKey covering all 6 required cache dimensions."""
     strict = _strict_schema(output_schema)
+    evidence_envelope = (
+        {"payload": input_evidence, "images": list(image_digests)}
+        if image_digests else input_evidence
+    )
     return ExactCacheKey(
         model=model,
         reasoning_effort=reasoning_effort,
         task=task,
         prompt_version=prompt_version,
-        input_evidence_digest=canonical_digest(input_evidence),
+        input_evidence_digest=canonical_digest(evidence_envelope),
         output_schema_digest=canonical_digest(strict),
     )
 

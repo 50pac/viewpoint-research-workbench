@@ -668,20 +668,81 @@ class RunArchive:
             limit = snapshot.get("timeout_seconds", self.timeout)
             raise ModelFailure("timeout", f"任务已达{limit:g}秒执行上限，保留部分结果")
 
+    def _model_cache(self):
+        from .model_optimization import ModelCallCacheStore
+
+        cache = getattr(self, "_exact_model_cache", None)
+        if cache is None:
+            cache = ModelCallCacheStore(self.root / "model-cache.sqlite3")
+            self._exact_model_cache = cache
+        return cache
+
+    def _resolve_call_effort(self, snapshot: dict, task: str) -> str:
+        from .model_optimization import STRONG_TASKS
+
+        spec = snapshot.get("analysis_spec") or {}
+        explicit = snapshot.get("reasoning_effort") or (spec.get("reasoning_effort") if isinstance(spec, dict) else None)
+        if explicit in {"low", "medium", "high"}:
+            return explicit
+        if snapshot.get("high_intensity_review") or (isinstance(spec, dict) and spec.get("high_intensity_review")):
+            return "high"
+        provider_effort = getattr(self.provider, "reasoning_effort", "low")
+        if provider_effort == "high":
+            return "high"
+        if task in STRONG_TASKS:
+            return "medium" if provider_effort == "low" else provider_effort
+        return provider_effort
+
     def _call(self, snapshot: dict, task: str, payload: dict, schema_type, deadline: float):
+        import inspect
+
+        from .model_optimization import build_exact_cache_key, task_prompt_version
+        from .provider import _validated_images
+
         self._checkpoint(snapshot, deadline)
         schema = schema_type.model_json_schema()
+        effective_effort = self._resolve_call_effort(snapshot, task)
+        exact_key = None
         if isinstance(self.provider, CodexProvider):
             schema = _strict_schema(schema)
-            cached = self.provider.cached_response(task, payload, schema, self.root / "calls")
+            image_paths = _validated_images(task, payload, self.root)
+            image_digests = [hashlib.sha256(path.read_bytes()).hexdigest() for path in image_paths]
+            exact_key = build_exact_cache_key(
+                model=self.provider.model,
+                reasoning_effort=effective_effort,
+                task=task,
+                prompt_version=task_prompt_version(task),
+                input_evidence=payload,
+                output_schema=schema,
+                image_digests=image_digests,
+            )
+            sqlite_hit = self._model_cache().get(exact_key)
+            if sqlite_hit is not None:
+                try:
+                    result = schema_type.model_validate(sqlite_hit)
+                except ValidationError:
+                    pass
+                else:
+                    self._checkpoint(snapshot, deadline)
+                    self._event(snapshot["id"], "model_cache", {"cache": "sqlite", "cache_key": exact_key.digest[:16],
+                        "task": task, "reasoning_effort": effective_effort,
+                        "result_sha256": hashlib.sha256(_json(sqlite_hit).encode()).hexdigest()})
+                    snapshot["model_cache_hits"] = snapshot.get("model_cache_hits", 0) + 1
+                    snapshot.setdefault("model_cache_tasks", []).append(task)
+                    return result
+            cached = self.provider.cached_response(
+                task, payload, schema, self.root / "calls", reasoning_effort=effective_effort
+            )
             if cached:
                 try:
                     result = schema_type.model_validate(cached[0])
                 except ValidationError:
                     pass
                 else:
+                    self._model_cache().put(exact_key, cached[0], elapsed_ms=0)
                     self._checkpoint(snapshot, deadline)
                     self._event(snapshot["id"], "model_cache", {"attempt": cached[1], "task": task,
+                        "reasoning_effort": effective_effort,
                         "result_sha256": hashlib.sha256(_json(cached[0]).encode()).hexdigest()})
                     snapshot["model_cache_hits"] = snapshot.get("model_cache_hits", 0) + 1
                     snapshot.setdefault("model_cache_tasks", []).append(task)
@@ -706,22 +767,34 @@ class RunArchive:
         self._save(snapshot)
         output = self.root / "calls" / f"{attempt:06d}"
         self._event(snapshot["id"], "model_reserved", {"attempt": attempt, "task": task,
+                    "reasoning_effort": effective_effort,
                     "input_sha256": hashlib.sha256(_json(payload).encode()).hexdigest(),
                     "schema_sha256": hashlib.sha256(_json(schema).encode()).hexdigest()})
         started = time.monotonic()
-        call_deadline = min(deadline, started + {"extract": 75, "select": 75, "align": 45, "assess": 50, "revise": 60, "chart": 180}[task])
+        timeouts = {"extract": 75, "select": 75, "align": 45, "assess": 50, "revise": 60, "chart": 180,
+                    "pdf_review": 60, "financial_two_year_review": 90, "broker_thesis_tracker": 90,
+                    "valuation_context": 75, "incremental_quarter_update": 75}
+        call_deadline = min(deadline, started + timeouts.get(task, 75))
+        propose_kwargs = (
+            {"reasoning_effort": effective_effort}
+            if "reasoning_effort" in inspect.signature(self.provider.propose).parameters else {}
+        )
         try:
             response = self.provider.propose(task, payload, schema, output,
-                                             call_deadline, lambda: self._cancelled(snapshot["id"]))
+                                             call_deadline, lambda: self._cancelled(snapshot["id"]),
+                                             **propose_kwargs)
             result = schema_type.model_validate(response)
             self._checkpoint(snapshot, deadline)
-            self._event(snapshot["id"], "model_validated", {"attempt": attempt})
+            if exact_key is not None:
+                self._model_cache().put(exact_key, response, elapsed_ms=int((time.monotonic() - started) * 1000))
+            self._event(snapshot["id"], "model_validated", {"attempt": attempt, "reasoning_effort": effective_effort})
             return result
         except (ValidationError, ModelFailure) as error:
             self._event(snapshot["id"], "model_rejected", {"attempt": attempt, "error": str(error)})
             raise
         finally:
             snapshot.setdefault("call_timings", []).append({"task": task,
+                "reasoning_effort": effective_effort,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "allocated_seconds": round(max(0, call_deadline - started), 3)})
 

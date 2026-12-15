@@ -495,15 +495,42 @@ class PdfReviewSubagent:
         schema = _strict_schema(SubagentReviewOutput.model_json_schema())
         check_cancel = cancelled or (lambda: False)
 
-        # Reuse exact cached sub-agent review when calls_dir already has an identical call (0 model calls)
+        from .model_optimization import ModelCallCacheStore, build_exact_cache_key, task_prompt_version
+
+        model_name = str(getattr(provider, "model", "") or "unknown")
+        cache_store = ModelCallCacheStore(Path(calls_dir) / "model-cache.sqlite3") if calls_dir is not None else None
+        cache_key = build_exact_cache_key(
+            model=model_name,
+            reasoning_effort=self._reasoning_effort,  # type: ignore[arg-type]
+            task="pdf_review",
+            prompt_version=task_prompt_version("pdf_review"),
+            input_evidence=payload,
+            output_schema=schema,
+        )
+
+        # 1. O(1) SQLite exact cache lookup (0 model calls)
+        if cache_store is not None:
+            sqlite_hit = cache_store.get(cache_key)
+            if sqlite_hit is not None:
+                try:
+                    parsed = SubagentReviewOutput.model_validate(sqlite_hit)
+                    return _merge_subagent_result(
+                        stage1, parsed, model_name=model_name, status="cached", model_calls=0
+                    )
+                except Exception:
+                    pass
+
+        # 2. Legacy folder cache fallback with automatic SQLite backfill
         if calls_dir is not None and hasattr(provider, "cached_response"):
             cached = provider.cached_response("pdf_review", payload, schema, Path(calls_dir))
             if cached is not None:
                 raw_cached, _ = cached
                 try:
                     parsed = SubagentReviewOutput.model_validate(raw_cached)
+                    if cache_store is not None:
+                        cache_store.put(cache_key, raw_cached, elapsed_ms=0)
                     return _merge_subagent_result(
-                        stage1, parsed, model_name=getattr(provider, "model", ""), status="cached", model_calls=0
+                        stage1, parsed, model_name=model_name, status="cached", model_calls=0
                     )
                 except Exception:
                     pass
@@ -520,6 +547,7 @@ class PdfReviewSubagent:
         call_dir = call_root / f"pdf-review-{call_key}"
         call_dir.mkdir(parents=True, exist_ok=True)
 
+        started = time.perf_counter()
         try:
             raw = provider.propose(
                 "pdf_review",
@@ -530,10 +558,12 @@ class PdfReviewSubagent:
                 check_cancel,
             )
             parsed = SubagentReviewOutput.model_validate(raw)
+            if cache_store is not None:
+                cache_store.put(cache_key, raw, elapsed_ms=int((time.perf_counter() - started) * 1000))
             return _merge_subagent_result(
                 stage1,
                 parsed,
-                model_name=getattr(provider, "model", ""),
+                model_name=model_name,
                 status="completed",
                 model_calls=1,
             )

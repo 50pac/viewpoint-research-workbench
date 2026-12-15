@@ -296,7 +296,11 @@ class CodexProvider:
     def cached_extraction(self, payload: dict, schema: dict, calls_dir: Path) -> tuple[dict, str] | None:
         return self.cached_response("extract", payload, schema, calls_dir)
 
-    def cached_response(self, task: str, payload: dict, schema: dict, calls_dir: Path) -> tuple[dict, str] | None:
+    def cached_response(self, task: str, payload: dict, schema: dict, calls_dir: Path,
+                        *, reasoning_effort: str | None = None) -> tuple[dict, str] | None:
+        effective_effort = reasoning_effort or self.reasoning_effort
+        if effective_effort not in {"low", "medium", "high"}:
+            raise ValueError("项目推理强度须为low、medium或high")
         _validated_images(task, payload, Path(calls_dir).resolve().parent)
         schema = _strict_schema(schema)
         prompt = make_prompt(task, payload)
@@ -305,7 +309,9 @@ class CodexProvider:
                 continue
             try:
                 status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
-                if status.get("status") != "received" or status.get("model") != self.model or status.get("task") != task:
+                if (status.get("status") != "received" or status.get("model") != self.model
+                        or status.get("task") != task
+                        or status.get("reasoning_effort", "low") != effective_effort):
                     continue
                 if (folder / "input.txt").read_text(encoding="utf-8") != prompt:
                     continue
@@ -317,7 +323,11 @@ class CodexProvider:
         return None
 
     def propose(self, task: str, payload: dict, schema: dict, output_dir: Path,
-                deadline: float, cancelled: Callable[[], bool]) -> dict:
+                deadline: float, cancelled: Callable[[], bool],
+                *, reasoning_effort: str | None = None) -> dict:
+        effective_effort = reasoning_effort or self.reasoning_effort
+        if effective_effort not in {"low", "medium", "high"}:
+            raise ValueError("项目推理强度须为low、medium或high")
         if not self.executable:
             raise ModelFailure("unavailable", "未找到 Codex CLI")
         if task not in TASKS:
@@ -341,7 +351,7 @@ class CodexProvider:
         result_path = output_dir / "result.json"
         command = [self.executable, "exec", "--ignore-user-config", "--ephemeral",
                    "--skip-git-repo-check", "--sandbox", "read-only", "--json", "--color", "never",
-                   "--model", self.model, "-c", f'model_reasoning_effort="{self.reasoning_effort}"',
+                   "--model", self.model, "-c", f'model_reasoning_effort="{effective_effort}"',
                    "-c", 'approval_policy="never"', "-c", "features.shell_tool=false",
                    "-c", "features.unified_exec=false", "-c", 'web_search="disabled"',
                    "--cd", str(context.resolve()), "--output-schema", str(schema_path.resolve()),
@@ -419,5 +429,5 @@ class CodexProvider:
                 "status": status, "model": self.model, "task": task,
                 "prompt_version": "chart-reading-v2" if task == "chart" else "research-4.0",
                 "cleanup_warning": cleanup_warning,
-                "reasoning_effort": self.reasoning_effort, "call_timeout_seconds": effective_timeout,
+                "reasoning_effort": effective_effort, "call_timeout_seconds": effective_timeout,
                 "elapsed_seconds": round(time.monotonic() - started, 3)}, ensure_ascii=False), encoding="utf-8")

@@ -102,6 +102,61 @@ def _broker_evidence(snapshot, observations, group, documents):
         st.caption("当前材料缺少可绑定到本项预测的后续实际值。")
 
 
+def _show_two_year_financial_review(snapshot, key, cache):
+    from .two_year_financial_review import (
+        TwoYearFinancialReview,
+        TwoYearFinancialReviewGenerator,
+        period_snapshots_from_financial_result,
+    )
+
+    review = cache.get("two_year_financial_review") if isinstance(cache, dict) else None
+    if review is None:
+        saved = snapshot.get("two_year_financial_review")
+        if isinstance(saved, dict):
+            try:
+                review = TwoYearFinancialReview.model_validate(saved)
+            except Exception:
+                review = None
+        if review is None:
+            periods = period_snapshots_from_financial_result(snapshot)
+            if not periods:
+                return
+            company_info = (snapshot.get("analysis_spec") or {}).get("company") or snapshot.get("company") or {}
+            company_name = (
+                company_info.get("name") or company_info.get("short_name")
+                if isinstance(company_info, dict) else str(company_info or "目标公司")
+            ) or "目标公司"
+            stock_code = str(company_info.get("code") or "") if isinstance(company_info, dict) else ""
+            review = TwoYearFinancialReviewGenerator().generate(
+                company_name, periods, stock_code=stock_code, use_ai=False
+            )
+        if isinstance(cache, dict):
+            cache["two_year_financial_review"] = review
+
+    st.subheader("这家公司两年里发生了什么变化（两年经营复盘）")
+    st.info(review.headline)
+    st.caption(
+        f"覆盖期间：{' / '.join(review.periods_covered) or '待补充'} · "
+        f"证据支撑层级：{'披露事实＋管理层解释＋AI推论' if review.evidence_depth_reached == 'full_three_layers' else '披露事实＋管理层解释' if review.evidence_depth_reached == 'facts_and_management' else '仅披露事实'}"
+    )
+    st.markdown(f"**靠什么赚钱**：{review.how_it_makes_money.summary}")
+    for heading, items in (
+        ("披露事实", review.disclosed_facts),
+        ("管理层解释", review.management_explanations),
+        ("AI 推论", review.ai_inferences),
+    ):
+        if not items:
+            continue
+        st.markdown(f"**{heading}**")
+        for item in items:
+            ev_suffix = f"  `{' · '.join(item.evidence_labels)}`" if item.evidence_labels else ""
+            st.write(f"- **{item.topic}**：{item.statement}{ev_suffix}")
+    if review.uncertainties:
+        with st.expander(f"还有什么不确定（{len(review.uncertainties)}项）", key=key + "-two-year-uncertainties"):
+            for note in review.uncertainties:
+                st.write(f"- {note}")
+
+
 def _show_broker_review(snapshot, key, cache, documents):
     from .broker_review import build_broker_review
 
@@ -195,6 +250,8 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     else:
         st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
     mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
+    if mode in {"financial", "comprehensive"}:
+        _show_two_year_financial_review(snapshot, key, cache)
     if mode == "comprehensive":
         _show_broker_review(snapshot, key, cache, documents or {})
     disclosures = brief.get("financial_disclosures") or {}

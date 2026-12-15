@@ -1,0 +1,268 @@
+"""Tests for Step 5: Two-year financial operating review across multiple companies & evidence ceilings."""
+from __future__ import annotations
+
+from decimal import Decimal
+
+from viewpoint_archive.clickable_evidence import (
+    OriginalIdentity,
+    TextSpanLocation,
+    make_quote_anchor,
+)
+from viewpoint_archive.model_optimization import ModelCallCacheStore
+from viewpoint_archive.two_year_financial_review import (
+    PeriodFinancialSnapshot,
+    SegmentMetricPoint,
+    TwoYearFinancialReviewGenerator,
+    period_snapshots_from_financial_result,
+)
+
+
+def _quote_anchor(doc_id: str, company: str, period: str, page: int, text: str):
+    identity = OriginalIdentity(
+        document_id=doc_id,
+        source_sha256="a" * 64,
+        company=company,
+        title=f"{period}年度报告",
+        kind="disclosure",
+        report_period=period,
+        verifiable_published_at="2026-03-26",
+    )
+    return make_quote_anchor(
+        identity,
+        label="看管理层解释",
+        text_span=TextSpanLocation(physical_page=page, start=0, end=len(text)),
+        exact_text=text,
+        anchor_kind="management_explanation",
+    )
+
+
+def _hgtech_snapshots():
+    q_rev = _quote_anchor("hg-25fy", "华工科技", "2025FY", 16, "报告期内，光电器件系列产品营业收入同比增长53.39%，主要系AI算力需求带动海外800G光模块放量。")
+    q_cf = _quote_anchor("hg-25fy", "华工科技", "2025FY", 19, "经营活动现金流改善主要系重点客户回款加快与存货周转效率提升。")
+    return [
+        PeriodFinancialSnapshot(
+            period="2024FY",
+            published_at="2025-04-12",
+            document_id="hg-24fy",
+            source_sha256="1" * 64,
+            revenue_cny=Decimal("11709000000"),
+            parent_profit_cny=Decimal("1221000000"),
+            operating_cash_flow_cny=Decimal("920000000"),
+            capex_cny=Decimal("1100000000"),
+            gross_margin_pct=Decimal("21.10"),
+            segments=(
+                SegmentMetricPoint(period="2024FY", segment_name="光电器件系列产品", category="分产品", revenue_cny=Decimal("3975000000"), gross_margin_pct=Decimal("8.41"), click_target="evidence://hg-24fy#page=18&table=1&row=7&col=3"),
+                SegmentMetricPoint(period="2024FY", segment_name="敏感元器件", category="分产品", revenue_cny=Decimal("3668000000"), gross_margin_pct=Decimal("25.70")),
+                SegmentMetricPoint(period="2024FY", segment_name="激光加工装备及智能制造产线", category="分产品", revenue_cny=Decimal("3492000000"), gross_margin_pct=Decimal("30.96")),
+            ),
+        ),
+        PeriodFinancialSnapshot(
+            period="2025FY",
+            published_at="2026-03-26",
+            document_id="hg-25fy",
+            source_sha256="2" * 64,
+            revenue_cny=Decimal("14355000000"),
+            parent_profit_cny=Decimal("1471000000"),
+            operating_cash_flow_cny=Decimal("1620000000"),
+            capex_cny=Decimal("980000000"),
+            gross_margin_pct=Decimal("21.14"),
+            segments=(
+                SegmentMetricPoint(period="2025FY", segment_name="光电器件系列产品", category="分产品", revenue_cny=Decimal("6097000000"), gross_margin_pct=Decimal("13.26"), evidence_label="看分业务毛利 · 光电器件（2025FY P18）", click_target="evidence://hg-25fy#page=18&table=1&row=7&col=3"),
+                SegmentMetricPoint(period="2025FY", segment_name="敏感元器件", category="分产品", revenue_cny=Decimal("4027000000"), gross_margin_pct=Decimal("24.46"), evidence_label="看分业务毛利 · 敏感元器件（2025FY P18）", click_target="evidence://hg-25fy#page=18&table=1&row=8&col=3"),
+                SegmentMetricPoint(period="2025FY", segment_name="激光加工装备及智能制造产线", category="分产品", revenue_cny=Decimal("3636000000"), gross_margin_pct=Decimal("29.40")),
+            ),
+            management_quotes=(q_rev, q_cf),
+            evidence_anchors=(q_rev, q_cf),
+        ),
+    ]
+
+
+def _yili_snapshots():
+    return [
+        PeriodFinancialSnapshot(
+            period="2024FY",
+            published_at="2025-04-30",
+            document_id="yl-24fy",
+            source_sha256="3" * 64,
+            revenue_cny=Decimal("115780000000"),
+            parent_profit_cny=Decimal("8453000000"),
+            operating_cash_flow_cny=Decimal("21740000000"),
+            capex_cny=Decimal("4800000000"),
+            gross_margin_pct=Decimal("33.88"),
+            segments=(
+                SegmentMetricPoint(period="2024FY", segment_name="液体乳", category="分产品", revenue_cny=Decimal("75000000000"), gross_margin_pct=Decimal("30.90")),
+                SegmentMetricPoint(period="2024FY", segment_name="奶粉及奶制品", category="分产品", revenue_cny=Decimal("29680000000"), gross_margin_pct=Decimal("40.10")),
+                SegmentMetricPoint(period="2024FY", segment_name="冷饮产品", category="分产品", revenue_cny=Decimal("8720000000"), gross_margin_pct=Decimal("37.20")),
+            ),
+        ),
+        PeriodFinancialSnapshot(
+            period="2025FY",
+            published_at="2026-04-30",
+            document_id="yl-25fy",
+            source_sha256="4" * 64,
+            revenue_cny=Decimal("115636000000"),
+            parent_profit_cny=Decimal("10820000000"),
+            operating_cash_flow_cny=Decimal("22400000000"),
+            capex_cny=Decimal("4100000000"),
+            gross_margin_pct=Decimal("34.93"),
+            segments=(
+                SegmentMetricPoint(period="2025FY", segment_name="液体乳", category="分产品", revenue_cny=Decimal("73100000000"), gross_margin_pct=Decimal("31.43")),
+                SegmentMetricPoint(period="2025FY", segment_name="奶粉及奶制品", category="分产品", revenue_cny=Decimal("32769000000"), gross_margin_pct=Decimal("41.58")),
+                SegmentMetricPoint(period="2025FY", segment_name="冷饮产品", category="分产品", revenue_cny=Decimal("9010000000"), gross_margin_pct=Decimal("37.89")),
+            ),
+        ),
+    ]
+
+
+def test_cross_company_dynamic_mainlines_and_strict_three_layer_separation():
+    gen = TwoYearFinancialReviewGenerator()
+
+    # 1. HGTech -> automatically identifies 光电器件 / 敏感元器件 / 激光装备 + all 4 inflection dimensions + 3 layers
+    hg = gen.generate("华工科技", _hgtech_snapshots(), stock_code="000988", use_ai=False)
+    assert hg.how_it_makes_money.primary_engines[:2] == ("光电器件系列产品", "敏感元器件")
+    assert {item.dimension for item in hg.what_changed} == {"business_mix", "profitability", "cash_flow", "capital_allocation"}
+    assert hg.evidence_depth_reached == "full_three_layers"
+    assert hg.disclosed_facts and hg.management_explanations and hg.ai_inferences
+    assert any("evidence://hg-25fy#page=18" in t for t in hg.how_it_makes_money.evidence_targets)
+    assert any("800G光模块" in m.statement for m in hg.management_explanations)
+
+    # 2. Switch company to Yili (zero code/prompt changes!) -> dynamically picks 液体乳 / 奶粉及奶制品 / 冷饮产品
+    yl = gen.generate("伊利股份", _yili_snapshots(), stock_code="600887", use_ai=False)
+    assert yl.how_it_makes_money.primary_engines == ("液体乳", "奶粉及奶制品", "冷饮产品")
+    assert "光电器件" not in yl.headline and "液体乳" in yl.headline
+    # Profit (+28%) significantly outpaces flat revenue -> profitability divergence detected!
+    prof = next(item for item in yl.what_changed if item.dimension == "profitability")
+    assert prof.direction == "diverging"
+    # No MD&A quotes provided for Yili -> Layer 2 stays empty (evidence-depth ceiling honored!)
+    assert yl.management_explanations == ()
+    assert any("未绑定管理层" in u for u in yl.uncertainties)
+
+
+def test_single_period_enforces_evidence_depth_ceiling():
+    gen = TwoYearFinancialReviewGenerator()
+    only_one = gen.generate("华工科技", [_hgtech_snapshots()[0]], stock_code="000988", use_ai=False)
+    assert only_one.evidence_depth_reached == "facts_only"
+    assert only_one.what_changed == ()
+    assert only_one.ai_inferences == ()
+    assert any("缺少至少两个同类型报告期" in u for u in only_one.uncertainties)
+
+
+def test_grounded_ai_synthesis_filters_fabricated_targets_caches_and_updates_incrementally(tmp_path):
+    class _FakeAiProvider:
+        model = "gpt-6-astra"
+
+        def __init__(self):
+            self.calls = 0
+
+        def propose(self, task, payload, schema, output_dir, deadline, cancelled, *, reasoning_effort="medium"):
+            self.calls += 1
+            valid_first = next(iter(payload["valid_evidence_targets"]))
+            return {
+                "headline": "2024FY→2025FY，华工科技由传统激光向AI高速光联接升级，收入与现金流同步改善。",
+                "revenue_driver_summary": "公司核心收入引擎为光电器件与敏感元器件，激光装备提供高毛利底座。",
+                "inflections": [
+                    {
+                        "dimension": "business_mix",
+                        "title": "光联接跃升为第一引擎",
+                        "period_span": "2024FY → 2025FY",
+                        "direction": "accelerating",
+                        "disclosed_fact": "光电器件收入由39.75亿元增至60.97亿元（+53.39%）。",
+                        "management_explanation": "管理层指出海外800G光模块放量带动结构升级。",
+                        "ai_inference": "公司正从低毛利传统加工向高附加值AI光联接转型。",
+                        "cited_targets": [valid_first, "evidence://fabricated#page=999"],
+                    }
+                ],
+                "disclosed_facts": [
+                    {"topic": "光电器件放量", "statement": "光电器件毛利率由8.41%升至13.26%。", "cited_targets": [valid_first]}
+                ],
+                "management_explanations": [
+                    {"topic": "海外放量", "statement": "海外800G光模块批量交付。", "cited_targets": [valid_first]}
+                ],
+                "ai_inferences": [
+                    {"topic": "转型拐点", "statement": "高带宽光模块放量改善盈利弹性。", "cited_targets": [valid_first]}
+                ],
+                "uncertainties": ["北美大客户1.6T订单交付节奏仍待跟踪。"],
+            }
+
+    cache = ModelCallCacheStore(tmp_path / "cache.sqlite3")
+    provider = _FakeAiProvider()
+    gen = TwoYearFinancialReviewGenerator(cache=cache, provider=provider)
+    snaps = _hgtech_snapshots()
+
+    # 1. First AI generation -> 1 strong-tier call, fabricated evidence target stripped!
+    rev1 = gen.generate("华工科技", snaps, stock_code="000988", use_ai=True, output_dir=tmp_path / "calls")
+    assert rev1.generation_mode == "ai_synthesized"
+    assert rev1.model_calls == 1 and rev1.cached is False
+    assert rev1.reasoning_effort == "medium"
+    assert provider.calls == 1
+    assert "evidence://fabricated#page=999" not in rev1.what_changed[0].evidence_targets
+    assert len(rev1.what_changed[0].evidence_targets) == 1
+
+    # 2. Reopen exact same review -> 0 model calls (SQLite cache hit)!
+    rev_reopen = gen.generate("华工科技", snaps, stock_code="000988", use_ai=True, output_dir=tmp_path / "calls")
+    assert rev_reopen.cached is True and rev_reopen.model_calls == 0
+    assert provider.calls == 1
+
+    # 3. Incremental update with NO new quarter -> 0 model calls!
+    rev_same = gen.update_with_new_quarter("inc-0", "华工科技", snaps, snaps, rev1, stock_code="000988", use_ai=True)
+    assert rev_same.model_calls == 0 and rev_same.cached is True
+
+    # 4. Incremental update adding 2026Q3 -> reuses prior docs and refreshes final prose!
+    snaps_with_q3 = [
+        *snaps,
+        PeriodFinancialSnapshot(
+            period="2026Q3",
+            published_at="2026-10-30",
+            document_id="hg-26q3",
+            source_sha256="9" * 64,
+            revenue_cny=Decimal("11800000000"),
+            parent_profit_cny=Decimal("1320000000"),
+        ),
+    ]
+    rev_q3 = gen.update_with_new_quarter(
+        "inc-q3", "华工科技", snaps, snaps_with_q3, rev1, stock_code="000988", use_ai=True, output_dir=tmp_path / "calls2"
+    )
+    assert "2026Q3" in rev_q3.periods_covered
+    assert rev_q3.incremental_report is not None
+    assert "hg-26q3" in rev_q3.incremental_report["plan"]["new_or_changed_doc_ids"]
+    assert set(rev_q3.incremental_report["plan"]["reused_doc_ids"]) == {"hg-24fy", "hg-25fy"}
+
+
+def test_bridge_from_existing_financial_result_snapshot():
+    snapshot = {
+        "financial_result": {
+            "reports": [
+                {
+                    "filing_id": "000988-2024FY",
+                    "document_id": "d1",
+                    "source_sha256": "a" * 64,
+                    "published_at": "2025-04-12",
+                    "dimensions": {
+                        "values": [
+                            {"metric": "revenue", "scope": "consolidated", "amount_cny": "11709000000"},
+                            {"metric": "parent_profit", "scope": "consolidated", "amount_cny": "1221000000"},
+                            {"metric": "operating_cash_flow", "scope": "consolidated", "amount_cny": "920000000"},
+                        ]
+                    },
+                },
+                {
+                    "filing_id": "000988-2025FY",
+                    "document_id": "d2",
+                    "source_sha256": "b" * 64,
+                    "published_at": "2026-03-26",
+                    "dimensions": {
+                        "values": [
+                            {"metric": "revenue", "scope": "consolidated", "amount_cny": "14355000000"},
+                            {"metric": "parent_profit", "scope": "consolidated", "amount_cny": "1471000000"},
+                            {"metric": "operating_cash_flow", "scope": "consolidated", "amount_cny": "1620000000"},
+                        ]
+                    },
+                },
+            ]
+        }
+    }
+    snaps = period_snapshots_from_financial_result(snapshot)
+    assert [s.period for s in snaps] == ["2024FY", "2025FY"]
+    review = TwoYearFinancialReviewGenerator().generate("华工科技", snaps, stock_code="000988", use_ai=False)
+    assert len(review.what_changed) == 3  # business_mix, profitability, cash_flow
+    assert any("资本开支" in u for u in review.uncertainties)

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from pydantic import Field, model_validator
 
-from .domain import Document, Record, VerifiedQuote
+from .domain import Document, Record, VerifiedQuote, verify_quote
 from .temporal_material_plan import REVISION_PATTERN, filing_period
 
 BBox = tuple[float, float, float, float]
@@ -441,3 +441,83 @@ def format_clickable_anchor(anchor: ClickableEvidenceAnchor) -> str:
         else:
             loc += f" 表{anchor.table_coord.table_index + 1}"
     return f"{anchor.label}（{period} {loc}）"
+
+
+def resolve_clickable_anchor(
+    anchor_or_uri: ClickableEvidenceAnchor | str,
+    document: Document,
+    *,
+    reading_dir: Any = None,
+    receipt: Any = None,
+    context_chars: int = 120,
+) -> dict[str, Any]:
+    """Resolve a clickable anchor or evidence:// URI back to original table cells or quote context."""
+    from pathlib import Path
+
+    from .domain import Quote
+    from .pdf_reading import packet_page
+
+    if isinstance(anchor_or_uri, ClickableEvidenceAnchor):
+        uri = anchor_or_uri.click_target
+        if anchor_or_uri.original.source_sha256 != document.sha256:
+            raise ValueError("证据锚点原件指纹与当前文档不一致，拒绝解析")
+        expected_text = anchor_or_uri.exact_text
+        label = anchor_or_uri.label
+    else:
+        uri = str(anchor_or_uri)
+        expected_text = ""
+        label = ""
+
+    parsed = parse_click_target(uri)
+    if parsed["document_id"] != document.id:
+        raise ValueError("证据链接指向的文档编号与当前文档不符")
+    page_no = parsed["physical_page"]
+    page_obj = next((p for p in document.pages if p.number == page_no), None)
+    if page_obj is None:
+        raise ValueError(f"文档中不存在物理页 {page_no}")
+
+    result: dict[str, Any] = {
+        "document_id": document.id,
+        "source_sha256": document.sha256,
+        "title": document.meta.title,
+        "physical_page": page_no,
+        "label": label,
+        "click_target": uri,
+        "bbox": parsed.get("bbox"),
+    }
+
+    if "table" in parsed:
+        table_idx = parsed["table"]
+        result["kind"] = "table"
+        result["table_index"] = table_idx
+        result["row"] = parsed.get("row")
+        result["col"] = parsed.get("col")
+        if reading_dir is not None and receipt is not None:
+            rec = packet_page(Path(reading_dir), receipt, page_no)
+            tables = rec.get("tables") or []
+            if 0 <= table_idx < len(tables):
+                tbl = tables[table_idx]
+                result["table_cells"] = tbl.get("cells") or []
+                result["table_bbox"] = tbl.get("bbox")
+                r, c = parsed.get("row"), parsed.get("col")
+                if r is not None and c is not None and r < len(result["table_cells"]) and c < len(result["table_cells"][r]):
+                    result["cell_value"] = result["table_cells"][r][c]
+        if expected_text:
+            result["exact_text"] = expected_text
+        return result
+
+    result["kind"] = "quote"
+    text = page_obj.text
+    if "start" in parsed and "end" in parsed:
+        start, end = parsed["start"], parsed["end"]
+        if not (0 <= start < end <= len(text)):
+            raise ValueError("引句字符偏移超出当前物理页文本范围")
+        matched = text[start:end]
+        result["start"] = start
+        result["end"] = end
+        result["matched_text"] = matched
+        result["context_before"] = text[max(0, start - context_chars):start]
+        result["context_after"] = text[end:min(len(text), end + context_chars)]
+        if expected_text:
+            verify_quote(Quote(document_id=document.id, page=page_no, text=expected_text), {document.id: document})
+    return result

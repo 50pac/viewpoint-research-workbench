@@ -25,12 +25,15 @@ from viewpoint_archive.clickable_evidence import (
     build_click_target,
     format_clickable_anchor,
     parse_click_target,
+    resolve_clickable_anchor,
 )
 from viewpoint_archive.domain import DocumentMeta, Quote, verify_quote
 from viewpoint_archive.pdf_evidence_pipeline import (
     DoclingPageFallback,
     build_document_evidence_bundle,
+    detect_unclear_amounts,
     inspect_accounting_basis,
+    locate_segment_margin_tables,
 )
 
 pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
@@ -153,6 +156,9 @@ def test_real_pdf_clickable_anchors_segment_margin_mda_and_unclear_amount(tmp_pa
     assert optical_cell.table_coord.row == 1
     assert optical_cell.table_coord.col == 3
     assert "21.40%" in optical_cell.exact_text
+    resolved_cell = resolve_clickable_anchor(optical_cell, document, reading_dir=tmp_path / "reading", receipt=receipt)
+    assert resolved_cell["kind"] == "table"
+    assert resolved_cell["cell_value"] == "21.40%"
 
     # 3. Clicking "看管理层解释" locates the exact verified sentence on page 1
     mda_anchors = [a for a in bundle.anchors if a.label == "看管理层解释"]
@@ -165,6 +171,9 @@ def test_real_pdf_clickable_anchors_segment_margin_mda_and_unclear_amount(tmp_pa
     assert parsed_mda["physical_page"] == 1
     assert parsed_mda["start"] == top_mda.text_span.start
     assert parsed_mda["end"] == top_mda.text_span.end
+    resolved_mda = resolve_clickable_anchor(top_mda, document)
+    assert resolved_mda["kind"] == "quote"
+    assert "800G高速光模块" in resolved_mda["matched_text"]
 
     # 4. Unclear amounts point out exact page & field name ("传感器 / 营业收入" on page 2 + scanned page 3)
     garbled = [u for u in bundle.unclear_amounts if u.physical_page == 2 and "传感器" in u.field_name]
@@ -284,3 +293,67 @@ def test_docling_fallback_degrades_explicitly_when_package_not_installed(tmp_pat
     assert report.available is False
     assert report.pending_pages == (3, 5)
     assert "docling" in report.detail.lower()
+
+
+def test_real_ashare_edge_cases_boilerplate_restate_sse_units_pct_tables_and_subheaders():
+    # 1. Boilerplate '是否追溯调整或重述 □是 ☑否' must NOT flag as restated
+    q3_no_restate = inspect_accounting_basis(
+        "公司是否因会计政策变更及会计差错更正等追溯调整或重述以前年度会计数据 □是 ☑否\n"
+        "合并利润表 单位：元 币种：人民币 2026年1-9月",
+        ["项目", "2026年1-9月"],
+        title="2026年三季度报告",
+        report_period="2026Q3",
+    )
+    assert q3_no_restate.currency == "CNY"
+    assert q3_no_restate.unit_scale == "元"
+    assert q3_no_restate.restatement_status == "not_stated"
+    assert q3_no_restate.verified is True
+
+    # 2. Broker table '亿元人民币' recognized as CNY 亿元; percentage-only table does NOT alert missing unit
+    broker_basis = inspect_accounting_basis("盈利预测表", ["亿元人民币", "2024", "2025E"])
+    assert broker_basis.currency == "CNY" and broker_basis.unit_scale == "亿元"
+
+    pct_only_alerts = detect_unclear_amounts(
+        "doc-pct",
+        5,
+        [{"table_id": "t1", "bbox": [0, 0, 100, 50], "cells": [["同比", "2024", "2025E"], ["增速", "-3.5%", "-2.8%"]]}],
+        page_text="毛利率同比变动",
+        basis=AccountingBasisCheck(currency="unknown", unit_scale="unknown"),
+    )
+    assert pct_only_alerts == []
+
+    # 3. SZSE segment table with subheaders ('分行业', '分产品') and two '毛利率' columns picks primary 毛利率
+    identity = OriginalIdentity(
+        document_id="doc-szse",
+        source_sha256="b" * 64,
+        company="华工科技",
+        stock_code="000988",
+        title="2025年年度报告",
+        kind="disclosure",
+        report_period="2025FY",
+        verifiable_published_at="2026-03-26",
+    )
+    pages_data = {
+        18: {
+            "text": "（2）占公司营业收入或营业利润 10%以上的行业、产品、地区、销售模式的情况\n单位：元",
+            "tables": [
+                {
+                    "table_id": "p18-t1",
+                    "bbox": [36.0, 120.0, 560.0, 420.0],
+                    "cells": [
+                        ["", "营业收入", "营业成本", "毛利率", "营业收入比上年同期增减", "毛利率比上年同期增减"],
+                        ["分产品", None, None, None, None, None],
+                        ["光电器件系列产品", "6,096,823,863.78", "5,288,612,499.47", "13.26%", "53.39%", "4.85%"],
+                    ],
+                    "cell_bboxes": [],
+                    "parser_engine": "pdfplumber",
+                }
+            ],
+        }
+    }
+    anchors, _ = locate_segment_margin_tables(identity, pages_data, document_declares_rmb=True)
+    cell = next(a for a in anchors if "光电器件系列产品" in a.label)
+    assert cell.label == "看分业务毛利 · 分产品 / 光电器件系列产品"
+    assert cell.table_coord is not None and cell.table_coord.col == 3
+    assert "13.26%" in cell.exact_text
+    assert cell.basis is not None and cell.basis.currency == "CNY" and cell.basis.unit_scale == "元"

@@ -3,7 +3,9 @@ accounting basis auditing, unclear-amount alerts, and clickable table/quote anch
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import json
 import re
 import tempfile
 from collections.abc import Callable, Sequence
@@ -25,25 +27,42 @@ from .clickable_evidence import (
     original_identity_from_document,
 )
 from .domain import Document, DocumentMeta, Quote, verify_quote
-from .pdf_reading import ReadingReceipt, packet_page, read_document
+from .pdf_reading import ReadingReceipt, read_document, verify_packet
 
 _UNIT_CNY_RE = re.compile(
     r"(?:单位[：:]\s*人民币\s*(亿元|百万元|万元|千元|元)(?![/／每])"
+    r"|单位[：:]\s*(亿元|百万元|万元|千元|元)\s*[；;，,\s]*币种[：:]\s*(?:人民币|CNY|RMB)"
     r"|币种[：:]\s*(?:人民币|CNY|RMB)[^。\n]{0,24}?(亿元|百万元|万元|千元|元)"
-    r"|[（(]人民币\s*(亿元|百万元|万元|千元|元)[）)])",
+    r"|[（(]人民币\s*(亿元|百万元|万元|千元|元)[）)]"
+    r"|(亿元|百万元|万元|千元|元)\s*人民币)",
     re.I,
 )
-_UNIT_GENERIC_RE = re.compile(r"单位[：:]\s*(亿元|百万元|万元|千元|元)(?![/／每])")
-_FOREIGN_CURRENCY_RE = re.compile(r"(美元|USD|港元|港币|HKD|欧元|EUR)", re.I)
+_UNIT_GENERIC_RE = re.compile(r"(?:单位[：:]\s*(亿元|百万元|万元|千元|元)(?![/／每])|[（(](亿元|百万元|万元|千元|元)[）)])")
+_FOREIGN_CURRENCY_RE = re.compile(r"(?:币种[：:]\s*|单位[：:]\s*|[（(])(美元|USD|港元|港币|HKD|欧元|EUR)", re.I)
 _SEGMENT_TITLE_RE = re.compile(
-    r"主营业务分(?:行业|产品|地区|销售模式)|分产品情况|分行业情况|分业务|主营业务构成"
+    r"主营业务分(?:行业|产品|地区|销售模式)|分产品情况|分行业情况|分业务|主营业务构成|"
+    r"占公司营业收入或营业利润\s*10%以上的行业"
 )
+_SEGMENT_SUBHEADER_RE = re.compile(r"^(?:分行业|分产品|分地区|分销售模式|按行业|按产品|按地区)$")
 _MDA_CUE_RE = re.compile(
     r"(?:毛利率|营业收入|归属于上市公司股东的净利润|成本|销量|产能|海外|需求|价格|订单|研发|回款|现金流)"
-    r"[^。！？\n]{4,140}(?:主要系|主要是|原因|带动|导致|所致|提升|下降|增长|改善|承压|放量|影响)"
+    r"[^。！？\n]{4,160}(?:主要系|主要是|原因|带动|导致|所致|提升|下降|增长|改善|承压|放量|影响)"
+)
+_COVER_NOISE_RE = re.compile(r"证券研究报告|公司研究\s*/|流通\s*[ABH]\s*股|相关研究|投资评级|首次覆盖")
+_BOILERPLATE_RESTATE_NO_RE = re.compile(
+    r"是否[^。\n]{0,30}(?:追溯调整|重述)[^。\n]{0,40}(?:□\s*是\s*[☑✓√■]\s*否|不适用)"
+)
+_BOILERPLATE_RESTATE_YES_RE = re.compile(
+    r"是否[^。\n]{0,30}(?:追溯调整|重述)[^。\n]{0,40}[☑✓√■]\s*是"
 )
 _GARBLED_RE = re.compile(r"\ufffd|\(cid:\d+\)|[?？]{2,}")
 _NUMBER_CLEAN_RE = re.compile(r"^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$")
+_YEAR_OR_CODE_RE = re.compile(r"^(?:19|20)\d{2}[EF]?$|^\d{6}(?:\.(?:SH|SZ|BJ))?$")
+_MONETARY_AMOUNT_RE = re.compile(r"^[-+]?(?:\d{1,3}(?:,\d{3})+|\d{5,})(?:\.\d+)?$")
+_MONETARY_HEADER_RE = re.compile(r"营业收入|营业成本|净利润|利润总额|现金流量|资产|负债|金额|收入|成本|费用|余额|账面|坏账")
+_NON_MONETARY_TABLE_RE = re.compile(
+    r"姓名|性别|年龄|职务|任职状态|股东总数|普通股股东|持股数量|持股比例|股数|限售股|本次变动前|市场份额|专利|员工数量|在职员工"
+)
 _SPLIT_NUMBER_RE = re.compile(r"\d[\d,]*\s+\d+(?:\.\d+)?")
 _MIXED_ALPHA_NUM_RE = re.compile(r"(?:\d[A-Za-zIlOo?？*#]\d|\d+\.\d+\.\d+)")
 _SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?]?")
@@ -55,7 +74,11 @@ def _alert_id(document_id: str, page: int, field_name: str, reason: str) -> str:
 
 
 def _clean_cell(value: object) -> str:
-    return " ".join(str(value or "").split()).strip()
+    return "".join(str(value or "").splitlines()).strip()
+
+
+def _compact_cell(value: object) -> str:
+    return re.sub(r"\s+", "", str(value or ""))
 
 
 def _normalize_bbox(raw: Any, default: BBox = (0.0, 0.0, 1.0, 1.0)) -> BBox:
@@ -69,12 +92,32 @@ def _normalize_bbox(raw: Any, default: BBox = (0.0, 0.0, 1.0, 1.0)) -> BBox:
     return default
 
 
+def _load_all_packet_pages(directory: Path, receipt: ReadingReceipt) -> dict[int, dict[str, Any]]:
+    """Verify the frozen reading packet ONCE and stream every physical page in O(N)."""
+    path = verify_packet(directory, receipt)
+    pages: dict[int, dict[str, Any]] = {}
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            record = json.loads(line)
+            if record.get("kind") == "page":
+                pages[int(record["physical_page"])] = record
+    return pages
+
+
+def _document_declares_rmb(document: Document) -> bool:
+    """Check whether the filing itself declares RMB as its functional/reporting currency."""
+    head = "\n".join(page.text[:1500] for page in document.pages[:6])
+    return bool(re.search(r"人民币|币种[：:]\s*人民币|记账本位币为人民币|RMB|CNY", head, re.I))
+
+
 def inspect_accounting_basis(
     page_text: str,
     table_headers: Sequence[str] = (),
     *,
     title: str = "",
     report_period: str = "",
+    document_declares_rmb: bool = False,
+    inherited_basis: AccountingBasisCheck | None = None,
 ) -> AccountingBasisCheck:
     """Deterministically inspect RMB unit, consolidated/parent scope, period basis, and restatement."""
     headers_text = " ".join(_clean_cell(h) for h in table_headers if h)
@@ -84,7 +127,7 @@ def inspect_accounting_basis(
     # 1. Currency & unit scale
     currency: Any = "unknown"
     unit_scale: Any = "unknown"
-    foreign = _FOREIGN_CURRENCY_RE.search(headers_text or page_text[:1200])
+    foreign = _FOREIGN_CURRENCY_RE.search(f"{headers_text}\n{page_text[:1200]}")
     cny_match = _UNIT_CNY_RE.search(combined)
     if cny_match:
         currency = "CNY"
@@ -95,23 +138,26 @@ def inspect_accounting_basis(
         issues.append(f"原表币种为 {currency} 而非人民币，需确认折算口径。")
         generic = _UNIT_GENERIC_RE.search(combined)
         if generic:
-            unit_scale = generic.group(1)
+            unit_scale = next(g for g in generic.groups() if g)
     else:
         generic = _UNIT_GENERIC_RE.search(combined)
         if generic:
-            unit_scale = generic.group(1)
-            if "人民币" in combined or "CNY" in combined.upper() or "RMB" in combined.upper():
-                currency = "CNY"
-            else:
-                currency = "CNY"
+            unit_scale = next(g for g in generic.groups() if g)
+            currency = "CNY"
+            if not (document_declares_rmb or "人民币" in combined or "CNY" in combined.upper() or "RMB" in combined.upper()):
                 issues.append("检测到金额单位但未显式标明“人民币”币种，建议对照表头复核。")
+        elif inherited_basis is not None and inherited_basis.unit_scale != "unknown":
+            currency = inherited_basis.currency
+            unit_scale = inherited_basis.unit_scale
         else:
             issues.append("未在当前页检测到明确的人民币金额单位声明（元/万元/亿元）。")
 
     # 2. Entity scope: consolidated vs parent company vs segment
     entity_scope: Any = "unknown"
-    scope_probe = f"{headers_text}\n{page_text[:1000]}"
-    has_consolidated = bool(re.search(r"合并(?:利润表|资产负债表|现金流量表|报表|口径)|归属于上市公司股东|归属于母公司所有者", scope_probe))
+    scope_probe = f"{headers_text}\n{page_text[:1200]}"
+    has_consolidated = bool(
+        re.search(r"合并(?:利润表|资产负债表|现金流量表|报表|口径)|归属于上市公司股东|归属于母公司所有者", scope_probe)
+    )
     has_parent = bool(re.search(r"母公司(?:利润表|资产负债表|现金流量表|报表|口径)", scope_probe))
     has_segment = bool(_SEGMENT_TITLE_RE.search(scope_probe))
     if has_segment and not has_parent:
@@ -123,12 +169,14 @@ def inspect_accounting_basis(
     elif has_consolidated and has_parent:
         entity_scope = "unknown"
         issues.append("同页同时出现合并与母公司口径字样，需按具体表格列头复核。")
+    elif inherited_basis is not None and inherited_basis.entity_scope != "unknown":
+        entity_scope = inherited_basis.entity_scope
     else:
         issues.append("未明确合并或母公司口径。")
 
     # 3. Period basis: single_quarter / cumulative / annual / point_in_time
     period_basis: Any = "unknown"
-    period_probe = f"{headers_text}\n{title}\n{page_text[:1000]}"
+    period_probe = f"{headers_text}\n{title}\n{page_text[:1200]}"
     has_single_q = bool(re.search(r"本报告期|单季度|单季|7[-—–至]9月|4[-—–至]6月|10[-—–至]12月", period_probe))
     has_cum = bool(re.search(r"年初至报告期末|1[-—–至]9月|1[-—–至]6月|前三季度|半年度|累计", period_probe))
     has_annual = bool(re.search(r"年度报告|1[-—–至]12月|全年", period_probe)) or report_period.endswith("FY")
@@ -144,16 +192,21 @@ def inspect_accounting_basis(
         period_basis = "point_in_time"
     elif has_annual:
         period_basis = "annual"
+    elif inherited_basis is not None and inherited_basis.period_basis != "unknown":
+        period_basis = inherited_basis.period_basis
     else:
         issues.append("未明确单季、累计或全年期间口径。")
 
-    # 4. Restatement status
+    # 4. Restatement status (ignore boilerplate '是否追溯调整或重述 □是 ☑否')
     restatement_status: Any = "not_stated"
-    if re.search(r"追溯调整|重述|更正后|修订后", combined):
+    restate_probe = _BOILERPLATE_RESTATE_NO_RE.sub("", combined)
+    if _BOILERPLATE_RESTATE_YES_RE.search(combined) or re.search(
+        r"追溯调整|重述|更正后|修订后", f"{title}\n{headers_text}"
+    ) or re.search(r"(?<!是否因会计政策变更及会计差错更正等)(?:已追溯调整|追溯重述|经重述)", restate_probe):
         restatement_status = "restated"
-    elif re.search(r"调整后", combined):
+    elif re.search(r"调整后", f"{title}\n{headers_text}"):
         restatement_status = "adjusted"
-    elif re.search(r"调整前|未调整", combined):
+    elif re.search(r"调整前|未调整", f"{title}\n{headers_text}"):
         restatement_status = "unadjusted"
 
     verified = (
@@ -172,6 +225,28 @@ def inspect_accounting_basis(
         verified=verified,
         issues=tuple(issues),
     )
+
+
+def _table_needs_currency_unit(cells: Sequence[Sequence[Any]], headers: Sequence[str]) -> bool:
+    """Return True only when a table contains non-percentage monetary amounts (excluding share/roster tables)."""
+    header_joined = " ".join(headers)
+    if _NON_MONETARY_TABLE_RE.search(header_joined):
+        return False
+    first_col_joined = " ".join(_clean_cell(row[0]) for row in cells[1:6] if row)
+    if _NON_MONETARY_TABLE_RE.search(first_col_joined):
+        return False
+    monetary_header = bool(_MONETARY_HEADER_RE.search(header_joined))
+    monetary_cells = 0
+    for row in cells[1:]:
+        for raw in row[1:]:
+            val = _clean_cell(raw)
+            if not val or val.endswith("%") or _YEAR_OR_CODE_RE.fullmatch(val):
+                continue
+            if _MONETARY_AMOUNT_RE.fullmatch(val):
+                monetary_cells += 1
+                if monetary_cells >= 2:
+                    return True
+    return monetary_header and monetary_cells >= 1
 
 
 def detect_unclear_amounts(
@@ -220,7 +295,6 @@ def detect_unclear_amounts(
         if not cells:
             continue
         headers = [_clean_cell(c) for c in cells[0]]
-        has_numeric = False
 
         for r_idx, row in enumerate(cells[1:], start=1):
             row_label = _clean_cell(row[0]) if row else f"第{r_idx + 1}行"
@@ -255,10 +329,8 @@ def detect_unclear_amounts(
                     continue
 
                 if _NUMBER_CLEAN_RE.fullmatch(val):
-                    has_numeric = True
                     continue
 
-                # Only inspect cells that look numeric or contain garbled characters
                 if _GARBLED_RE.search(val):
                     reason = "金额或字段单元格含乱码／未映射字符，无法可靠读数。"
                     alerts.append(UnclearAmountAlert(
@@ -275,6 +347,9 @@ def detect_unclear_amounts(
                         needs_docling_fallback=True,
                     ))
                 elif re.search(r"\d", val) and (_SPLIT_NUMBER_RE.search(val) or _MIXED_ALPHA_NUM_RE.search(val)):
+                    # Ignore normal Chinese prose / dates / notes containing digits
+                    if re.search(r"[\u4e00-\u9fff]{3,}", val) and not _GARBLED_RE.search(val):
+                        continue
                     reason = "数字串存在异常空格拆分、字母混入或多重小数点，需核对原页数字边界。"
                     alerts.append(UnclearAmountAlert(
                         alert_id=_alert_id(document_id, physical_page, field_name, reason),
@@ -290,6 +365,8 @@ def detect_unclear_amounts(
                         needs_docling_fallback=True,
                     ))
                 elif re.search(r"\d", val) and "numeric_token_boundary_changed" in warning_codes:
+                    if re.search(r"[\u4e00-\u9fff]{3,}", val):
+                        continue
                     reason = "本页存在数字边界偏移告警，该字段数值需对照原格复核。"
                     alerts.append(UnclearAmountAlert(
                         alert_id=_alert_id(document_id, physical_page, field_name, reason),
@@ -305,7 +382,7 @@ def detect_unclear_amounts(
                         needs_docling_fallback=True,
                     ))
 
-        if has_numeric and basis is not None and basis.unit_scale == "unknown":
+        if basis is not None and basis.unit_scale == "unknown" and _table_needs_currency_unit(cells, headers):
             reason = "表格含数值但当页缺少明确人民币金额单位声明，不能直接折算人民币元。"
             alerts.append(UnclearAmountAlert(
                 alert_id=_alert_id(document_id, physical_page, f"{table_id} 金额单位", reason),
@@ -446,9 +523,24 @@ class DoclingPageFallback:
         return (0.0, 0.0, 1.0, 1.0)
 
 
+def _find_header_and_margin_col(cells: Sequence[Sequence[Any]]) -> tuple[int, list[str], int | None]:
+    """Find the header row (row 0 or 1) and the primary '毛利率' column (not YoY change)."""
+    for header_idx in range(min(2, len(cells))):
+        headers = [_compact_cell(c) for c in cells[header_idx]]
+        exact = next(
+            (i for i, h in enumerate(headers) if "毛利率" in h and not any(k in h for k in ("增减", "变动", "同比", "差"))),
+            None,
+        )
+        if exact is not None:
+            return header_idx, headers, exact
+    return 0, [_compact_cell(c) for c in cells[0]], None
+
+
 def locate_segment_margin_tables(
     identity: OriginalIdentity,
     pages_data: dict[int, dict[str, Any]],
+    *,
+    document_declares_rmb: bool = False,
 ) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
     """Locate '看分业务毛利' original tables and per-segment gross-margin cells."""
     anchors: list[ClickableEvidenceAnchor] = []
@@ -462,14 +554,16 @@ def locate_segment_margin_tables(
             cells = table.get("cells") or []
             if len(cells) < 2:
                 continue
-            headers = [_clean_cell(c) for c in cells[0]]
+            header_idx, headers, margin_col = _find_header_and_margin_col(cells)
+            if margin_col is None:
+                continue
             header_line = " ".join(headers)
-            has_margin_col = any("毛利率" in h for h in headers)
             has_rev_or_cost = any(k in header_line for k in ("营业收入", "主营业务收入", "营业成本", "收入"))
-            is_segment = bool(_SEGMENT_TITLE_RE.search(page_text)) or any(
+            has_subheaders = any(_SEGMENT_SUBHEADER_RE.fullmatch(_compact_cell(row[0])) for row in cells[header_idx + 1:] if row)
+            is_segment = bool(_SEGMENT_TITLE_RE.search(page_text)) or has_subheaders or any(
                 k in header_line for k in ("分行业", "分产品", "分地区", "业务", "产品")
             )
-            if not (has_margin_col and (has_rev_or_cost or is_segment)):
+            if not (has_rev_or_cost or is_segment):
                 continue
 
             engine: Any = table.get("parser_engine") or "pdfplumber"
@@ -477,7 +571,11 @@ def locate_segment_margin_tables(
             table_bbox = _normalize_bbox(table.get("bbox"))
             cell_bboxes = table.get("cell_bboxes") or []
             basis = inspect_accounting_basis(
-                page_text, headers, title=identity.title, report_period=identity.report_period
+                page_text,
+                headers,
+                title=identity.title,
+                report_period=identity.report_period,
+                document_declares_rmb=document_declares_rmb,
             )
             basis_list.append(basis)
 
@@ -502,37 +600,43 @@ def locate_segment_margin_tables(
                 parser_engine=engine,
             ))
 
-            # 2. Cell-level anchors for each segment row's 毛利率
-            margin_col = next((i for i, h in enumerate(headers) if "毛利率" in h), None)
-            if margin_col is not None:
-                for r_idx, row in enumerate(cells[1:], start=1):
-                    if margin_col >= len(row):
-                        continue
-                    row_label = _clean_cell(row[0])
-                    val = _clean_cell(row[margin_col])
-                    if not row_label or not val or row_label in {"合计", "总计"}:
-                        continue
-                    cell_bbox = table_bbox
-                    if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
-                        cell_bbox = _normalize_bbox(cell_bboxes[r_idx][margin_col], table_bbox)
-                    anchors.append(make_table_anchor(
-                        identity,
-                        label=f"看分业务毛利 · {row_label}",
-                        table_coord=TableCoordinate(
-                            physical_page=page_no,
-                            table_index=t_idx,
-                            table_id=table_id,
-                            row=r_idx,
-                            col=margin_col,
-                            bbox=cell_bbox,
-                            row_label=row_label,
-                            column_header=headers[margin_col],
-                        ),
-                        exact_text=f"{row_label} {headers[margin_col]}：{val}",
-                        anchor_kind="table_cell",
-                        basis=basis,
-                        parser_engine=engine,
-                    ))
+            # 2. Cell-level anchors for each segment row's primary 毛利率
+            active_group = ""
+            for r_idx, row in enumerate(cells[header_idx + 1:], start=header_idx + 1):
+                if not row:
+                    continue
+                row_label = _clean_cell(row[0])
+                compact_label = _compact_cell(row[0])
+                if _SEGMENT_SUBHEADER_RE.fullmatch(compact_label):
+                    active_group = compact_label
+                    continue
+                if margin_col >= len(row):
+                    continue
+                val = _clean_cell(row[margin_col])
+                if not row_label or not val or row_label in {"合计", "总计"}:
+                    continue
+                cell_bbox = table_bbox
+                if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
+                    cell_bbox = _normalize_bbox(cell_bboxes[r_idx][margin_col], table_bbox)
+                display_row = f"{active_group} / {row_label}" if active_group else row_label
+                anchors.append(make_table_anchor(
+                    identity,
+                    label=f"看分业务毛利 · {display_row}",
+                    table_coord=TableCoordinate(
+                        physical_page=page_no,
+                        table_index=t_idx,
+                        table_id=table_id,
+                        row=r_idx,
+                        col=margin_col,
+                        bbox=cell_bbox,
+                        row_label=display_row,
+                        column_header=headers[margin_col],
+                    ),
+                    exact_text=f"{display_row} {headers[margin_col]}：{val}",
+                    anchor_kind="table_cell",
+                    basis=basis,
+                    parser_engine=engine,
+                ))
 
     return anchors, basis_list
 
@@ -557,8 +661,12 @@ def locate_management_explanations(
     stock_code: str = "",
     max_hits: int = 5,
 ) -> list[ClickableEvidenceAnchor]:
-    """Locate '看管理层解释' original sentences verified via domain.verify_quote."""
+    """Locate verified explanation sentences ('看管理层解释' for disclosures, '看研报原句' for reports)."""
     identity = original_identity_from_document(document, stock_code=stock_code)
+    is_report = identity.kind == "report"
+    anchor_label = "看研报原句" if is_report else "看管理层解释"
+    anchor_kind: Any = "quote_sentence" if is_report else "management_explanation"
+
     keywords = [token for token in re.split(r"[\s,，、；;]+", query.strip()) if token]
     docs_map = {document.id: document}
     scored: list[tuple[int, int, str, BBox | None]] = []
@@ -571,6 +679,8 @@ def locate_management_explanations(
             sent = raw_sent.strip()
             if len(sent) < 12 or len(sent) > 360:
                 continue
+            if _COVER_NOISE_RE.search(sent):
+                continue
             score = 0
             if keywords:
                 hits = sum(1 for kw in keywords if kw in sent)
@@ -579,7 +689,7 @@ def locate_management_explanations(
                 score += hits * 10
             if _MDA_CUE_RE.search(sent):
                 score += 6
-            if re.search(r"主要系|主要是|变动原因|原因如下|管理层|报告期内", sent):
+            if re.search(r"主要系|主要是|变动原因|原因如下|管理层|报告期内|预计|有望", sent):
                 score += 4
             if score > 0:
                 scored.append((score, page.number, sent, _match_block_bbox(sent, blocks)))
@@ -600,7 +710,7 @@ def locate_management_explanations(
         seen_spans.add(span_key)
         anchors.append(make_quote_anchor(
             identity,
-            label="看管理层解释",
+            label=anchor_label,
             text_span=TextSpanLocation(
                 physical_page=verified.page,
                 start=verified.start,
@@ -608,10 +718,112 @@ def locate_management_explanations(
                 bbox=bbox,
             ),
             exact_text=verified.text,
-            anchor_kind="management_explanation",
+            anchor_kind=anchor_kind,
             parser_engine="pdfplumber",
         ))
     return anchors
+
+
+def build_evidence_bundle_from_reading(
+    document: Document,
+    receipt: ReadingReceipt,
+    reading_dir: Path,
+    *,
+    pdf_path: Path | None = None,
+    stock_code: str = "",
+    explanation_query: str = "",
+    use_docling: bool = True,
+    docling_fallback: DoclingPageFallback | None = None,
+) -> DocumentEvidenceBundle:
+    """Build a Pydantic-validated DocumentEvidenceBundle from an already-frozen reading packet (O(N))."""
+    identity = original_identity_from_document(document, stock_code=stock_code)
+    declares_rmb = _document_declares_rmb(document)
+    packet_pages = _load_all_packet_pages(Path(reading_dir), receipt)
+
+    pages_data: dict[int, dict[str, Any]] = {}
+    difficult_pages: set[int] = set(receipt.ocr_pages) | set(receipt.review_pages) | set(receipt.numeric_boundary_pages)
+    unclear_alerts: list[UnclearAmountAlert] = []
+    basis_checks: list[AccountingBasisCheck] = []
+    prev_table_basis: AccountingBasisCheck | None = None
+
+    for page in document.pages:
+        rec = packet_pages.get(page.number, {})
+        tables = [
+            {**tbl, "table_id": f"p{page.number}-t{i + 1}", "parser_engine": "pdfplumber"}
+            for i, tbl in enumerate(rec.get("tables") or [])
+        ]
+        pages_data[page.number] = {
+            "text": page.text,
+            "tables": tables,
+            "blocks": rec.get("blocks") or [],
+            "warnings": rec.get("warnings") or [],
+        }
+        page_basis = None
+        if tables:
+            first_headers = [_clean_cell(c) for c in (tables[0].get("cells") or [[]])[0]]
+            page_basis = inspect_accounting_basis(
+                page.text,
+                first_headers,
+                title=identity.title,
+                report_period=identity.report_period,
+                document_declares_rmb=declares_rmb,
+                inherited_basis=prev_table_basis,
+            )
+            basis_checks.append(page_basis)
+            prev_table_basis = page_basis if page_basis.unit_scale != "unknown" else prev_table_basis
+        else:
+            prev_table_basis = None
+
+        page_alerts = detect_unclear_amounts(
+            document.id,
+            page.number,
+            tables,
+            page_text=page.text,
+            page_warnings=rec.get("warnings") or [],
+            basis=page_basis,
+        )
+        for alert in page_alerts:
+            unclear_alerts.append(alert)
+            if alert.needs_docling_fallback:
+                difficult_pages.add(page.number)
+
+    sorted_difficult = tuple(sorted(difficult_pages))
+    if use_docling and pdf_path is not None:
+        fallback = docling_fallback or DoclingPageFallback()
+        recovered, docling_report = fallback.recover_pages(Path(pdf_path), sorted_difficult)
+        for page_no, rdata in recovered.items():
+            existing = pages_data.setdefault(page_no, {"text": "", "tables": [], "blocks": [], "warnings": []})
+            if rdata.get("text") and not existing["text"].strip():
+                existing["text"] = rdata["text"]
+            if rdata.get("tables"):
+                existing["tables"] = [*existing["tables"], *rdata["tables"]]
+    else:
+        docling_report = DoclingFallbackReport(
+            available=False,
+            pending_pages=sorted_difficult,
+            detail="本次未启用 Docling 补识别，困难页已保留标记。",
+        )
+
+    segment_anchors, seg_basis = locate_segment_margin_tables(
+        identity, pages_data, document_declares_rmb=declares_rmb
+    )
+    explanation_anchors = locate_management_explanations(
+        document,
+        query=explanation_query,
+        pages_data=pages_data,
+        stock_code=stock_code,
+    )
+    all_anchors = tuple([*segment_anchors, *explanation_anchors])
+    all_basis = tuple([*basis_checks, *seg_basis])
+
+    return DocumentEvidenceBundle(
+        original=identity,
+        anchors=all_anchors,
+        unclear_amounts=tuple(unclear_alerts),
+        basis_checks=all_basis,
+        difficult_pages=sorted_difficult,
+        docling_report=docling_report,
+    )
 
 
 def build_document_evidence_bundle(
@@ -635,79 +847,15 @@ def build_document_evidence_bundle(
 
     try:
         document, receipt = read_document(pdf_path, metadata, target_dir)
-        identity = original_identity_from_document(document, stock_code=stock_code)
-
-        pages_data: dict[int, dict[str, Any]] = {}
-        difficult_pages: set[int] = set(receipt.ocr_pages) | set(receipt.review_pages) | set(receipt.numeric_boundary_pages)
-        unclear_alerts: list[UnclearAmountAlert] = []
-        basis_checks: list[AccountingBasisCheck] = []
-
-        for page in document.pages:
-            rec = packet_page(target_dir, receipt, page.number)
-            tables = [
-                {**tbl, "table_id": f"p{page.number}-t{i + 1}", "parser_engine": "pdfplumber"}
-                for i, tbl in enumerate(rec.get("tables") or [])
-            ]
-            pages_data[page.number] = {
-                "text": page.text,
-                "tables": tables,
-                "blocks": rec.get("blocks") or [],
-                "warnings": rec.get("warnings") or [],
-            }
-            page_basis = None
-            if tables:
-                first_headers = [_clean_cell(c) for c in (tables[0].get("cells") or [[]])[0]]
-                page_basis = inspect_accounting_basis(
-                    page.text, first_headers, title=identity.title, report_period=identity.report_period
-                )
-                basis_checks.append(page_basis)
-            page_alerts = detect_unclear_amounts(
-                document.id,
-                page.number,
-                tables,
-                page_text=page.text,
-                page_warnings=rec.get("warnings") or [],
-                basis=page_basis,
-            )
-            for alert in page_alerts:
-                unclear_alerts.append(alert)
-                if alert.needs_docling_fallback:
-                    difficult_pages.add(page.number)
-
-        sorted_difficult = tuple(sorted(difficult_pages))
-        if use_docling:
-            fallback = docling_fallback or DoclingPageFallback()
-            recovered, docling_report = fallback.recover_pages(pdf_path, sorted_difficult)
-            for page_no, rdata in recovered.items():
-                existing = pages_data.setdefault(page_no, {"text": "", "tables": [], "blocks": [], "warnings": []})
-                if rdata.get("text") and not existing["text"].strip():
-                    existing["text"] = rdata["text"]
-                if rdata.get("tables"):
-                    existing["tables"] = [*existing["tables"], *rdata["tables"]]
-        else:
-            docling_report = DoclingFallbackReport(
-                available=False,
-                pending_pages=sorted_difficult,
-                detail="本次未启用 Docling 补识别，困难页已保留标记。",
-            )
-
-        segment_anchors, seg_basis = locate_segment_margin_tables(identity, pages_data)
-        explanation_anchors = locate_management_explanations(
+        bundle = build_evidence_bundle_from_reading(
             document,
-            query=explanation_query,
-            pages_data=pages_data,
+            receipt,
+            target_dir,
+            pdf_path=pdf_path,
             stock_code=stock_code,
-        )
-        all_anchors = tuple([*segment_anchors, *explanation_anchors])
-        all_basis = tuple([*basis_checks, *seg_basis])
-
-        bundle = DocumentEvidenceBundle(
-            original=identity,
-            anchors=all_anchors,
-            unclear_amounts=tuple(unclear_alerts),
-            basis_checks=all_basis,
-            difficult_pages=sorted_difficult,
-            docling_report=docling_report,
+            explanation_query=explanation_query,
+            use_docling=use_docling,
+            docling_fallback=docling_fallback,
         )
         return document, receipt, bundle
     finally:

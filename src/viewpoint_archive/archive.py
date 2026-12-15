@@ -671,11 +671,16 @@ class RunArchive:
     def _model_cache(self):
         from .model_optimization import ModelCallCacheStore
 
-        cache = getattr(self, "_exact_model_cache", None)
-        if cache is None:
-            cache = ModelCallCacheStore(self.root / "model-cache.sqlite3")
-            self._exact_model_cache = cache
-        return cache
+        lock = getattr(self, "_exact_model_cache_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._exact_model_cache_lock = lock
+        with lock:
+            cache = getattr(self, "_exact_model_cache", None)
+            if cache is None:
+                cache = ModelCallCacheStore(self.root / "model-cache.sqlite3")
+                self._exact_model_cache = cache
+            return cache
 
     def _resolve_call_effort(self, snapshot: dict, task: str) -> str:
         from .model_optimization import STRONG_TASKS

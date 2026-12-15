@@ -1,0 +1,715 @@
+"""Step 3 evidence pipeline: pdfplumber primary parsing, page-scoped Docling fallback,
+accounting basis auditing, unclear-amount alerts, and clickable table/quote anchors.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import tempfile
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from .clickable_evidence import (
+    AccountingBasisCheck,
+    BBox,
+    ClickableEvidenceAnchor,
+    DoclingFallbackReport,
+    DocumentEvidenceBundle,
+    OriginalIdentity,
+    TableCoordinate,
+    TextSpanLocation,
+    UnclearAmountAlert,
+    make_quote_anchor,
+    make_table_anchor,
+    original_identity_from_document,
+)
+from .domain import Document, DocumentMeta, Quote, verify_quote
+from .pdf_reading import ReadingReceipt, packet_page, read_document
+
+_UNIT_CNY_RE = re.compile(
+    r"(?:单位[：:]\s*人民币\s*(亿元|百万元|万元|千元|元)(?![/／每])"
+    r"|币种[：:]\s*(?:人民币|CNY|RMB)[^。\n]{0,24}?(亿元|百万元|万元|千元|元)"
+    r"|[（(]人民币\s*(亿元|百万元|万元|千元|元)[）)])",
+    re.I,
+)
+_UNIT_GENERIC_RE = re.compile(r"单位[：:]\s*(亿元|百万元|万元|千元|元)(?![/／每])")
+_FOREIGN_CURRENCY_RE = re.compile(r"(美元|USD|港元|港币|HKD|欧元|EUR)", re.I)
+_SEGMENT_TITLE_RE = re.compile(
+    r"主营业务分(?:行业|产品|地区|销售模式)|分产品情况|分行业情况|分业务|主营业务构成"
+)
+_MDA_CUE_RE = re.compile(
+    r"(?:毛利率|营业收入|归属于上市公司股东的净利润|成本|销量|产能|海外|需求|价格|订单|研发|回款|现金流)"
+    r"[^。！？\n]{4,140}(?:主要系|主要是|原因|带动|导致|所致|提升|下降|增长|改善|承压|放量|影响)"
+)
+_GARBLED_RE = re.compile(r"\ufffd|\(cid:\d+\)|[?？]{2,}")
+_NUMBER_CLEAN_RE = re.compile(r"^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$")
+_SPLIT_NUMBER_RE = re.compile(r"\d[\d,]*\s+\d+(?:\.\d+)?")
+_MIXED_ALPHA_NUM_RE = re.compile(r"(?:\d[A-Za-zIlOo?？*#]\d|\d+\.\d+\.\d+)")
+_SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?]?")
+
+
+def _alert_id(document_id: str, page: int, field_name: str, reason: str) -> str:
+    digest = hashlib.sha256(f"{document_id}|{page}|{field_name}|{reason}".encode("utf-8")).hexdigest()[:20]
+    return f"unclear-{digest}"
+
+
+def _clean_cell(value: object) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _normalize_bbox(raw: Any, default: BBox = (0.0, 0.0, 1.0, 1.0)) -> BBox:
+    if isinstance(raw, (list, tuple)) and len(raw) == 4:
+        try:
+            vals = tuple(float(v) for v in raw)
+            if vals[0] <= vals[2] and vals[1] <= vals[3]:
+                return vals  # type: ignore[return-value]
+        except (TypeError, ValueError):
+            pass
+    return default
+
+
+def inspect_accounting_basis(
+    page_text: str,
+    table_headers: Sequence[str] = (),
+    *,
+    title: str = "",
+    report_period: str = "",
+) -> AccountingBasisCheck:
+    """Deterministically inspect RMB unit, consolidated/parent scope, period basis, and restatement."""
+    headers_text = " ".join(_clean_cell(h) for h in table_headers if h)
+    combined = f"{title}\n{headers_text}\n{page_text}"
+    issues: list[str] = []
+
+    # 1. Currency & unit scale
+    currency: Any = "unknown"
+    unit_scale: Any = "unknown"
+    foreign = _FOREIGN_CURRENCY_RE.search(headers_text or page_text[:1200])
+    cny_match = _UNIT_CNY_RE.search(combined)
+    if cny_match:
+        currency = "CNY"
+        unit_scale = next(g for g in cny_match.groups() if g)
+    elif foreign:
+        token = foreign.group(1).upper()
+        currency = "USD" if token in {"美元", "USD"} else "HKD" if token in {"港元", "港币", "HKD"} else "EUR"
+        issues.append(f"原表币种为 {currency} 而非人民币，需确认折算口径。")
+        generic = _UNIT_GENERIC_RE.search(combined)
+        if generic:
+            unit_scale = generic.group(1)
+    else:
+        generic = _UNIT_GENERIC_RE.search(combined)
+        if generic:
+            unit_scale = generic.group(1)
+            if "人民币" in combined or "CNY" in combined.upper() or "RMB" in combined.upper():
+                currency = "CNY"
+            else:
+                currency = "CNY"
+                issues.append("检测到金额单位但未显式标明“人民币”币种，建议对照表头复核。")
+        else:
+            issues.append("未在当前页检测到明确的人民币金额单位声明（元/万元/亿元）。")
+
+    # 2. Entity scope: consolidated vs parent company vs segment
+    entity_scope: Any = "unknown"
+    scope_probe = f"{headers_text}\n{page_text[:1000]}"
+    has_consolidated = bool(re.search(r"合并(?:利润表|资产负债表|现金流量表|报表|口径)|归属于上市公司股东|归属于母公司所有者", scope_probe))
+    has_parent = bool(re.search(r"母公司(?:利润表|资产负债表|现金流量表|报表|口径)", scope_probe))
+    has_segment = bool(_SEGMENT_TITLE_RE.search(scope_probe))
+    if has_segment and not has_parent:
+        entity_scope = "segment"
+    elif has_consolidated and not has_parent:
+        entity_scope = "consolidated"
+    elif has_parent and not has_consolidated:
+        entity_scope = "parent_company"
+    elif has_consolidated and has_parent:
+        entity_scope = "unknown"
+        issues.append("同页同时出现合并与母公司口径字样，需按具体表格列头复核。")
+    else:
+        issues.append("未明确合并或母公司口径。")
+
+    # 3. Period basis: single_quarter / cumulative / annual / point_in_time
+    period_basis: Any = "unknown"
+    period_probe = f"{headers_text}\n{title}\n{page_text[:1000]}"
+    has_single_q = bool(re.search(r"本报告期|单季度|单季|7[-—–至]9月|4[-—–至]6月|10[-—–至]12月", period_probe))
+    has_cum = bool(re.search(r"年初至报告期末|1[-—–至]9月|1[-—–至]6月|前三季度|半年度|累计", period_probe))
+    has_annual = bool(re.search(r"年度报告|1[-—–至]12月|全年", period_probe)) or report_period.endswith("FY")
+    has_pit = bool(re.search(r"资产负债表|本报告期末|期末余额|年末余额", period_probe))
+    if has_single_q and has_cum:
+        period_basis = "cumulative" if "年初至报告期末" in headers_text else "single_quarter"
+        issues.append("同页并列单季与累计期间列，引用金额时需严格核对列头。")
+    elif has_single_q:
+        period_basis = "single_quarter"
+    elif has_cum:
+        period_basis = "cumulative"
+    elif has_pit and not has_annual:
+        period_basis = "point_in_time"
+    elif has_annual:
+        period_basis = "annual"
+    else:
+        issues.append("未明确单季、累计或全年期间口径。")
+
+    # 4. Restatement status
+    restatement_status: Any = "not_stated"
+    if re.search(r"追溯调整|重述|更正后|修订后", combined):
+        restatement_status = "restated"
+    elif re.search(r"调整后", combined):
+        restatement_status = "adjusted"
+    elif re.search(r"调整前|未调整", combined):
+        restatement_status = "unadjusted"
+
+    verified = (
+        currency == "CNY"
+        and unit_scale != "unknown"
+        and entity_scope != "unknown"
+        and period_basis != "unknown"
+        and not issues
+    )
+    return AccountingBasisCheck(
+        currency=currency,
+        unit_scale=unit_scale,
+        entity_scope=entity_scope,
+        period_basis=period_basis,
+        restatement_status=restatement_status,
+        verified=verified,
+        issues=tuple(issues),
+    )
+
+
+def detect_unclear_amounts(
+    document_id: str,
+    physical_page: int,
+    tables: Sequence[dict[str, Any]],
+    *,
+    page_text: str = "",
+    page_warnings: Sequence[dict[str, Any]] = (),
+    basis: AccountingBasisCheck | None = None,
+) -> list[UnclearAmountAlert]:
+    """Identify unreadable, garbled, split, or unitless amounts with exact page & field."""
+    alerts: list[UnclearAmountAlert] = []
+    warning_codes = {str(w.get("code", "")) for w in page_warnings if isinstance(w, dict)}
+
+    if "needs_ocr" in warning_codes or (not page_text.strip() and not tables):
+        reason = "物理页无原生文字层（疑似扫描页），金额与表格需由 Docling/OCR 补识别。"
+        alerts.append(UnclearAmountAlert(
+            alert_id=_alert_id(document_id, physical_page, "整页扫描区域", reason),
+            document_id=document_id,
+            physical_page=physical_page,
+            field_name="整页扫描区域",
+            raw_text="",
+            reason=reason,
+            needs_docling_fallback=True,
+        ))
+        return alerts
+
+    if "table_detection_failed" in warning_codes:
+        reason = "pdfplumber 表格线框检测失败，需用 Docling 补识别本页复杂表格。"
+        alerts.append(UnclearAmountAlert(
+            alert_id=_alert_id(document_id, physical_page, "复杂表格区域", reason),
+            document_id=document_id,
+            physical_page=physical_page,
+            field_name="复杂表格区域",
+            raw_text=page_text[:120],
+            reason=reason,
+            needs_docling_fallback=True,
+        ))
+
+    for t_idx, table in enumerate(tables):
+        table_id = str(table.get("table_id") or f"p{physical_page}-t{t_idx + 1}")
+        cells = table.get("cells") or []
+        cell_bboxes = table.get("cell_bboxes") or []
+        table_bbox = _normalize_bbox(table.get("bbox"))
+        if not cells:
+            continue
+        headers = [_clean_cell(c) for c in cells[0]]
+        has_numeric = False
+
+        for r_idx, row in enumerate(cells[1:], start=1):
+            row_label = _clean_cell(row[0]) if row else f"第{r_idx + 1}行"
+            if not row_label:
+                row_label = f"第{r_idx + 1}行"
+            for c_idx, raw_val in enumerate(row[1:], start=1):
+                val = _clean_cell(raw_val)
+                col_header = headers[c_idx] if c_idx < len(headers) and headers[c_idx] else f"第{c_idx + 1}列"
+                field_name = f"{row_label} / {col_header}"
+                cell_bbox = None
+                if r_idx < len(cell_bboxes) and c_idx < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][c_idx]:
+                    cell_bbox = _normalize_bbox(cell_bboxes[r_idx][c_idx], table_bbox)
+
+                if raw_val is None and "table_cells_unread" in warning_codes:
+                    reason = "该表格单元格未读出（可能为合并单元格或复杂排版），需对照原页或 Docling 复核。"
+                    alerts.append(UnclearAmountAlert(
+                        alert_id=_alert_id(document_id, physical_page, field_name, reason),
+                        document_id=document_id,
+                        physical_page=physical_page,
+                        field_name=field_name,
+                        raw_text="",
+                        reason=reason,
+                        table_id=table_id,
+                        row=r_idx,
+                        col=c_idx,
+                        bbox=cell_bbox or table_bbox,
+                        needs_docling_fallback=True,
+                    ))
+                    continue
+
+                if not val or val in {"-", "—", "--", "不适用", "N/A", "/"}:
+                    continue
+
+                if _NUMBER_CLEAN_RE.fullmatch(val):
+                    has_numeric = True
+                    continue
+
+                # Only inspect cells that look numeric or contain garbled characters
+                if _GARBLED_RE.search(val):
+                    reason = "金额或字段单元格含乱码／未映射字符，无法可靠读数。"
+                    alerts.append(UnclearAmountAlert(
+                        alert_id=_alert_id(document_id, physical_page, field_name, reason),
+                        document_id=document_id,
+                        physical_page=physical_page,
+                        field_name=field_name,
+                        raw_text=val,
+                        reason=reason,
+                        table_id=table_id,
+                        row=r_idx,
+                        col=c_idx,
+                        bbox=cell_bbox or table_bbox,
+                        needs_docling_fallback=True,
+                    ))
+                elif re.search(r"\d", val) and (_SPLIT_NUMBER_RE.search(val) or _MIXED_ALPHA_NUM_RE.search(val)):
+                    reason = "数字串存在异常空格拆分、字母混入或多重小数点，需核对原页数字边界。"
+                    alerts.append(UnclearAmountAlert(
+                        alert_id=_alert_id(document_id, physical_page, field_name, reason),
+                        document_id=document_id,
+                        physical_page=physical_page,
+                        field_name=field_name,
+                        raw_text=val,
+                        reason=reason,
+                        table_id=table_id,
+                        row=r_idx,
+                        col=c_idx,
+                        bbox=cell_bbox or table_bbox,
+                        needs_docling_fallback=True,
+                    ))
+                elif re.search(r"\d", val) and "numeric_token_boundary_changed" in warning_codes:
+                    reason = "本页存在数字边界偏移告警，该字段数值需对照原格复核。"
+                    alerts.append(UnclearAmountAlert(
+                        alert_id=_alert_id(document_id, physical_page, field_name, reason),
+                        document_id=document_id,
+                        physical_page=physical_page,
+                        field_name=field_name,
+                        raw_text=val,
+                        reason=reason,
+                        table_id=table_id,
+                        row=r_idx,
+                        col=c_idx,
+                        bbox=cell_bbox or table_bbox,
+                        needs_docling_fallback=True,
+                    ))
+
+        if has_numeric and basis is not None and basis.unit_scale == "unknown":
+            reason = "表格含数值但当页缺少明确人民币金额单位声明，不能直接折算人民币元。"
+            alerts.append(UnclearAmountAlert(
+                alert_id=_alert_id(document_id, physical_page, f"{table_id} 金额单位", reason),
+                document_id=document_id,
+                physical_page=physical_page,
+                field_name=f"表{t_idx + 1} 金额单位",
+                raw_text=" / ".join(h for h in headers if h)[:100],
+                reason=reason,
+                table_id=table_id,
+                bbox=table_bbox,
+                needs_docling_fallback=False,
+            ))
+
+    return alerts
+
+
+class DoclingPageFallback:
+    """Page-scoped Docling adapter invoked ONLY on scanned or difficult PDF pages."""
+
+    def __init__(self, converter_factory: Callable[[], Any] | None = None):
+        self._converter_factory = converter_factory
+
+    def _build_converter(self) -> Any | None:
+        if self._converter_factory is not None:
+            return self._converter_factory()
+        try:
+            from docling.document_converter import DocumentConverter  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        return DocumentConverter()
+
+    def recover_pages(
+        self,
+        pdf_path: Path,
+        difficult_pages: Sequence[int],
+    ) -> tuple[dict[int, dict[str, Any]], DoclingFallbackReport]:
+        pages = tuple(sorted({int(p) for p in difficult_pages if int(p) >= 1}))
+        if not pages:
+            return {}, DoclingFallbackReport(
+                available=self._converter_factory is not None or self._docling_installed(),
+                attempted_pages=(),
+                recovered_pages=(),
+                pending_pages=(),
+                detail="所有物理页均由原生 pdfplumber 完整解析，无需触发 Docling 补识别。",
+            )
+
+        converter = self._build_converter()
+        if converter is None:
+            return {}, DoclingFallbackReport(
+                available=False,
+                attempted_pages=(),
+                recovered_pages=(),
+                pending_pages=pages,
+                detail="当前环境未安装 docling，扫描页及复杂表格页已标记待补识别（安装 pip install -e \".[ocr]\" 可启用）。",
+            )
+
+        recovered: dict[int, dict[str, Any]] = {}
+        pending: list[int] = []
+        for page_no in pages:
+            try:
+                conv = converter.convert(str(pdf_path), page_range=(page_no, page_no))
+                doc_obj = getattr(conv, "document", conv)
+                text = ""
+                if hasattr(doc_obj, "export_to_markdown"):
+                    text = str(doc_obj.export_to_markdown() or "").strip()
+                elif hasattr(doc_obj, "text"):
+                    text = str(doc_obj.text or "").strip()
+                tables_out: list[dict[str, Any]] = []
+                for idx, tbl in enumerate(getattr(doc_obj, "tables", None) or []):
+                    grid = self._extract_docling_grid(tbl)
+                    if not grid:
+                        continue
+                    bbox = self._extract_docling_bbox(tbl)
+                    tables_out.append({
+                        "table_id": f"docling-p{page_no}-t{idx + 1}",
+                        "bbox": list(bbox),
+                        "cells": grid,
+                        "cell_bboxes": [],
+                        "parser_engine": "docling_fallback",
+                    })
+                if text or tables_out:
+                    recovered[page_no] = {"text": text, "tables": tables_out}
+                else:
+                    pending.append(page_no)
+            except Exception:
+                pending.append(page_no)
+
+        return recovered, DoclingFallbackReport(
+            available=True,
+            attempted_pages=pages,
+            recovered_pages=tuple(sorted(recovered)),
+            pending_pages=tuple(sorted(pending)),
+            detail=(
+                f"Docling 已按页补识别 {len(recovered)}/{len(pages)} 个困难页。"
+                if not pending else
+                f"Docling 已补识别 {len(recovered)}/{len(pages)} 页，另有 {len(pending)} 页待人工复核。"
+            ),
+        )
+
+    @staticmethod
+    def _docling_installed() -> bool:
+        import importlib.util
+
+        return importlib.util.find_spec("docling") is not None
+
+    @staticmethod
+    def _extract_docling_grid(table_obj: Any) -> list[list[str]]:
+        if isinstance(table_obj, dict) and isinstance(table_obj.get("cells"), list):
+            return [[_clean_cell(c) for c in row] for row in table_obj["cells"]]
+        if hasattr(table_obj, "export_to_dataframe"):
+            df = table_obj.export_to_dataframe()
+            headers = [_clean_cell(c) for c in df.columns]
+            rows = [[_clean_cell(v) for v in row] for row in df.values.tolist()]
+            return [headers, *rows] if headers else rows
+        data = getattr(table_obj, "data", None)
+        grid = getattr(data, "grid", None)
+        if grid:
+            return [[_clean_cell(getattr(cell, "text", cell)) for cell in row] for row in grid]
+        return []
+
+    @staticmethod
+    def _extract_docling_bbox(table_obj: Any) -> BBox:
+        if isinstance(table_obj, dict) and "bbox" in table_obj:
+            return _normalize_bbox(table_obj["bbox"])
+        prov = getattr(table_obj, "prov", None) or []
+        if prov:
+            bbox_obj = getattr(prov[0], "bbox", None)
+            if bbox_obj is not None:
+                vals = (
+                    getattr(bbox_obj, "l", 0.0),
+                    getattr(bbox_obj, "t", 0.0),
+                    getattr(bbox_obj, "r", 1.0),
+                    getattr(bbox_obj, "b", 1.0),
+                )
+                x0, x1 = sorted((float(vals[0]), float(vals[2])))
+                y0, y1 = sorted((float(vals[1]), float(vals[3])))
+                return (x0, y0, x1, y1)
+        return (0.0, 0.0, 1.0, 1.0)
+
+
+def locate_segment_margin_tables(
+    identity: OriginalIdentity,
+    pages_data: dict[int, dict[str, Any]],
+) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
+    """Locate '看分业务毛利' original tables and per-segment gross-margin cells."""
+    anchors: list[ClickableEvidenceAnchor] = []
+    basis_list: list[AccountingBasisCheck] = []
+
+    for page_no in sorted(pages_data):
+        pdata = pages_data[page_no]
+        page_text = str(pdata.get("text") or "")
+        tables = pdata.get("tables") or []
+        for t_idx, table in enumerate(tables):
+            cells = table.get("cells") or []
+            if len(cells) < 2:
+                continue
+            headers = [_clean_cell(c) for c in cells[0]]
+            header_line = " ".join(headers)
+            has_margin_col = any("毛利率" in h for h in headers)
+            has_rev_or_cost = any(k in header_line for k in ("营业收入", "主营业务收入", "营业成本", "收入"))
+            is_segment = bool(_SEGMENT_TITLE_RE.search(page_text)) or any(
+                k in header_line for k in ("分行业", "分产品", "分地区", "业务", "产品")
+            )
+            if not (has_margin_col and (has_rev_or_cost or is_segment)):
+                continue
+
+            engine: Any = table.get("parser_engine") or "pdfplumber"
+            table_id = str(table.get("table_id") or f"p{page_no}-t{t_idx + 1}")
+            table_bbox = _normalize_bbox(table.get("bbox"))
+            cell_bboxes = table.get("cell_bboxes") or []
+            basis = inspect_accounting_basis(
+                page_text, headers, title=identity.title, report_period=identity.report_period
+            )
+            basis_list.append(basis)
+
+            # 1. Table-level anchor: "看分业务毛利"
+            summary_text = " | ".join(h for h in headers if h)
+            anchors.append(make_table_anchor(
+                identity,
+                label="看分业务毛利",
+                table_coord=TableCoordinate(
+                    physical_page=page_no,
+                    table_index=t_idx,
+                    table_id=table_id,
+                    row=None,
+                    col=None,
+                    bbox=table_bbox,
+                    row_label="分业务毛利原表",
+                    column_header=summary_text[:80],
+                ),
+                exact_text=summary_text or "分业务毛利原表",
+                anchor_kind="segment_margin_table",
+                basis=basis,
+                parser_engine=engine,
+            ))
+
+            # 2. Cell-level anchors for each segment row's 毛利率
+            margin_col = next((i for i, h in enumerate(headers) if "毛利率" in h), None)
+            if margin_col is not None:
+                for r_idx, row in enumerate(cells[1:], start=1):
+                    if margin_col >= len(row):
+                        continue
+                    row_label = _clean_cell(row[0])
+                    val = _clean_cell(row[margin_col])
+                    if not row_label or not val or row_label in {"合计", "总计"}:
+                        continue
+                    cell_bbox = table_bbox
+                    if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
+                        cell_bbox = _normalize_bbox(cell_bboxes[r_idx][margin_col], table_bbox)
+                    anchors.append(make_table_anchor(
+                        identity,
+                        label=f"看分业务毛利 · {row_label}",
+                        table_coord=TableCoordinate(
+                            physical_page=page_no,
+                            table_index=t_idx,
+                            table_id=table_id,
+                            row=r_idx,
+                            col=margin_col,
+                            bbox=cell_bbox,
+                            row_label=row_label,
+                            column_header=headers[margin_col],
+                        ),
+                        exact_text=f"{row_label} {headers[margin_col]}：{val}",
+                        anchor_kind="table_cell",
+                        basis=basis,
+                        parser_engine=engine,
+                    ))
+
+    return anchors, basis_list
+
+
+def _match_block_bbox(snippet: str, blocks: Sequence[dict[str, Any]]) -> BBox | None:
+    compact_snippet = "".join(snippet.split())[:30]
+    if not compact_snippet:
+        return None
+    for block in blocks:
+        btext = "".join(str(block.get("text") or "").split())
+        if compact_snippet in btext or (len(btext) >= 10 and btext[:20] in compact_snippet):
+            if block.get("bbox"):
+                return _normalize_bbox(block["bbox"])
+    return None
+
+
+def locate_management_explanations(
+    document: Document,
+    *,
+    query: str = "",
+    pages_data: dict[int, dict[str, Any]] | None = None,
+    stock_code: str = "",
+    max_hits: int = 5,
+) -> list[ClickableEvidenceAnchor]:
+    """Locate '看管理层解释' original sentences verified via domain.verify_quote."""
+    identity = original_identity_from_document(document, stock_code=stock_code)
+    keywords = [token for token in re.split(r"[\s,，、；;]+", query.strip()) if token]
+    docs_map = {document.id: document}
+    scored: list[tuple[int, int, str, BBox | None]] = []
+
+    for page in document.pages:
+        if not page.text.strip():
+            continue
+        blocks = (pages_data or {}).get(page.number, {}).get("blocks") or []
+        for raw_sent in _SENTENCE_SPLIT_RE.findall(page.text):
+            sent = raw_sent.strip()
+            if len(sent) < 12 or len(sent) > 360:
+                continue
+            score = 0
+            if keywords:
+                hits = sum(1 for kw in keywords if kw in sent)
+                if hits == 0:
+                    continue
+                score += hits * 10
+            if _MDA_CUE_RE.search(sent):
+                score += 6
+            if re.search(r"主要系|主要是|变动原因|原因如下|管理层|报告期内", sent):
+                score += 4
+            if score > 0:
+                scored.append((score, page.number, sent, _match_block_bbox(sent, blocks)))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    anchors: list[ClickableEvidenceAnchor] = []
+    seen_spans: set[tuple[int, int, int]] = set()
+    for _, page_no, sent, bbox in scored:
+        if len(anchors) >= max_hits:
+            break
+        try:
+            verified = verify_quote(Quote(document_id=document.id, page=page_no, text=sent), docs_map)
+        except ValueError:
+            continue
+        span_key = (verified.page, verified.start, verified.end)
+        if span_key in seen_spans:
+            continue
+        seen_spans.add(span_key)
+        anchors.append(make_quote_anchor(
+            identity,
+            label="看管理层解释",
+            text_span=TextSpanLocation(
+                physical_page=verified.page,
+                start=verified.start,
+                end=verified.end,
+                bbox=bbox,
+            ),
+            exact_text=verified.text,
+            anchor_kind="management_explanation",
+            parser_engine="pdfplumber",
+        ))
+    return anchors
+
+
+def build_document_evidence_bundle(
+    pdf_path: Path,
+    metadata: DocumentMeta,
+    *,
+    reading_dir: Path | None = None,
+    stock_code: str = "",
+    explanation_query: str = "",
+    use_docling: bool = True,
+    docling_fallback: DoclingPageFallback | None = None,
+) -> tuple[Document, ReadingReceipt, DocumentEvidenceBundle]:
+    """End-to-end Step 3 indexer: pdfplumber primary -> Docling on difficult pages -> Pydantic bundle."""
+    pdf_path = Path(pdf_path)
+    cleanup_dir: tempfile.TemporaryDirectory[str] | None = None
+    if reading_dir is None:
+        cleanup_dir = tempfile.TemporaryDirectory(prefix="vp-reading-")
+        target_dir = Path(cleanup_dir.name)
+    else:
+        target_dir = Path(reading_dir)
+
+    try:
+        document, receipt = read_document(pdf_path, metadata, target_dir)
+        identity = original_identity_from_document(document, stock_code=stock_code)
+
+        pages_data: dict[int, dict[str, Any]] = {}
+        difficult_pages: set[int] = set(receipt.ocr_pages) | set(receipt.review_pages) | set(receipt.numeric_boundary_pages)
+        unclear_alerts: list[UnclearAmountAlert] = []
+        basis_checks: list[AccountingBasisCheck] = []
+
+        for page in document.pages:
+            rec = packet_page(target_dir, receipt, page.number)
+            tables = [
+                {**tbl, "table_id": f"p{page.number}-t{i + 1}", "parser_engine": "pdfplumber"}
+                for i, tbl in enumerate(rec.get("tables") or [])
+            ]
+            pages_data[page.number] = {
+                "text": page.text,
+                "tables": tables,
+                "blocks": rec.get("blocks") or [],
+                "warnings": rec.get("warnings") or [],
+            }
+            page_basis = None
+            if tables:
+                first_headers = [_clean_cell(c) for c in (tables[0].get("cells") or [[]])[0]]
+                page_basis = inspect_accounting_basis(
+                    page.text, first_headers, title=identity.title, report_period=identity.report_period
+                )
+                basis_checks.append(page_basis)
+            page_alerts = detect_unclear_amounts(
+                document.id,
+                page.number,
+                tables,
+                page_text=page.text,
+                page_warnings=rec.get("warnings") or [],
+                basis=page_basis,
+            )
+            for alert in page_alerts:
+                unclear_alerts.append(alert)
+                if alert.needs_docling_fallback:
+                    difficult_pages.add(page.number)
+
+        sorted_difficult = tuple(sorted(difficult_pages))
+        if use_docling:
+            fallback = docling_fallback or DoclingPageFallback()
+            recovered, docling_report = fallback.recover_pages(pdf_path, sorted_difficult)
+            for page_no, rdata in recovered.items():
+                existing = pages_data.setdefault(page_no, {"text": "", "tables": [], "blocks": [], "warnings": []})
+                if rdata.get("text") and not existing["text"].strip():
+                    existing["text"] = rdata["text"]
+                if rdata.get("tables"):
+                    existing["tables"] = [*existing["tables"], *rdata["tables"]]
+        else:
+            docling_report = DoclingFallbackReport(
+                available=False,
+                pending_pages=sorted_difficult,
+                detail="本次未启用 Docling 补识别，困难页已保留标记。",
+            )
+
+        segment_anchors, seg_basis = locate_segment_margin_tables(identity, pages_data)
+        explanation_anchors = locate_management_explanations(
+            document,
+            query=explanation_query,
+            pages_data=pages_data,
+            stock_code=stock_code,
+        )
+        all_anchors = tuple([*segment_anchors, *explanation_anchors])
+        all_basis = tuple([*basis_checks, *seg_basis])
+
+        bundle = DocumentEvidenceBundle(
+            original=identity,
+            anchors=all_anchors,
+            unclear_amounts=tuple(unclear_alerts),
+            basis_checks=all_basis,
+            difficult_pages=sorted_difficult,
+            docling_report=docling_report,
+        )
+        return document, receipt, bundle
+    finally:
+        if cleanup_dir is not None:
+            cleanup_dir.cleanup()

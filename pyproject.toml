@@ -20,6 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest==9.1.1", "pytest-benchmark>=5.1", "ruff==0.17.0"]
 sources = ["akshare>=1.14"]
+ocr = ["docling>=2.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -294,6 +294,139 @@ def _materials(items, styles):
     return result
 
 
+_DEPTH_LABELS = {
+    "full_three_layers": "披露事实＋管理层解释＋AI推论",
+    "facts_and_management": "披露事实＋管理层解释",
+    "facts_and_inference": "披露事实＋财务联动推论（缺管理层原句）",
+    "facts_only": "仅披露事实",
+}
+
+
+def _two_year_review_flowables(review, styles, *, compact=False):
+    if not isinstance(review, dict) or not review.get("headline"):
+        return []
+    out = []
+    out.append(_note(review["headline"], styles))
+    periods = " / ".join(_text(p) for p in (review.get("periods_covered") or []) if _text(p)) or "待补充"
+    depth = _DEPTH_LABELS.get(review.get("evidence_depth_reached"), _text(review.get("evidence_depth_reached")))
+    out.append(_p(f"覆盖期间：{periods}  |  证据支撑层级：{depth}", styles, "small"))
+    how = review.get("how_it_makes_money") or {}
+    if isinstance(how, dict) and how.get("summary"):
+        out.append(_p("靠什么赚钱：" + _text(how["summary"]), styles))
+    limit = 4 if compact else 20
+    for heading, field in (
+        ("披露事实", "disclosed_facts"),
+        ("管理层解释", "management_explanations"),
+        ("AI 推论", "ai_inferences"),
+    ):
+        items = review.get(field) or []
+        if not items:
+            continue
+        out.append(_p(heading, styles, "h2"))
+        rows = []
+        for item in items[:limit]:
+            labels = " · ".join(_text(v) for v in (item.get("evidence_labels") or []) if _text(v)) or "见完整证据索引"
+            rows.append([_text(item.get("topic")) or heading, _text(item.get("statement")), labels])
+        out.append(_table(["主题", f"{heading}要点", "原文证据"], rows, [.18, .60, .22], styles, style="small", padding=4))
+        if len(items) > limit:
+            out.append(_p(f"其余 {len(items) - limit} 条{heading}保留在完整附录版中。", styles, "tiny"))
+    uncertainties = review.get("uncertainties") or []
+    if uncertainties:
+        out.append(_p("还有什么不确定", styles, "h2"))
+        for note in uncertainties[: (4 if compact else 12)]:
+            out.append(_p("• " + _text(note), styles, "small"))
+    return out
+
+
+def _broker_lookback_flowables(lookback, styles, *, compact=False):
+    if not isinstance(lookback, dict):
+        return []
+    pairs = lookback.get("verification_pairs") or []
+    consensus = lookback.get("consensus_estimates") or []
+    risks = lookback.get("shared_risk_factors") or []
+    if not (pairs or consensus or risks):
+        return []
+    out = []
+    if lookback.get("headline"):
+        out.append(_note(lookback["headline"], styles))
+    dims = lookback.get("dimension_summaries") or []
+    if dims:
+        dim_rows = [
+            [
+                _text(d.get("dimension_label")),
+                _text(d.get("overall_status_label")),
+                str(d.get("total_claims", 0)),
+                _text(d.get("summary")),
+            ]
+            for d in dims
+        ]
+        out.append(_p("分维度兑现概览", styles, "h2"))
+        out.append(_table(["研究维度", "综合判定", "条数", "摘要"], dim_rows, [.17, .16, .09, .58], styles, style="small", padding=4))
+    if pairs:
+        limit = 6 if compact else 24
+        out.append(_p("当时研报原话 vs 后来公开披露验证", styles, "h2"))
+        pair_rows = []
+        for pair in pairs[:limit]:
+            claim = pair.get("left_claim") or {}
+            rd = pair.get("right_disclosure") or {}
+            left_lines = [
+                f"{_text(claim.get('institution'))} · {_text(claim.get('published_at')) or '日期未明'}",
+                f"{_text(pair.get('dimension_label'))} · 目标期：{_text(claim.get('target_period')) or '待明确'} · {_text(claim.get('metric'))}",
+                _text(claim.get("statement")),
+            ]
+            quote = _text(claim.get("quote_text"))
+            if quote and quote != _text(claim.get("statement")):
+                left_lines.append("原话：" + quote[:180])
+            if claim.get("evidence_label"):
+                left_lines.append("出处：" + _text(claim.get("evidence_label")))
+            right_lines = [f"判定：{_text(pair.get('status_label'))}"]
+            if rd:
+                pub = f"（披露日 {_text(rd.get('published_at'))}）" if rd.get("published_at") else ""
+                right_lines.append(f"实际披露：{_text(rd.get('period'))}{pub}")
+                if rd.get("actual_summary"):
+                    right_lines.append(_text(rd.get("actual_summary")))
+                ev_labels = " · ".join(_text(v) for v in (rd.get("evidence_labels") or []) if _text(v))
+                if ev_labels:
+                    right_lines.append("证据：" + ev_labels)
+            else:
+                right_lines.append("目标期后续披露尚未齐备")
+            if pair.get("verdict_detail"):
+                right_lines.append(_text(pair.get("verdict_detail")))
+            if pair.get("needs_revision") and pair.get("revision_reason"):
+                right_lines.append("需修正提示：" + _text(pair.get("revision_reason")))
+            pair_rows.append(["\n".join(filter(None, left_lines)), "\n".join(filter(None, right_lines))])
+        out.append(_table(["当时研报原话（左）", "后来公开披露验证（右）"], pair_rows, [.48, .52], styles, style="small", padding=5))
+        if len(pairs) > limit:
+            out.append(_p(f"另有 {len(pairs) - limit} 条机构判断核验记录保留在完整底稿与 JSON 证据包中。", styles, "tiny"))
+    if consensus:
+        out.append(_p("多机构一致预期汇总", styles, "h2"))
+        c_rows = [
+            [
+                _text(ce.get("target_period")),
+                _text(ce.get("metric")),
+                str(ce.get("institution_count", 0)),
+                _text(ce.get("summary")),
+            ]
+            for ce in consensus[: (6 if compact else 20)]
+        ]
+        out.append(_table(["目标期", "预测指标", "机构数", "一致预期与离散度"], c_rows, [.14, .18, .10, .58], styles, style="small", padding=4))
+    alerts = lookback.get("revision_alerts") or []
+    if alerts:
+        out.append(_p("新披露触发的旧判断修正提示", styles, "h2"))
+        for alert in alerts[: (4 if compact else 12)]:
+            out.append(_p(f"• {_text(alert.get('institution'))} · {_text(alert.get('metric'))}（{_text(alert.get('target_period'))}）：{_text(alert.get('reason'))}", styles, "small"))
+    divergences = lookback.get("peer_divergences") or []
+    if divergences:
+        out.append(_p("多机构预期分歧（不视作公司实际经营变化）", styles, "h2"))
+        for div in divergences[: (4 if compact else 12)]:
+            out.append(_p(f"• {_text(div.get('metric'))}（{_text(div.get('target_period'))}）：{_text(div.get('summary'))}", styles, "small"))
+    if risks:
+        out.append(_p("机构提示的核心风险清单", styles, "h2"))
+        for risk in risks[: (6 if compact else 15)]:
+            out.append(_p("• " + _text(risk), styles, "small"))
+    return out
+
+
 def _build_story(model, styles):
     if model.get("reading_brief"):
         return _reading_story(model, styles)
@@ -369,6 +502,24 @@ def _build_story(model, styles):
     subheading("如何阅读")
     story.append(_p("正文按原记录分类呈现，证据使用短编号，完整位置及适用范围集中于附录。来源为表格、Word或文本时，沿用工作表、单元格、段落或行号定位；PDF页码以物理页为准。", styles, "small"))
     story.append(_p("计划、拟议、区间与预测的限定词保留。历史数据核对成立、研报表述变化和未来判断获支持是不同层次，须结合每项的期间与证据范围阅读。", styles, "small"))
+
+    two_year = model.get("two_year_financial_review")
+    if isinstance(two_year, dict) and two_year.get("headline"):
+        section("两年经营复盘 · 这家公司两年里发生了什么变化", "report-two-year-review",
+                "严格区分披露事实、管理层解释与 AI 推论三层证据，每条结论附对应财报页码与表位。",
+                new_page=True, reserve=75 * mm)
+        story.extend(_two_year_review_flowables(two_year, styles, compact=False))
+
+    lookback = model.get("broker_thesis_lookback")
+    if isinstance(lookback, dict) and (
+        lookback.get("verification_pairs")
+        or lookback.get("consensus_estimates")
+        or lookback.get("shared_risk_factors")
+    ):
+        section("机构判断回看 · 当时怎么判断，后来哪部分得到验证", "report-broker-lookback",
+                "严格遵守时点合规（披露日 > 研报日），左右对照当时研报原话与后续公开披露验证；机构分歧不视作实际经营变化。",
+                new_page=True, reserve=75 * mm)
+        story.extend(_broker_lookback_flowables(lookback, styles, compact=False))
 
     editorial = model.get("editorial") or {}
     groups = list(editorial.get("research_groups") or [])
@@ -558,6 +709,18 @@ def _reading_story(model, styles):
     story.extend(_metrics(reading_metrics(brief), styles))
     story.append(_p(brief["scope"], styles, "small"))
     story.append(_p(counts.get("scope") or "核实范围和未来判断分别阅读。", styles, "small"))
+    two_year = model.get("two_year_financial_review")
+    if isinstance(two_year, dict) and two_year.get("headline"):
+        story.extend([CondPageBreak(55 * mm), _p("这家公司两年里发生了什么变化（两年经营复盘）", styles, "h1")])
+        story.extend(_two_year_review_flowables(two_year, styles, compact=True))
+    lookback = model.get("broker_thesis_lookback")
+    if isinstance(lookback, dict) and (
+        lookback.get("verification_pairs")
+        or lookback.get("consensus_estimates")
+        or lookback.get("shared_risk_factors")
+    ):
+        story.extend([CondPageBreak(55 * mm), _p("机构当时怎么判断，后来哪部分得到验证", styles, "h1")])
+        story.extend(_broker_lookback_flowables(lookback, styles, compact=True))
     story.append(_p("核心结论", styles, "h1"))
     findings = brief.get("findings") or []
     if not findings:

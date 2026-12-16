@@ -1208,10 +1208,193 @@ def work(archive, identifier, spec):
             cards = snapshot["financial_result"]["conclusions"]
             snapshot["result_groups"] = {key: [row for row in cards if row.get("category") == key]
                 for key in ("confirmed_change", "possible_change", "unchanged")}
+        try:
+            attach_modern_research_layers(archive, snapshot, docs)
+        except Exception as error:
+            snapshot.setdefault("limitations", []).append(f"新版两年复盘／机构回看层生成跳过：{error}")
         snapshot.pop("investment_research", None)
         snapshot["elapsed_seconds"] = round(time.monotonic() - started, 3)
         snapshot["finished_at"] = _now()
         archive._save(snapshot)
+
+
+def attach_modern_research_layers(archive, snapshot: dict, docs: dict | None = None) -> None:
+    """Persist Step-3 evidence anchors, Step-5 two-year review, and Step-6 broker lookback into snapshot.
+
+    Uses already-frozen reading packets (0 extra PDF parsing, 0 extra model calls) and never
+    rewrites historical records or fails the parent run.
+    """
+    from .broker_thesis_tracker import (
+        broker_claims_from_evidence_bundle,
+        broker_claims_from_snapshot,
+        build_deterministic_lookback,
+        extract_broker_risks_from_document,
+    )
+    from .pdf_evidence_pipeline import build_evidence_bundle_from_reading
+    from .two_year_financial_review import (
+        PeriodFinancialSnapshot,
+        TwoYearFinancialReviewGenerator,
+        period_snapshot_from_evidence_bundle,
+        period_snapshots_from_financial_result,
+    )
+
+    spec = snapshot.get("analysis_spec") or {}
+    mode = spec.get("mode") or snapshot.get("mode") or ""
+    company_info = spec.get("company") or snapshot.get("company") or {}
+    company_name = (
+        company_info.get("name") or company_info.get("short_name")
+        if isinstance(company_info, dict) else str(company_info or "目标公司")
+    ) or "目标公司"
+    stock_code = str(company_info.get("code") or "") if isinstance(company_info, dict) else ""
+    cutoff = str(spec.get("cutoff") or snapshot.get("cutoff") or "")
+
+    docs_map = docs or {}
+    reading_dir = Path(archive.root) / "readings" if archive is not None and hasattr(archive, "root") else None
+    doc_ids = list(dict.fromkeys([
+        *(spec.get("financial_document_ids") or []),
+        *(spec.get("supporting_document_ids") or []),
+        *(spec.get("report_document_ids") or []),
+    ]))
+
+    anchor_index: dict[str, dict] = dict(snapshot.get("evidence_anchors_index") or {})
+    bundle_periods: dict[str, PeriodFinancialSnapshot] = {}
+    bundle_claims = []
+    bundle_risks: list[tuple[str, str]] = []
+
+    if archive is not None and reading_dir is not None and reading_dir.is_dir():
+        for doc_id in doc_ids:
+            doc = docs_map.get(doc_id)
+            if doc is None or getattr(doc, "format", "pdf") != "pdf":
+                continue
+            try:
+                receipt = archive.reading_record(doc_id)
+            except Exception:
+                receipt = None
+            if receipt is None:
+                continue
+            try:
+                bundle = build_evidence_bundle_from_reading(
+                    doc,
+                    receipt,
+                    reading_dir,
+                    stock_code=stock_code,
+                    use_docling=False,
+                    auto_review=True,
+                    use_review_subagent=False,
+                )
+            except Exception:
+                continue
+            for anchor in bundle.anchors:
+                bbox = (
+                    list(anchor.table_coord.bbox)
+                    if anchor.table_coord is not None
+                    else list(anchor.text_span.bbox)
+                    if anchor.text_span is not None and anchor.text_span.bbox is not None
+                    else None
+                )
+                anchor_index[anchor.click_target] = {
+                    "anchor_id": anchor.anchor_id,
+                    "document_id": anchor.original.document_id,
+                    "source_sha256": anchor.original.source_sha256,
+                    "title": anchor.original.title,
+                    "report_period": anchor.original.report_period,
+                    "physical_page": anchor.physical_page,
+                    "label": anchor.label,
+                    "anchor_kind": anchor.anchor_kind,
+                    "exact_text": anchor.exact_text[:400],
+                    "bbox": bbox,
+                    "table_index": anchor.table_coord.table_index if anchor.table_coord is not None else None,
+                    "row": anchor.table_coord.row if anchor.table_coord is not None else None,
+                    "col": anchor.table_coord.col if anchor.table_coord is not None else None,
+                    "start": anchor.text_span.start if anchor.text_span is not None else None,
+                    "end": anchor.text_span.end if anchor.text_span is not None else None,
+                }
+            if doc.meta.kind == "disclosure":
+                psnap = period_snapshot_from_evidence_bundle(bundle)
+                if psnap.period and psnap.period != "未知期":
+                    bundle_periods[psnap.period] = psnap
+            elif doc.meta.kind == "report":
+                inst = doc.meta.institution or ""
+                bundle_claims.extend(broker_claims_from_evidence_bundle(bundle, institution=inst))
+                bundle_risks.extend(extract_broker_risks_from_document(doc, institution=inst))
+
+    if anchor_index:
+        snapshot["evidence_anchors_index"] = anchor_index
+
+    # Merge financial_result periods with Step-3 bundle periods (preserving all verified numbers & anchors)
+    merged_by_period: dict[str, PeriodFinancialSnapshot] = {}
+    for ps in period_snapshots_from_financial_result(snapshot):
+        merged_by_period[ps.period] = ps
+    for per, bs in bundle_periods.items():
+        prev = merged_by_period.get(per)
+        if prev is None:
+            merged_by_period[per] = bs
+        else:
+            merged_by_period[per] = prev.model_copy(update={
+                "published_at": prev.published_at or bs.published_at,
+                "document_id": prev.document_id or bs.document_id,
+                "source_sha256": prev.source_sha256 or bs.source_sha256,
+                "revenue_cny": prev.revenue_cny if prev.revenue_cny is not None else bs.revenue_cny,
+                "parent_profit_cny": prev.parent_profit_cny if prev.parent_profit_cny is not None else bs.parent_profit_cny,
+                "parent_profit_ex_nonrecurring_cny": (
+                    prev.parent_profit_ex_nonrecurring_cny
+                    if prev.parent_profit_ex_nonrecurring_cny is not None
+                    else bs.parent_profit_ex_nonrecurring_cny
+                ),
+                "operating_cash_flow_cny": (
+                    prev.operating_cash_flow_cny
+                    if prev.operating_cash_flow_cny is not None
+                    else bs.operating_cash_flow_cny
+                ),
+                "capex_cny": prev.capex_cny if prev.capex_cny is not None else bs.capex_cny,
+                "gross_margin_pct": prev.gross_margin_pct if prev.gross_margin_pct is not None else bs.gross_margin_pct,
+                "segments": prev.segments or bs.segments,
+                "management_quotes": prev.management_quotes or bs.management_quotes,
+                "evidence_anchors": prev.evidence_anchors or bs.evidence_anchors,
+            })
+    merged_periods = list(merged_by_period.values())
+
+    if mode in {"financial", "comprehensive"} and merged_periods:
+        review = TwoYearFinancialReviewGenerator().generate(
+            company_name,
+            merged_periods,
+            stock_code=stock_code,
+            use_ai=False,
+        )
+        snapshot["two_year_financial_review"] = review.model_dump(mode="json")
+
+    if mode in {"research", "comprehensive"}:
+        snap_claims = broker_claims_from_snapshot(snapshot)
+        dedup_claims = {c.claim_id: c for c in snap_claims}
+        for c in bundle_claims:
+            # Prefer structured snapshot claim if same (institution, period, metric) already present
+            exists_same = any(
+                ex.institution == c.institution
+                and ex.published_at == c.published_at
+                and ex.target_period == c.target_period
+                and ex.metric == c.metric
+                and ex.measure == c.measure
+                for ex in dedup_claims.values()
+            )
+            if not exists_same:
+                dedup_claims[c.claim_id] = c
+        all_risks = list(bundle_risks)
+        for obs in (snapshot.get("research_synthesis") or {}).get("observations") or []:
+            if isinstance(obs, dict) and obs.get("nature") == "risk" and obs.get("metric") == "风险事项":
+                inst = str(obs.get("institution") or "").strip()
+                stmt = str(obs.get("statement") or "").strip()
+                if inst and len(stmt) >= 5:
+                    all_risks.append((inst, stmt))
+        if dedup_claims or all_risks:
+            lookback = build_deterministic_lookback(
+                company_name,
+                list(dedup_claims.values()),
+                merged_periods,
+                stock_code=stock_code,
+                cutoff=cutoff,
+                broker_risks=all_risks,
+            )
+            snapshot["broker_thesis_lookback"] = lookback.model_dump(mode="json")
 
 
 def _history_revision(archive, db):

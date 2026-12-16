@@ -105,6 +105,254 @@ def _chart_summary(model):
             if not isinstance(value, (Mapping, list, tuple))]
 
 
+_DEPTH_LABELS = {
+    "full_three_layers": "披露事实＋管理层解释＋AI推论",
+    "facts_and_management": "披露事实＋管理层解释",
+    "facts_and_inference": "披露事实＋财务联动推论（缺管理层原句）",
+    "facts_only": "仅披露事实",
+}
+
+
+def _has_two_year_review(model):
+    review = _map(model.get("two_year_financial_review"))
+    return bool(review.get("headline"))
+
+
+def _has_broker_lookback(model):
+    lookback = _map(model.get("broker_thesis_lookback"))
+    return bool(
+        _items(lookback.get("verification_pairs"))
+        or _items(lookback.get("consensus_estimates"))
+        or _items(lookback.get("shared_risk_factors"))
+    )
+
+
+def _html_two_year_review(review, *, compact=False):
+    review = _map(review)
+    if not review.get("headline"):
+        return ""
+    periods = " / ".join(_text(p) for p in _items(review.get("periods_covered")) if _text(p)) or "待补充"
+    depth = _DEPTH_LABELS.get(review.get("evidence_depth_reached"), _text(review.get("evidence_depth_reached")))
+    out = [
+        '<section id="two-year-review"><div class="section-number">两年经营复盘</div>',
+        '<h2>这家公司两年里发生了什么变化</h2>',
+        '<p class="scope">' + _h(review.get("headline")) + '</p>',
+        '<p class="meta">覆盖期间：' + _h(periods) + ' · 证据支撑层级：' + _h(depth) + '</p>',
+    ]
+    how = _map(review.get("how_it_makes_money"))
+    if how.get("summary"):
+        out.append('<p><strong>靠什么赚钱：</strong>' + _h(how["summary"]) + '</p>')
+    limit = 4 if compact else 20
+    for heading, field in (
+        ("披露事实", "disclosed_facts"),
+        ("管理层解释", "management_explanations"),
+        ("AI 推论", "ai_inferences"),
+    ):
+        items = [_map(x) for x in _items(review.get(field))]
+        if not items:
+            continue
+        out.append('<h3>' + _h(heading) + '</h3><table><thead><tr><th style="width:18%">主题</th><th style="width:60%">' + _h(heading) + '要点</th><th style="width:22%">原文证据</th></tr></thead><tbody>')
+        for item in items[:limit]:
+            labels = " · ".join(_text(v) for v in _items(item.get("evidence_labels")) if _text(v)) or "见完整证据索引"
+            out.append('<tr><td><strong>' + _h(item.get("topic") or heading) + '</strong></td><td>' + _h(item.get("statement")) + '</td><td>' + _h(labels) + '</td></tr>')
+        out.append('</tbody></table>')
+    uncertainties = _items(review.get("uncertainties"))
+    if uncertainties:
+        out.append('<h3>还有什么不确定</h3>')
+        for note in uncertainties[: (4 if compact else 12)]:
+            out.append('<p class="small">• ' + _h(note) + '</p>')
+    out.append('</section>')
+    return "".join(out)
+
+
+def _html_broker_lookback(lookback, *, compact=False):
+    lookback = _map(lookback)
+    pairs = [_map(x) for x in _items(lookback.get("verification_pairs"))]
+    consensus = [_map(x) for x in _items(lookback.get("consensus_estimates"))]
+    risks = _items(lookback.get("shared_risk_factors"))
+    if not (pairs or consensus or risks):
+        return ""
+    out = [
+        '<section id="broker-lookback"><div class="section-number">机构判断回看</div>',
+        '<h2>机构当时怎么判断，后来哪部分得到验证</h2>',
+    ]
+    if lookback.get("headline"):
+        out.append('<p class="scope">' + _h(lookback.get("headline")) + '</p>')
+    dims = [_map(d) for d in _items(lookback.get("dimension_summaries"))]
+    if dims:
+        out.append('<h3>分维度兑现概览</h3><table><thead><tr><th style="width:18%">研究维度</th><th style="width:16%">综合判定</th><th style="width:10%">条数</th><th style="width:56%">摘要</th></tr></thead><tbody>')
+        for d in dims:
+            out.append('<tr><td><strong>' + _h(d.get("dimension_label")) + '</strong></td><td>' + _h(d.get("overall_status_label")) + '</td><td>' + _h(d.get("total_claims", 0)) + '</td><td>' + _h(d.get("summary")) + '</td></tr>')
+        out.append('</tbody></table>')
+    if pairs:
+        limit = 6 if compact else 24
+        out.append('<h3>当时研报原话 vs 后来公开披露验证</h3><table><thead><tr><th style="width:48%">当时研报原话（左）</th><th style="width:52%">后来公开披露验证（右）</th></tr></thead><tbody>')
+        for pair in pairs[:limit]:
+            claim = _map(pair.get("left_claim"))
+            rd = _map(pair.get("right_disclosure"))
+            left_parts = [
+                '<strong>' + _h(claim.get("institution")) + ' · ' + _h(claim.get("published_at") or "日期未明") + '</strong>',
+                '<div class="meta">' + _h(pair.get("dimension_label")) + ' · 目标期：' + _h(claim.get("target_period") or "待明确") + ' · ' + _h(claim.get("metric")) + '</div>',
+                '<div>' + _h(claim.get("statement")) + '</div>',
+            ]
+            quote = _text(claim.get("quote_text"))
+            if quote and quote != _text(claim.get("statement")):
+                left_parts.append('<div class="meta">原话：' + _h(quote[:180]) + '</div>')
+            if claim.get("evidence_label"):
+                left_parts.append('<div class="meta">出处：' + _h(claim.get("evidence_label")) + '</div>')
+            right_parts = ['<strong>判定：' + _h(pair.get("status_label")) + '</strong>']
+            if rd:
+                pub = f"（披露日 {_text(rd.get('published_at'))}）" if rd.get("published_at") else ""
+                right_parts.append('<div class="meta">实际披露：' + _h(rd.get("period")) + _h(pub) + '</div>')
+                if rd.get("actual_summary"):
+                    right_parts.append('<div>' + _h(rd.get("actual_summary")) + '</div>')
+                ev_labels = " · ".join(_text(v) for v in _items(rd.get("evidence_labels")) if _text(v))
+                if ev_labels:
+                    right_parts.append('<div class="meta">证据：' + _h(ev_labels) + '</div>')
+            else:
+                right_parts.append('<div class="meta">目标期后续披露尚未齐备</div>')
+            if pair.get("verdict_detail"):
+                right_parts.append('<div>' + _h(pair.get("verdict_detail")) + '</div>')
+            if pair.get("needs_revision") and pair.get("revision_reason"):
+                right_parts.append('<div class="meta"><strong>需修正提示：</strong>' + _h(pair.get("revision_reason")) + '</div>')
+            out.append('<tr><td>' + "".join(left_parts) + '</td><td>' + "".join(right_parts) + '</td></tr>')
+        out.append('</tbody></table>')
+    if consensus:
+        out.append('<h3>多机构一致预期汇总</h3><table><thead><tr><th style="width:14%">目标期</th><th style="width:18%">预测指标</th><th style="width:10%">机构数</th><th style="width:58%">一致预期与离散度</th></tr></thead><tbody>')
+        for ce in consensus[: (6 if compact else 20)]:
+            out.append('<tr><td>' + _h(ce.get("target_period")) + '</td><td>' + _h(ce.get("metric")) + '</td><td>' + _h(ce.get("institution_count", 0)) + '</td><td>' + _h(ce.get("summary")) + '</td></tr>')
+        out.append('</tbody></table>')
+    alerts = [_map(a) for a in _items(lookback.get("revision_alerts"))]
+    if alerts:
+        out.append('<h3>新披露触发的旧判断修正提示</h3>')
+        for alert in alerts[: (4 if compact else 12)]:
+            out.append('<p class="small">• <strong>' + _h(alert.get("institution")) + ' · ' + _h(alert.get("metric")) + '（' + _h(alert.get("target_period")) + '）</strong>：' + _h(alert.get("reason")) + '</p>')
+    divergences = [_map(d) for d in _items(lookback.get("peer_divergences"))]
+    if divergences:
+        out.append('<h3>多机构预期分歧（不视作公司实际经营变化）</h3>')
+        for div in divergences[: (4 if compact else 12)]:
+            out.append('<p class="small">• <strong>' + _h(div.get("metric")) + '（' + _h(div.get("target_period")) + '）</strong>：' + _h(div.get("summary")) + '</p>')
+    if risks:
+        out.append('<h3>机构提示的核心风险清单</h3>')
+        for risk in risks[: (6 if compact else 15)]:
+            out.append('<p class="small">• ' + _h(risk) + '</p>')
+    out.append('</section>')
+    return "".join(out)
+
+
+def _docx_two_year_review(review, *, compact=False):
+    review = _map(review)
+    if not review.get("headline"):
+        return []
+    periods = " / ".join(_text(p) for p in _items(review.get("periods_covered")) if _text(p)) or "待补充"
+    depth = _DEPTH_LABELS.get(review.get("evidence_depth_reached"), _text(review.get("evidence_depth_reached")))
+    out = [
+        _paragraph(review.get("headline", "")),
+        _paragraph(f"覆盖期间：{periods}  |  证据支撑层级：{depth}", style="Small"),
+    ]
+    how = _map(review.get("how_it_makes_money"))
+    if how.get("summary"):
+        out.append(_paragraph("靠什么赚钱：" + _text(how["summary"])))
+    limit = 4 if compact else 20
+    for heading, field in (
+        ("披露事实", "disclosed_facts"),
+        ("管理层解释", "management_explanations"),
+        ("AI 推论", "ai_inferences"),
+    ):
+        items = [_map(x) for x in _items(review.get(field))]
+        if not items:
+            continue
+        out.append(_paragraph(heading, style="Heading2"))
+        rows = [
+            [
+                _text(item.get("topic") or heading),
+                _text(item.get("statement")),
+                " · ".join(_text(v) for v in _items(item.get("evidence_labels")) if _text(v)) or "见完整证据索引",
+            ]
+            for item in items[:limit]
+        ]
+        out.append(_table(["主题", f"{heading}要点", "原文证据"], rows, [1780, 5900, 2180]))
+    uncertainties = _items(review.get("uncertainties"))
+    if uncertainties:
+        out.append(_paragraph("还有什么不确定", style="Heading2"))
+        for note in uncertainties[: (4 if compact else 12)]:
+            out.append(_paragraph("• " + _text(note), style="Small"))
+    return out
+
+
+def _docx_broker_lookback(lookback, *, compact=False):
+    lookback = _map(lookback)
+    pairs = [_map(x) for x in _items(lookback.get("verification_pairs"))]
+    consensus = [_map(x) for x in _items(lookback.get("consensus_estimates"))]
+    risks = _items(lookback.get("shared_risk_factors"))
+    if not (pairs or consensus or risks):
+        return []
+    out = []
+    if lookback.get("headline"):
+        out.append(_paragraph(lookback["headline"]))
+    dims = [_map(d) for d in _items(lookback.get("dimension_summaries"))]
+    if dims:
+        out.append(_paragraph("分维度兑现概览", style="Heading2"))
+        out.append(
+            _table(
+                ["研究维度", "综合判定", "条数", "摘要"],
+                [[_text(d.get("dimension_label")), _text(d.get("overall_status_label")), _text(d.get("total_claims", 0)), _text(d.get("summary"))] for d in dims],
+                [1700, 1560, 880, 5720],
+            )
+        )
+    if pairs:
+        limit = 6 if compact else 24
+        out.append(_paragraph("当时研报原话 vs 后来公开披露验证", style="Heading2"))
+        pair_rows = []
+        for pair in pairs[:limit]:
+            claim = _map(pair.get("left_claim"))
+            rd = _map(pair.get("right_disclosure"))
+            left_text = "\n".join(filter(None, (
+                f"{_text(claim.get('institution'))} · {_text(claim.get('published_at')) or '日期未明'}",
+                f"{_text(pair.get('dimension_label'))} · 目标期：{_text(claim.get('target_period')) or '待明确'} · {_text(claim.get('metric'))}",
+                _text(claim.get("statement")),
+                ("出处：" + _text(claim.get("evidence_label"))) if claim.get("evidence_label") else "",
+            )))
+            right_parts = [f"判定：{_text(pair.get('status_label'))}"]
+            if rd:
+                pub = f"（披露日 {_text(rd.get('published_at'))}）" if rd.get("published_at") else ""
+                right_parts.append(f"实际披露：{_text(rd.get('period'))}{pub}")
+                if rd.get("actual_summary"):
+                    right_parts.append(_text(rd.get("actual_summary")))
+            else:
+                right_parts.append("目标期后续披露尚未齐备")
+            if pair.get("verdict_detail"):
+                right_parts.append(_text(pair.get("verdict_detail")))
+            if pair.get("needs_revision") and pair.get("revision_reason"):
+                right_parts.append("需修正提示：" + _text(pair.get("revision_reason")))
+            pair_rows.append([left_text, "\n".join(filter(None, right_parts))])
+        out.append(_table(["当时研报原话（左）", "后来公开披露验证（右）"], pair_rows, [4730, 5130]))
+    if consensus:
+        out.append(_paragraph("多机构一致预期汇总", style="Heading2"))
+        out.append(
+            _table(
+                ["目标期", "预测指标", "机构数", "一致预期与离散度"],
+                [[_text(ce.get("target_period")), _text(ce.get("metric")), _text(ce.get("institution_count", 0)), _text(ce.get("summary"))] for ce in consensus[: (6 if compact else 20)]],
+                [1380, 1780, 980, 5720],
+            )
+        )
+    alerts = [_map(a) for a in _items(lookback.get("revision_alerts"))]
+    if alerts:
+        out.append(_paragraph("新披露触发的旧判断修正提示", style="Heading2"))
+        for alert in alerts[: (4 if compact else 12)]:
+            out.append(_paragraph(f"• {_text(alert.get('institution'))} · {_text(alert.get('metric'))}（{_text(alert.get('target_period'))}）：{_text(alert.get('reason'))}", style="Small"))
+    divergences = [_map(d) for d in _items(lookback.get("peer_divergences"))]
+    if divergences:
+        out.append(_paragraph("多机构预期分歧（不视作公司实际经营变化）", style="Heading2"))
+        for div in divergences[: (4 if compact else 12)]:
+            out.append(_paragraph(f"• {_text(div.get('metric'))}（{_text(div.get('target_period'))}）：{_text(div.get('summary'))}", style="Small"))
+    if risks:
+        out.append(_paragraph("机构提示的核心风险清单", style="Heading2"))
+        for risk in risks[: (6 if compact else 15)]:
+            out.append(_paragraph("• " + _text(risk), style="Small"))
+    return out
+
+
 def render_html(model, *, print_button=True) -> bytes:
     """Return a self-contained, safely escaped report with print styling."""
     model = _map(model)
@@ -119,6 +367,10 @@ def render_html(model, *, print_button=True) -> bytes:
     topics_title = model.get("topics_title") or "重要主题与限定词"
     charts = _chart_rows(model)
     nav = [("summary", "研究摘要")]
+    if _has_two_year_review(model):
+        nav.append(("two-year-review", "两年经营复盘"))
+    if _has_broker_lookback(model):
+        nav.append(("broker-lookback", "机构判断回看"))
     nav += [(_anchor("section", item.get("key") or index), item.get("title") or "分析结论")
             for index, item in enumerate(sections)]
     if topics:
@@ -188,6 +440,10 @@ def render_html(model, *, print_button=True) -> bytes:
     if not summary:
         out.append('<p class="muted">本次未记录可展示的摘要条目，详细结果及未完成范围见下文。</p>')
     out.append('</section>')
+    if _has_two_year_review(model):
+        out.append(_html_two_year_review(model.get("two_year_financial_review"), compact=False))
+    if _has_broker_lookback(model):
+        out.append(_html_broker_lookback(model.get("broker_thesis_lookback"), compact=False))
     editorial = _map(model.get("editorial"))
     if editorial and (editorial.get("research_groups") or editorial.get("financial_meaning") or editorial.get("questions")):
         out.append('<section id="research-meaning"><h2>认识与分歧</h2>')
@@ -302,7 +558,12 @@ def _render_reading_html(model, *, print_button=True):
             out.append('<p class="meta">' + _h(re.sub(r'分析任务：[^·]+·\s*', '', _text(line))) + '</p>')
     out.append('<div class="metrics">' + ''.join('<div class="metric"><b>' + _h(item['count']) + '</b>' + _h(item['label']) + '</div>'
         for item in reading_metrics(brief)) + '</div>')
-    out.append('<p class="scope">' + _h(brief['scope']) + '</p><p class="small">' + _h(counts.get('scope')) + '</p><h2>核心结论</h2>')
+    out.append('<p class="scope">' + _h(brief['scope']) + '</p><p class="small">' + _h(counts.get('scope')) + '</p>')
+    if _has_two_year_review(model):
+        out.append(_html_two_year_review(model.get("two_year_financial_review"), compact=True))
+    if _has_broker_lookback(model):
+        out.append(_html_broker_lookback(model.get("broker_thesis_lookback"), compact=True))
+    out.append('<h2>核心结论</h2>')
     for index, item in enumerate(brief.get('findings') or [], 1):
         out.append('<article><h3>' + _h(f"{index:02d}  {item['title']}  [{item['ref']}]") + '</h3><div class="meta">' + _h(' · '.join(item[key] for key in ('bucket', 'category', 'period'))) + '</div><p>' + _h(item['text']) + '</p>')
         if item.get('scope'):
@@ -348,7 +609,14 @@ def _reading_docx_body(model):
     metrics = reading_metrics(brief)
     body.append(_table([item['label'] for item in metrics], [[item['count'] for item in metrics]],
                        [9860 // len(metrics)] * len(metrics)))
-    body += [_paragraph(brief['scope'], style='Small'), _paragraph(counts.get('scope') or '', style='Small'), _paragraph('核心结论', style='Heading1')]
+    body += [_paragraph(brief['scope'], style='Small'), _paragraph(counts.get('scope') or '', style='Small')]
+    if _has_two_year_review(model):
+        body.append(_paragraph('这家公司两年里发生了什么变化（两年经营复盘）', style='Heading1'))
+        body.extend(_docx_two_year_review(model.get('two_year_financial_review'), compact=True))
+    if _has_broker_lookback(model):
+        body.append(_paragraph('机构当时怎么判断，后来哪部分得到验证', style='Heading1'))
+        body.extend(_docx_broker_lookback(model.get('broker_thesis_lookback'), compact=True))
+    body.append(_paragraph('核心结论', style='Heading1'))
     for index, item in enumerate(brief.get('findings') or [], 1):
         body += [_paragraph(f"{index:02d}  {item['title']}  [{item['ref']}]", style='Heading2'),
                  _paragraph(' · '.join(item[key] for key in ('bucket', 'category', 'period')), style='Small'), _paragraph(item['text'])]
@@ -470,6 +738,12 @@ def render_docx(model) -> bytes:
         body.append(_paragraph(item.get('text', '')))
     if not _items(model.get('summary')):
         body.append(_paragraph('本次未记录可展示的摘要条目，详细结果及未完成范围见下文。', style='Small'))
+    if _has_two_year_review(model):
+        heading('两年经营复盘 · 这家公司两年里发生了什么变化', 'two_year_review')
+        body.extend(_docx_two_year_review(model.get('two_year_financial_review'), compact=False))
+    if _has_broker_lookback(model):
+        heading('机构判断回看 · 当时怎么判断，后来哪部分得到验证', 'broker_lookback')
+        body.extend(_docx_broker_lookback(model.get('broker_thesis_lookback'), compact=False))
     editorial = _map(model.get('editorial'))
     groups = [_map(group) for group in _items(editorial.get('research_groups'))]
     if _items(editorial.get('financial_meaning')):
@@ -499,6 +773,10 @@ def render_docx(model) -> bytes:
     heading('报告目录', 'contents')
     sections = _sections(model)
     toc = [('summary', '研究摘要')]
+    if _has_two_year_review(model):
+        toc.append(('two_year_review', '两年经营复盘'))
+    if _has_broker_lookback(model):
+        toc.append(('broker_lookback', '机构判断回看'))
     toc += [(_anchor('section', section.get('key') or index), section.get('title') or '分析结论') for index, section in enumerate(sections)]
     if reading_result_rows(model, _items(model.get('topics'))):
         toc.append(('topics', model.get('topics_title') or '重要主题与限定词'))

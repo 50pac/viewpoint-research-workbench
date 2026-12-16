@@ -102,7 +102,102 @@ def _broker_evidence(snapshot, observations, group, documents):
         st.caption("当前材料缺少可绑定到本项预测的后续实际值。")
 
 
-def _show_two_year_financial_review(snapshot, key, cache):
+def _collect_review_evidence_targets(review) -> list[tuple[str, str]]:
+    seen: set[str] = set()
+    targets: list[tuple[str, str]] = []
+    for layer_name, items in (
+        ("披露事实", review.disclosed_facts),
+        ("管理层解释", review.management_explanations),
+        ("AI 推论", review.ai_inferences),
+    ):
+        for item in items:
+            for idx, target in enumerate(item.evidence_targets or ()):
+                if not target or not target.startswith("evidence://") or target in seen:
+                    continue
+                seen.add(target)
+                ev_label = (
+                    item.evidence_labels[idx]
+                    if idx < len(item.evidence_labels)
+                    else item.topic
+                )
+                targets.append((f"[{layer_name}] {item.topic} · {ev_label}", target))
+    return targets
+
+
+def _collect_lookback_evidence_targets(lookback) -> list[tuple[str, str]]:
+    seen: set[str] = set()
+    targets: list[tuple[str, str]] = []
+    for pair in lookback.verification_pairs:
+        claim = pair.left_claim
+        if claim.click_target and claim.click_target.startswith("evidence://") and claim.click_target not in seen:
+            seen.add(claim.click_target)
+            label = claim.evidence_label or f"{claim.institution} · {claim.metric}"
+            targets.append((f"[研报原话] {claim.institution} · {claim.metric} · {label}", claim.click_target))
+        rd = pair.right_disclosure
+        if rd is not None:
+            for idx, target in enumerate(rd.evidence_targets or ()):
+                if not target or not target.startswith("evidence://") or target in seen:
+                    continue
+                seen.add(target)
+                ev_label = rd.evidence_labels[idx] if idx < len(rd.evidence_labels) else rd.period
+                targets.append((f"[披露验证] {rd.period} · {claim.metric} · {ev_label}", target))
+    return targets
+
+
+def _show_evidence_preview_panel(targets, snapshot, documents, key, *, archive=None):
+    if not targets:
+        return
+    from .pdf_evidence_viewer import resolve_evidence_preview
+
+    with st.expander(
+        f"核对 PDF 原页高亮证据（{len(targets)} 处可定位）",
+        key=f"{key}-ev-preview",
+        on_change="rerun",
+    ) as section:
+        if not section.open:
+            return
+        selected_idx = st.selectbox(
+            "选择要核对的证据位置",
+            range(len(targets)),
+            format_func=lambda idx: targets[idx][0],
+            key=f"{key}-ev-select",
+        )
+        full_page = st.checkbox(
+            "查看整页（默认聚焦表格／段落附近）",
+            value=False,
+            key=f"{key}-ev-fullpage",
+        )
+        label, target = targets[selected_idx]
+        preview = resolve_evidence_preview(
+            target,
+            snapshot=snapshot,
+            documents=documents,
+            archive=archive,
+            crop_around_bbox=not full_page,
+        )
+        sha_short = preview["source_sha256"][:12] if preview.get("source_sha256") else ""
+        meta_parts = [
+            preview.get("title") or preview.get("document_id") or "",
+            f"物理第 {preview['physical_page']} 页",
+            f"SHA256 {sha_short}" if sha_short else "",
+        ]
+        st.caption(" · ".join(part for part in meta_parts if part))
+        if preview.get("pdf_available") and preview.get("image_bytes"):
+            st.image(
+                preview["image_bytes"],
+                caption=f"{label}（红框高亮原页坐标）",
+                use_container_width=True,
+            )
+        else:
+            note = "当前未找到本地 PDF 原件，已展示对应页码与核验原文。"
+            if preview.get("render_error"):
+                note += f"（{preview['render_error']}）"
+            st.caption(note)
+        if preview.get("exact_text"):
+            st.text(preview["exact_text"])
+
+
+def _show_two_year_financial_review(snapshot, key, cache, *, documents=None, archive=None):
     from .two_year_financial_review import (
         TwoYearFinancialReview,
         TwoYearFinancialReviewGenerator,
@@ -161,9 +256,16 @@ def _show_two_year_financial_review(snapshot, key, cache):
         with st.expander(f"还有什么不确定（{len(review.uncertainties)}项）", key=key + "-two-year-uncertainties"):
             for note in review.uncertainties:
                 st.write(f"- {note}")
+    _show_evidence_preview_panel(
+        _collect_review_evidence_targets(review),
+        snapshot,
+        documents or {},
+        key + "-two-year",
+        archive=archive,
+    )
 
 
-def _show_broker_review(snapshot, key, cache, documents):
+def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
     from .broker_review import build_broker_review
     from .broker_thesis_tracker import BrokerThesisLookbackReport, build_lookback_from_snapshot
 
@@ -232,6 +334,13 @@ def _show_broker_review(snapshot, key, cache, documents):
             with st.expander(f"机构提示的核心风险清单（{len(lookback.shared_risk_factors)}条）", key=f"{key}-lookback-risks"):
                 for risk in lookback.shared_risk_factors:
                     st.write(f"- {risk}")
+        _show_evidence_preview_panel(
+            _collect_lookback_evidence_targets(lookback),
+            snapshot,
+            documents,
+            key + "-lookback",
+            archive=archive,
+        )
 
     if isinstance(cache, dict) and "broker-review" in cache:
         timeline, peers = cache["broker-review"]
@@ -262,7 +371,7 @@ def _show_broker_review(snapshot, key, cache, documents):
                 _broker_evidence(snapshot, group["observations"], group, documents)
 
 
-def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None, documents=None):
+def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None, documents=None, archive=None):
     """Render the default brief; return True only when full review is requested.
 
     Calling code retains original detailed result/correction widgets. There is
@@ -323,9 +432,9 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
         st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
     mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
     if mode in {"financial", "comprehensive"}:
-        _show_two_year_financial_review(snapshot, key, cache)
+        _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
     if mode == "comprehensive":
-        _show_broker_review(snapshot, key, cache, documents or {})
+        _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
     disclosures = brief.get("financial_disclosures") or {}
     if disclosures.get("items"):
         st.subheader("经营解释与股东回报（原文披露）")

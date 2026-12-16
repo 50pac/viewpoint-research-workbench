@@ -15,7 +15,8 @@ from .result_editorial import build_result_editorial, financial_binding_quality,
 
 _PRESENTATION_FILES = ("report_presentation.py", "report_exports.py", "report_pdf_template.py", "report_document_templates.py",
                        "result_editorial.py", "core_findings.py", "reading_brief.py", "evidence_display.py",
-                       "chart_coverage.py", "financial_dimensions.py")
+                       "chart_coverage.py", "financial_dimensions.py",
+                       "two_year_financial_review.py", "broker_thesis_tracker.py")
 
 
 def presentation_fingerprint():
@@ -91,6 +92,61 @@ def _source_catalog(snapshot):
 
 def _scope_text(row):
     return _tidy(row.get("适用范围与缺口"))
+
+
+def _project_two_year_review(snapshot, mode):
+    saved = snapshot.get("two_year_financial_review")
+    if isinstance(saved, dict) and saved.get("headline"):
+        return saved
+    if mode not in {"financial", "comprehensive"}:
+        return None
+    try:
+        from .two_year_financial_review import (
+            TwoYearFinancialReviewGenerator,
+            period_snapshots_from_financial_result,
+        )
+        periods = period_snapshots_from_financial_result(snapshot)
+        if not periods:
+            return None
+        company_info = (snapshot.get("analysis_spec") or {}).get("company") or snapshot.get("company") or {}
+        stock_code = str(company_info.get("code") or "") if isinstance(company_info, dict) else ""
+        review = TwoYearFinancialReviewGenerator().generate(
+            report_company(snapshot),
+            periods,
+            stock_code=stock_code,
+            use_ai=False,
+        )
+        return review.model_dump(mode="json")
+    except Exception:
+        return None
+
+
+def _project_broker_lookback(snapshot, mode):
+    saved = snapshot.get("broker_thesis_lookback")
+    if isinstance(saved, dict) and (
+        saved.get("verification_pairs")
+        or saved.get("consensus_estimates")
+        or saved.get("shared_risk_factors")
+    ):
+        return saved
+    if mode not in {"research", "comprehensive"}:
+        return None
+    try:
+        from .broker_thesis_tracker import build_lookback_from_snapshot
+
+        lookback = build_lookback_from_snapshot(snapshot)
+        if lookback is None:
+            return None
+        dumped = lookback.model_dump(mode="json")
+        if (
+            dumped.get("verification_pairs")
+            or dumped.get("consensus_estimates")
+            or dumped.get("shared_risk_factors")
+        ):
+            return dumped
+    except Exception:
+        return None
+    return None
 
 
 def build_report_model(snapshot):
@@ -296,13 +352,18 @@ def build_report_model(snapshot):
     if quality_label:
         metadata = [("状态：" + quality_label + "（原任务状态保留） · 结果版本：" + str(snapshot.get("result_version", 1)))
                     if line.startswith("状态：") else line for line in metadata]
+    mode_value = spec.get("mode") or snapshot.get("mode")
+    two_year_review = _project_two_year_review(snapshot, mode_value)
+    broker_lookback = _project_broker_lookback(snapshot, mode_value)
     return {"template_version": REPORT_TEMPLATE_VERSION, "title": _result_title(snapshot),
-            "mode": spec.get("mode") or snapshot.get("mode"),
+            "mode": mode_value,
             "company": report_company(snapshot), "subtitle": subtitle,
             "status_label": quality_label or STATUS_LABELS.get(snapshot.get("status"), snapshot.get("status") or "未知"),
             "partial": partial, "run_id": str(snapshot.get("id") or ""), "version": snapshot.get("result_version") or 1,
             "metadata": metadata, "materials": materials, "counts": counts, "summary": summary,
             "editorial": editorial,
+            "two_year_financial_review": two_year_review,
+            "broker_thesis_lookback": broker_lookback,
             "sections": list(sections.values()), "topics": topics,
             "topics_title": "重要主题与限定词" if snapshot.get("single_report_result") else "重要主题必检",
             "charts": {"rows": chart_table, "summary": (chart_coverage or {}).get("summary", {}),

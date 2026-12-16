@@ -443,3 +443,97 @@ def test_snapshot_and_bundle_adapters_filter_noise_and_actuals():
     assert b_claims[0].measure == "growth_pct"
     assert b_claims[0].predicted_low == Decimal("25") and b_claims[0].predicted_high == Decimal("30")
     assert b_claims[0].target_period == "2025FY"
+
+
+def test_broker_forecast_table_margin_contraction_empty_interim_and_early_warning():
+    from viewpoint_archive.pdf_evidence_pipeline import locate_broker_forecast_tables
+
+    # 1. Broker forecast table extraction skips historical columns (2023/2024/2025A) and scales 百万元 cleanly
+    broker_ident = OriginalIdentity(
+        document_id="doc-aj-2025",
+        source_sha256="c" * 64,
+        company="华工科技",
+        stock_code="000988",
+        title="爱建证券首次覆盖报告",
+        kind="report",
+        verifiable_published_at="2025-12-30",
+    )
+    pages_data = {
+        1: {
+            "text": "盈利预测与估值 单位：百万元",
+            "tables": [{
+                "table_id": "p1-t2",
+                "bbox": [30.0, 500.0, 560.0, 740.0],
+                "cells": [
+                    ["报告期", "2024", "2025E", "2026E"],
+                    ["营业总收入（百万元）", "11,709", "16,325", "22,142"],
+                    ["归母净利润（百万元）", "1,221", "1,862", "2,296"],
+                    ["毛利率（%）", "21.5%", "22.9%", "22.7%"],
+                    ["市盈率", "66.5", "43.6", "35.3"],
+                ],
+                "cell_bboxes": [],
+            }],
+        }
+    }
+    f_anchors, _ = locate_broker_forecast_tables(broker_ident, pages_data, document_declares_rmb=True)
+    # 3 metrics x 2 forecast years (2025E, 2026E) = 6 anchors; 2024 historical & 市盈率 skipped
+    assert len(f_anchors) == 6
+    bundle = DocumentEvidenceBundle(
+        original=broker_ident,
+        anchors=tuple(f_anchors),
+        docling_report=DoclingFallbackReport(available=False),
+    )
+    claims = broker_claims_from_evidence_bundle(bundle, institution="爱建证券")
+    assert len(claims) == 6
+    c25_rev = next(c for c in claims if c.target_period == "2025FY" and c.metric == "营业收入")
+    assert c25_rev.predicted_value == Decimal("16325000000")
+
+    # 2. Margin contraction guard: predicted expansion 21.55% -> 22.0%, actual fell to 21.30% MUST be direction_missed!
+    narrow_gm_claim = BrokerClaimItem(
+        claim_id="c-narrow-gm",
+        institution="示例证券",
+        published_at="2025-06-01",
+        document_id="rpt-gm",
+        target_period="2025FY",
+        dimension="profitability_margin",
+        metric="综合毛利率",
+        measure="margin_pct",
+        predicted_value=Decimal("22.0"),
+        expected_direction="up",
+        statement="预计2025年毛利率升至22.0%",
+        quote_text="预计2025年毛利率稳步升至22.0%。",
+    )
+    discs = _sample_disclosures()
+    # Add an empty 2026Q3 stub (partial run) -> MUST NOT match as interim progress for 2026FY!
+    empty_26q3 = PeriodFinancialSnapshot(period="2026Q3", published_at="2026-10-30")
+    rep = build_deterministic_lookback("华工科技", [*claims, narrow_gm_claim], [*discs, empty_26q3], stock_code="000988")
+    by_id = {p.left_claim.claim_id: p for p in rep.verification_pairs}
+    assert by_id["c-narrow-gm"].status == "direction_missed"
+    assert by_id["c-narrow-gm"].needs_revision is True
+    # Verified/missed pairs sorted FIRST before pending_observation pairs
+    assert rep.verification_pairs[0].status != "pending_observation"
+    c26_rev = next(p for p in rep.verification_pairs if p.left_claim.target_period == "2026FY" and p.left_claim.metric == "营业收入")
+    assert c26_rev.right_disclosure is None  # empty 2026Q3 stub ignored!
+
+    # 3. Early-warning watch_closely alert when new Q3 interim disclosure drops >5% YoY against full-year bullish claim
+    bull_26 = BrokerClaimItem(
+        claim_id="c-bull-26",
+        institution="中信证券",
+        published_at="2026-01-10",
+        document_id="rpt-26",
+        target_period="2026FY",
+        dimension="revenue_volume",
+        metric="营业收入",
+        measure="amount_cny",
+        predicted_value=Decimal("18000000000"),
+        expected_direction="up",
+        statement="预计2026年营收高增至180亿元",
+        quote_text="预计2026年营收高增至180亿元。",
+    )
+    d25q3 = PeriodFinancialSnapshot(period="2025Q3", published_at="2025-10-30", revenue_cny=Decimal("10000000000"))
+    d26q3_weak = PeriodFinancialSnapshot(period="2026Q3", published_at="2026-10-30", revenue_cny=Decimal("8800000000"))
+    prior_26 = build_deterministic_lookback("华工科技", [bull_26], [d25q3], stock_code="000988")
+    early_alerts = flag_judgments_for_new_disclosure(prior_26, new_disclosures=[d26q3_weak], all_disclosures=[d25q3, d26q3_weak])
+    assert len(early_alerts) == 1
+    assert early_alerts[0].action == "watch_closely"
+    assert "背离" in early_alerts[0].reason

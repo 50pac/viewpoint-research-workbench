@@ -73,10 +73,12 @@ def main() -> None:
 
     for spec in args.broker_pdf:
         pdf_path, inst, pub = _parse_pdf_arg(spec)
+        stem = pdf_path.stem
+        clean_title = f"{inst}研报" if (inst and len(stem) >= 32 and all(c in "0123456789abcdefABCDEF" for c in stem)) else stem
         meta = DocumentMeta(
             company=args.company,
             institution=inst or "券商研报",
-            title=pdf_path.stem,
+            title=clean_title,
             kind="report",
             published_at=pub,
             date_note="命令行传入研报原件",

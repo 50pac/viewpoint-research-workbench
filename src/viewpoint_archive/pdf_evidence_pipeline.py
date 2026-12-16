@@ -1016,6 +1016,136 @@ def _pick_current_period_cell(
     return numeric_cells[0]
 
 
+_FORECAST_COL_RE = re.compile(r"^(20\d{2})\s*[EeFf]$")
+
+
+def _match_broker_forecast_metric(raw_label: str) -> tuple[str, str, str] | None:
+    """Match a broker forecast table row to (metric_key, metric_title, kind: 'amount'|'pct')."""
+    compact = _compact_cell(raw_label)
+    if not compact or any(bad in compact for bad in ("每股", "增长", "同比", "YoY", "YOY", "市盈", "市净", "PE", "PB", "EV", "ROE", "ROA", "EPS")):
+        return None
+    normalized = _INLINE_ROW_UNIT_RE.sub("", compact)
+    normalized = re.sub(r"[（(]%[）)]", "", normalized)
+    if normalized in {"营业收入", "营业总收入", "主营业务收入"}:
+        return ("revenue", "营业收入", "amount")
+    if normalized in {"归母净利润", "归属母公司净利润", "归属于母公司所有者的净利润", "归属于上市公司股东的净利润", "归母净利"}:
+        return ("parent_profit", "归母净利润", "amount")
+    if normalized in {"毛利率", "综合毛利率", "销售毛利率"}:
+        return ("gross_margin", "综合毛利率", "pct")
+    if "经营活动" in normalized and "现金流" in normalized:
+        return ("operating_cash_flow", "经营现金流", "amount")
+    return None
+
+
+def locate_broker_forecast_tables(
+    identity: OriginalIdentity,
+    pages_data: dict[int, dict[str, Any]],
+    *,
+    document_declares_rmb: bool = False,
+) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
+    """Locate clickable forecast cells (2025E/2026E/...) inside broker research report tables."""
+    if identity.kind != "report":
+        return [], []
+
+    anchors: list[ClickableEvidenceAnchor] = []
+    bases: list[AccountingBasisCheck] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    for page_no in sorted(pages_data):
+        pdata = pages_data[page_no]
+        page_text = str(pdata.get("text") or "")
+        tables = pdata.get("tables") or []
+        for t_idx, table in enumerate(tables):
+            cells = table.get("cells") or []
+            if len(cells) < 2:
+                continue
+            headers = [_compact_cell(c) for c in cells[0]]
+            forecast_cols: list[tuple[int, str]] = []
+            for c_idx, h in enumerate(headers):
+                m = _FORECAST_COL_RE.fullmatch(h)
+                if m:
+                    forecast_cols.append((c_idx, f"{m.group(1)}FY"))
+            if not forecast_cols:
+                continue
+
+            table_basis = inspect_accounting_basis(
+                page_text,
+                headers,
+                title=identity.title,
+                report_period=identity.report_period,
+                document_declares_rmb=document_declares_rmb,
+            )
+            table_id = str(table.get("table_id") or f"p{page_no}-t{t_idx + 1}")
+            table_bbox = _normalize_bbox(table.get("bbox"))
+            cell_bboxes = table.get("cell_bboxes") or []
+            engine: Any = table.get("parser_engine") or "pdfplumber"
+
+            for r_idx, row in enumerate(cells[1:], start=1):
+                if not row:
+                    continue
+                row_label = _first_row_label(row)
+                if not row_label:
+                    continue
+                matched = _match_broker_forecast_metric(row_label)
+                if matched is None:
+                    continue
+                metric_key, metric_title, m_kind = matched
+                inline_unit = _INLINE_ROW_UNIT_RE.search(_compact_cell(row_label))
+
+                if m_kind == "amount":
+                    u_scale: Any = inline_unit.group(1) if inline_unit else table_basis.unit_scale
+                    if u_scale == "unknown":
+                        continue
+                    row_basis = table_basis.model_copy(update={
+                        "currency": "CNY",
+                        "unit_scale": u_scale,
+                        "entity_scope": "consolidated",
+                        "period_basis": "annual",
+                        "issues": (),
+                        "verified": True,
+                    })
+                else:
+                    row_basis = table_basis.model_copy(update={
+                        "entity_scope": "consolidated",
+                        "period_basis": "annual",
+                    })
+
+                for c_idx, period in forecast_cols:
+                    if c_idx >= len(row) or (period, metric_key) in seen_keys:
+                        continue
+                    raw_val = _clean_cell(row[c_idx])
+                    if not raw_val or not _NUMBER_CLEAN_RE.fullmatch(raw_val):
+                        continue
+                    seen_keys.add((period, metric_key))
+                    cell_bbox = table_bbox
+                    if r_idx < len(cell_bboxes) and c_idx < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][c_idx]:
+                        cell_bbox = _normalize_bbox(cell_bboxes[r_idx][c_idx], table_bbox)
+                    unit_suffix = "%" if m_kind == "pct" and not raw_val.endswith("%") else (
+                        f"（单位：{row_basis.unit_scale}）" if m_kind == "amount" else ""
+                    )
+                    anchors.append(make_table_anchor(
+                        identity,
+                        label=f"看研报预测 · {period} {metric_title}",
+                        table_coord=TableCoordinate(
+                            physical_page=page_no,
+                            table_index=t_idx,
+                            table_id=table_id,
+                            row=r_idx,
+                            col=c_idx,
+                            bbox=cell_bbox,
+                            row_label=metric_title,
+                            column_header=headers[c_idx],
+                        ),
+                        exact_text=f"{period} {metric_title}预测：{raw_val}{unit_suffix}",
+                        anchor_kind="table_cell",
+                        basis=row_basis,
+                        parser_engine=engine,
+                    ))
+                    bases.append(row_basis)
+
+    return anchors, bases
+
+
 def locate_headline_financial_metrics(
     identity: OriginalIdentity,
     pages_data: dict[int, dict[str, Any]],
@@ -1424,6 +1554,9 @@ def build_evidence_bundle_from_reading(
     headline_anchors, headline_basis = locate_headline_financial_metrics(
         identity, pages_data, document_declares_rmb=declares_rmb
     )
+    forecast_anchors, forecast_basis = locate_broker_forecast_tables(
+        identity, pages_data, document_declares_rmb=declares_rmb
+    )
     segment_anchors, seg_basis = locate_segment_margin_tables(
         identity, pages_data, document_declares_rmb=declares_rmb
     )
@@ -1433,8 +1566,8 @@ def build_evidence_bundle_from_reading(
         pages_data=pages_data,
         stock_code=stock_code,
     )
-    all_anchors = tuple([*headline_anchors, *segment_anchors, *explanation_anchors])
-    all_basis = tuple([*basis_checks, *headline_basis, *seg_basis])
+    all_anchors = tuple([*headline_anchors, *forecast_anchors, *segment_anchors, *explanation_anchors])
+    all_basis = tuple([*basis_checks, *headline_basis, *forecast_basis, *seg_basis])
 
     bundle = DocumentEvidenceBundle(
         original=identity,

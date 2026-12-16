@@ -474,10 +474,75 @@ def broker_claims_from_evidence_bundle(
     *,
     institution: str = "",
 ) -> list[BrokerClaimItem]:
-    """Convert verified broker-report quote anchors from a Step-3 bundle into BrokerClaimItems."""
+    """Convert verified broker forecast table cells & forward quote anchors into BrokerClaimItems."""
     inst = institution.strip() or bundle.original.title.split("：")[0][:12] or "券商研报"
     pub = bundle.original.verifiable_published_at
     claims: list[BrokerClaimItem] = []
+
+    # 1. Extract structured numeric forecast cells from broker earnings-forecast tables (看研报预测 · 2025FY ...)
+    for anchor in bundle.anchors:
+        if anchor.anchor_kind != "table_cell" or not anchor.label.startswith("看研报预测 · "):
+            continue
+        rest = anchor.label.replace("看研报预测 · ", "", 1).strip()
+        parts = rest.split(" ", 1)
+        if len(parts) != 2 or not _PERIOD_RE.fullmatch(parts[0]):
+            continue
+        period, metric = parts[0], parts[1].strip()
+        m_val = re.search(r"预测[：:]\s*([-+]?[\d,]+(?:\.\d+)?)\s*(%?)", anchor.exact_text)
+        if not m_val:
+            continue
+        raw_num = _dec(m_val.group(1))
+        if raw_num is None:
+            continue
+        is_pct = bool(m_val.group(2)) or "毛利率" in metric
+        measure: Any
+        pred_val: Decimal | None
+        if is_pct:
+            measure = "margin_pct"
+            pred_val = raw_num
+        else:
+            u_scale = anchor.basis.unit_scale if anchor.basis is not None else "unknown"
+            mult = _UNIT_MULT.get(u_scale)
+            if mult is None:
+                continue
+            measure = "amount_cny"
+            pred_val = raw_num * mult
+        dim = _infer_dimension(metric, anchor.exact_text)
+        cid = _stable_id("claim", {
+            "inst": inst,
+            "pub": pub,
+            "doc": bundle.original.document_id,
+            "per": period,
+            "metric": metric,
+            "target": anchor.click_target,
+        })
+        stmt = (
+            f"预计 {period} {metric} {_fmt_pct(pred_val)}"
+            if measure == "margin_pct" else f"预计 {period} {metric} {_fmt_cny(pred_val)}"
+        )
+        claims.append(BrokerClaimItem(
+            claim_id=cid,
+            institution=inst,
+            published_at=pub,
+            document_id=bundle.original.document_id,
+            source_sha256=bundle.original.source_sha256,
+            title=bundle.original.title,
+            target_period=period,
+            dimension=dim,
+            metric=metric,
+            subject="公司整体",
+            nature="forecast",
+            measure=measure,
+            predicted_value=pred_val,
+            expected_direction="unspecified",
+            statement=stmt,
+            quote_text=anchor.exact_text,
+            evidence_label=f"{inst} · {pub or '日期未明'} · {format_clickable_anchor(anchor)}",
+            click_target=anchor.click_target,
+            date_conflict=bundle.original.date_conflict,
+        ))
+
+    # 2. Extract forward-looking qualitative / growth-rate quote sentences
     for anchor in bundle.anchors:
         if anchor.anchor_kind not in {"quote_sentence", "management_explanation"}:
             continue
@@ -826,7 +891,22 @@ def _verify_single_claim(
 
         elif claim.measure == "margin_pct" and claim.predicted_value is not None:
             deviation = (actual_val - claim.predicted_value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if actual_val >= claim.predicted_value - Decimal("0.8") and claim.expected_direction != "down":
+            predicted_expansion = claim.expected_direction == "up" or (
+                prior_val is not None and claim.predicted_value > prior_val + Decimal("0.3")
+            )
+            actually_contracted = prior_val is not None and actual_val < prior_val
+            if predicted_expansion and actually_contracted:
+                status = "direction_missed"
+                needs_rev = True
+                rev_reason = (
+                    f"实际毛利率由 {_fmt_pct(prior_val)} 回落至 {_fmt_pct(actual_val)}，"
+                    f"与扩张至 {_fmt_pct(claim.predicted_value)} 的预期方向相反，需修正盈利假设。"
+                )
+                verdict = (
+                    f"实际毛利率由 {_fmt_pct(prior_val)} 降至 {_fmt_pct(actual_val)}，"
+                    f"与预期提升至 {_fmt_pct(claim.predicted_value)} 方向相反，判定未兑现。"
+                )
+            elif actual_val >= claim.predicted_value - Decimal("0.8") and claim.expected_direction != "down":
                 status = "fully_fulfilled"
                 verdict = f"实际毛利率 {_fmt_pct(actual_val)} 达到预期目标 {_fmt_pct(claim.predicted_value)}（偏差 {'+' if deviation > 0 else ''}{deviation}pct），判定已兑现。"
             elif abs(deviation) <= Decimal("0.8"):
@@ -913,7 +993,7 @@ def _verify_single_claim(
             notes,
         )
 
-    # 2. Target period not yet disclosed -> check if a same-year earlier interim disclosure exists after claim_dt
+    # 2. Target period not yet disclosed -> check if a same-year earlier interim disclosure WITH verified values exists
     target_year = claim.target_period[:4] if _PERIOD_RE.fullmatch(claim.target_period) else ""
     target_rank = _period_sort_key(claim.target_period)
     interim_candidates = [
@@ -922,6 +1002,7 @@ def _verify_single_claim(
         and d.period.startswith(target_year)
         and _period_sort_key(d.period) < target_rank
         and _is_disclosure_strictly_after_claim(claim, d)[0]
+        and _snapshot_metric_value(d, claim)[0] is not None
     ]
     if interim_candidates:
         interim = interim_candidates[0]
@@ -1235,6 +1316,37 @@ def flag_judgments_for_new_disclosure(
                 reason=reason,
                 evidence_targets=updated_pair.right_disclosure.evidence_targets,
             ))
+        elif (
+            updated_pair.status == "pending_observation"
+            and updated_pair.right_disclosure.period != claim.target_period
+            and updated_pair.right_disclosure.actual_value is not None
+        ):
+            # Early-warning check: new interim disclosure (e.g. Q3) already moves opposite to full-year thesis
+            interim_prior = _find_prior_like_for_like(updated_pair.right_disclosure.period, combined_disclosures)
+            interim_prior_val = _snapshot_metric_value(interim_prior, claim)[0] if interim_prior is not None else None
+            interim_val = updated_pair.right_disclosure.actual_value
+            if interim_prior_val is not None and interim_prior_val > 0 and claim.expected_direction == "up":
+                interim_yoy = (interim_val - interim_prior_val) / interim_prior_val * Decimal(100)
+                if interim_yoy <= Decimal("-5.0"):
+                    alerts.append(JudgmentRevisionAlert(
+                        alert_id=_stable_id("revalert", {"claim": claim.claim_id, "interim": updated_pair.right_disclosure.period}),
+                        claim_id=claim.claim_id,
+                        institution=claim.institution,
+                        claim_published_at=claim.published_at,
+                        target_period=claim.target_period,
+                        metric=claim.metric,
+                        previous_status=pair.status,
+                        new_status="pending_observation",
+                        trigger_period=updated_pair.right_disclosure.period,
+                        trigger_published_at=updated_pair.right_disclosure.published_at,
+                        trigger_summary=updated_pair.right_disclosure.actual_summary,
+                        action="watch_closely",
+                        reason=(
+                            f"新增阶段性报告 {updated_pair.right_disclosure.period} 同比变动 "
+                            f"{_fmt_pct(interim_yoy, signed=True)}，与全年看多判断背离，建议重点复核原假设。"
+                        ),
+                        evidence_targets=updated_pair.right_disclosure.evidence_targets,
+                    ))
 
     # 2. Match ad-hoc official announcements (业绩预告 / 重大订单 / 风险公告) strictly after claim date
     for event in new_events:
@@ -1304,6 +1416,21 @@ def build_deterministic_lookback(
         pair, notes = _verify_single_claim(claim, ordered_disclosures, cutoff=cutoff_dt)
         pairs.append(pair)
         limitations.extend(notes)
+
+    _STATUS_SORT_RANK = {
+        "direction_missed": 0,
+        "direction_met_magnitude_missed": 1,
+        "fully_fulfilled": 2,
+        "pending_observation": 3,
+        "not_comparable": 4,
+    }
+    pairs.sort(key=lambda p: (
+        _STATUS_SORT_RANK[p.status],
+        p.left_claim.target_period or "9999",
+        p.left_claim.published_at,
+        p.left_claim.institution,
+        p.left_claim.metric,
+    ))
 
     dim_summaries = _summarize_dimensions(pairs)
     revisions = _build_institution_revisions(ordered_claims)

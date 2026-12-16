@@ -189,7 +189,7 @@ def _show_broker_review(snapshot, key, cache, documents):
                 for d in lookback.dimension_summaries
             )
             st.markdown(badges)
-        for idx, pair in enumerate(lookback.verification_pairs[:6]):
+        for pair in lookback.verification_pairs[:6]:
             with st.container(border=True):
                 left_col, right_col = st.columns(2)
                 claim = pair.left_claim

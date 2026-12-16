@@ -165,13 +165,71 @@ def _show_two_year_financial_review(snapshot, key, cache):
 
 def _show_broker_review(snapshot, key, cache, documents):
     from .broker_review import build_broker_review
+    from .broker_thesis_tracker import BrokerThesisLookbackReport, build_lookback_from_snapshot
 
     st.subheader("机构当时怎么判断，后来哪部分得到验证")
-    if cache is not None and "broker-review" in cache:
+    lookback = cache.get("broker_thesis_lookback") if isinstance(cache, dict) else None
+    if lookback is None:
+        saved = snapshot.get("broker_thesis_lookback")
+        if isinstance(saved, dict):
+            try:
+                lookback = BrokerThesisLookbackReport.model_validate(saved)
+            except Exception:
+                lookback = None
+        if lookback is None:
+            lookback = build_lookback_from_snapshot(snapshot)
+        if isinstance(cache, dict):
+            cache["broker_thesis_lookback"] = lookback
+
+    if lookback is not None and lookback.verification_pairs:
+        st.info(lookback.headline)
+        if lookback.dimension_summaries:
+            badges = "  ·  ".join(
+                f"**{d.dimension_label}**：{d.overall_status_label}（{d.total_claims}条）"
+                for d in lookback.dimension_summaries
+            )
+            st.markdown(badges)
+        for idx, pair in enumerate(lookback.verification_pairs[:6]):
+            with st.container(border=True):
+                left_col, right_col = st.columns(2)
+                claim = pair.left_claim
+                with left_col:
+                    st.markdown(f"**当时研报原话 · {claim.institution} · {claim.published_at or '日期未明'}**")
+                    st.caption(f"{pair.dimension_label} · 目标期：{format_period(claim.target_period) if claim.target_period else '待明确'} · {claim.metric}")
+                    st.write(claim.statement)
+                    if claim.quote_text and claim.quote_text != claim.statement:
+                        st.text(claim.quote_text[:220])
+                    if claim.evidence_label:
+                        st.caption(claim.evidence_label)
+                with right_col:
+                    st.markdown(f"**后来公开披露验证 · {pair.status_label}**")
+                    if pair.right_disclosure is not None:
+                        rd = pair.right_disclosure
+                        st.caption(f"{format_period(rd.period)}" + (f" · 披露日 {rd.published_at}" if rd.published_at else ""))
+                        st.write(rd.actual_summary)
+                        if rd.evidence_labels:
+                            st.caption("证据：" + " · ".join(rd.evidence_labels))
+                    else:
+                        st.caption("目标期后续披露尚未齐备")
+                    st.write(pair.verdict_detail)
+                    if pair.needs_revision and pair.revision_reason:
+                        st.warning(f"需修正提示：{pair.revision_reason}")
+        if len(lookback.verification_pairs) > 6:
+            st.caption(f"另有 {len(lookback.verification_pairs) - 6} 条机构判断核验记录保留在完整底稿中。")
+        if lookback.revision_alerts:
+            with st.expander(f"新公告／新财报触发的旧判断修正提示（{len(lookback.revision_alerts)}条）", key=f"{key}-lookback-alerts"):
+                for alert in lookback.revision_alerts:
+                    st.write(f"- **{alert.institution} · {alert.metric}（{alert.target_period}）**：{alert.reason}")
+        if lookback.peer_divergences:
+            with st.expander(f"多机构预期共识与分歧（{len(lookback.peer_divergences)}组）", key=f"{key}-lookback-peers"):
+                for div in lookback.peer_divergences:
+                    st.write(f"- **{div.metric}（{div.target_period}）**：{div.summary}")
+
+    if isinstance(cache, dict) and "broker-review" in cache:
         timeline, peers = cache["broker-review"]
     else:
         timeline, peers = build_broker_review(snapshot, documents)
-        if cache is not None:
+        if isinstance(cache, dict):
             cache["broker-review"] = timeline, peers
     for label, hint, groups in (
         ("同一机构怎么改观点", "选择含同一券商、同一研究指标和目标期间的两份以上研报。", timeline),

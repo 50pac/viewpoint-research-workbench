@@ -653,6 +653,49 @@ def _uploads(archive, company, key):
             st.error(f"资料未能全部进入解析队列：{exc}")
 
 
+def _merge_wind_catalog_import(
+    company,
+    store,
+    key: str,
+    payload: bytes,
+    filename: str,
+) -> tuple[int, int, list[str]]:
+    """Parse a Wind / local catalog file (CSV/XLSX/JSON) and merge into draft candidates."""
+    from .two_year_catalog import import_local_catalog
+
+    draft = store.read(key)
+    start_d = date.fromisoformat(draft["material_start"]) if draft.get("material_start") else None
+    end_d = date.fromisoformat(draft["material_end"]) if draft.get("material_end") else None
+    imported, warnings = import_local_catalog(
+        payload,
+        company,
+        filename=filename,
+        start_date=start_d,
+        end_date=end_d,
+    )
+    existing = st.session_state.get(key + "-candidates", draft.get("online_candidates", []))
+    merged = {candidate["id"]: candidate for candidate in existing}
+    selected_ids = set(st.session_state.get(key + "-financial_ids", draft.get("financial_ids", []))) | set(
+        st.session_state.get(key + "-report_ids", draft.get("report_ids", []))
+    )
+    added = 0
+    for candidate in imported:
+        row = _dict(candidate)
+        if row["id"] not in merged:
+            merged[row["id"]] = row
+            added += 1
+        elif "online:" + row["id"] not in selected_ids:
+            merged[row["id"]] = row
+    all_warnings = list(dict.fromkeys([
+        *st.session_state.get(key + "-source-warnings", draft.get("source_warnings", [])),
+        *warnings,
+    ]))
+    st.session_state[key + "-candidates"] = list(merged.values())
+    st.session_state[key + "-source-warnings"] = all_warnings
+    store.save(key, online_candidates=list(merged.values()), source_warnings=all_warnings)
+    return added, len(imported), warnings
+
+
 def _online(archive, company, mode, key):
     from .company_sources import candidate_from_url
 
@@ -681,6 +724,36 @@ def _online(archive, company, mode, key):
                     store.save(key, online_candidates=existing)
                 except Exception as exc:
                     st.error(f"网址暂不能使用：{exc}")
+    with st.expander("导入 Wind / 本地研报与公告目录（CSV / XLSX / JSON）"):
+        st.caption(
+            "导入授权导出的 Wind 或本地目录清单，与巨潮／东方财富目录自动合并并在「资料覆盖」第三张表中标出尚缺原件的条目；"
+            "仅导入目录不代表已取得可分析原件。"
+        )
+        uploaded = st.file_uploader(
+            "选择 Wind / 本地目录文件",
+            type=["csv", "xlsx", "json"],
+            key=key + "-wind-catalog-file",
+        )
+        if st.button(
+            "导入目录至候选清单",
+            disabled=not selection_confirmed or uploaded is None,
+            key=key + "-wind-catalog-import",
+        ) and uploaded is not None:
+            try:
+                added, parsed_total, import_warnings = _merge_wind_catalog_import(
+                    company, store, key, uploaded.getvalue(), uploaded.name
+                )
+                if parsed_total:
+                    st.success(
+                        f"已解析 {parsed_total} 条目录记录（新增 {added} 条候选）。"
+                        "请在下方清单或「查看本次日期范围的资料覆盖」查看缺失原件明细。"
+                    )
+                else:
+                    st.info("未识别到符合当前公司和日期窗口的目录记录，请核对文件列名、股票代码与日期范围。")
+                for w in import_warnings:
+                    st.warning(w)
+            except Exception as exc:
+                st.error(f"Wind 目录导入未完成：{exc}")
     for warning in st.session_state.get(key + "-source-warnings", draft.get("source_warnings", [])):
         st.warning(warning)
 

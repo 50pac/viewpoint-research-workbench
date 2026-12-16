@@ -1697,6 +1697,7 @@ class BrokerThesisTracker:
         current_disclosures: Sequence[PeriodFinancialSnapshot],
         *,
         new_events: Sequence[DisclosureEvent] = (),
+        broker_risks: Sequence[tuple[str, str]] = (),
         stock_code: str = "",
         cutoff: str = "",
         use_ai: bool = True,
@@ -1780,6 +1781,7 @@ class BrokerThesisTracker:
                 stock_code=stock_code,
                 cutoff=cutoff,
                 new_events=new_events,
+                broker_risks=broker_risks,
                 use_ai=False,
             )
             return refreshed.model_copy(update={
@@ -1805,6 +1807,7 @@ class BrokerThesisTracker:
                 stock_code=stock_code,
                 cutoff=cutoff,
                 new_events=new_events,
+                broker_risks=broker_risks,
                 use_ai=use_ai,
                 output_dir=output_dir,
                 cancelled=cancelled,

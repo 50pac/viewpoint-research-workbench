@@ -495,3 +495,337 @@ def test_result_brief_page_renders_evidence_preview_apptest(tmp_path: Path):
     expander_labels = [exp.label for exp in at.expander]
     assert any("核对 PDF 原页高亮证据" in lbl for lbl in expander_labels)
 
+
+def test_result_brief_page_research_mode_shows_broker_review():
+    """断链 1: research mode must also render _show_broker_review & lookback panels."""
+    _, lookback = _build_sample_review_and_lookback()
+    snapshot = {
+        "id": "run-research-ui-001",
+        "mode": "research",
+        "status": "completed",
+        "result_version": 1,
+        "cutoff": "2026-04-30",
+        "company": {"name": "华工科技", "code": "000988", "exchange": "SZSE"},
+        "analysis_spec": {
+            "mode": "research",
+            "cutoff": "2026-04-30",
+            "company": {"name": "华工科技", "code": "000988"},
+        },
+        "sources": {
+            "doc-broker-1": {"title": "华工科技深度报告", "sha256": "c" * 64},
+        },
+        "findings": [],
+        "broker_thesis_lookback": lookback.model_dump(mode="json"),
+    }
+
+    def _app(snap):
+        from viewpoint_archive.result_brief_page import render_result_brief
+        render_result_brief(snap, key_prefix="research-ui-test")
+
+    at = AppTest.from_function(_app, args=(snapshot,)).run(timeout=20)
+    assert not at.exception
+    subheaders = [sh.value for sh in at.subheader]
+    assert any("机构当时怎么判断" in sh for sh in subheaders)
+    expander_labels = [exp.label for exp in at.expander]
+    assert any("多机构一致预期汇总" in lbl for lbl in expander_labels)
+    assert any("核对 PDF 原页高亮证据" in lbl for lbl in expander_labels)
+
+
+def test_pdf_evidence_viewer_online_sources_fallback(tmp_path: Path):
+    """断链 2: _locate_pdf_path resolves both direct sha and sidecar PDFs inside online-sources."""
+    import hashlib
+    import json
+
+    class _DummyArchive:
+        def __init__(self, root: Path):
+            self.root = root
+
+    root_a = tmp_path / "arch_direct"
+    online_a = root_a / "online-sources"
+    online_a.mkdir(parents=True)
+    pdf_a = _make_pdf(tmp_path / "direct.pdf", ["合并利润表 单位：元", [["项目", "2025年度"], ["营业收入", "100"]]])
+    sha_a = hashlib.sha256(pdf_a.read_bytes()).hexdigest()
+    (online_a / f"{sha_a}.pdf").write_bytes(pdf_a.read_bytes())
+
+    target_a = "evidence://doc-online-a#page=1&bbox=40.0,40.0,260.0,110.0"
+    snap_a = {
+        "sources": {"doc-online-a": {"title": "在线原件A", "sha256": sha_a}},
+        "evidence_anchors_index": {
+            target_a: {
+                "document_id": "doc-online-a",
+                "source_sha256": sha_a,
+                "title": "在线原件A",
+                "physical_page": 1,
+                "exact_text": "营业收入 100",
+            }
+        },
+    }
+    prev_a = resolve_evidence_preview(target_a, snapshot=snap_a, archive=_DummyArchive(root_a), dpi=100)
+    assert prev_a["pdf_available"] is True
+    assert prev_a["image_bytes"].startswith(b"\x89PNG\r\n\x1a\n")
+    assert "online-sources" in prev_a["pdf_path"]
+
+    # Sidecar format: source-<suffix>.json + source-<suffix>.pdf
+    root_b = tmp_path / "arch_sidecar"
+    online_b = root_b / "online-sources"
+    online_b.mkdir(parents=True)
+    (online_b / "source-abc123.pdf").write_bytes(pdf_a.read_bytes())
+    (online_b / "source-abc123.json").write_text(
+        json.dumps({"sha256": sha_a, "candidate": {"id": "cand-1"}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    prev_b = resolve_evidence_preview(target_a, snapshot=snap_a, archive=_DummyArchive(root_b), dpi=100)
+    assert prev_b["pdf_available"] is True
+    assert prev_b["pdf_path"].endswith("source-abc123.pdf")
+
+
+def test_attach_modern_research_layers_optional_ai_and_parent_reuse(tmp_path: Path):
+    """断链 3: attach_modern_research_layers supports optional use_ai and incremental parent reuse."""
+    import json
+
+    class _StubProvider:
+        model = "stub-modern-v1"
+
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def propose(self, task, payload, schema, output_dir, deadline, cancelled, **kwargs):
+            self.calls.append(task)
+            if task == "financial_two_year_review":
+                targets = list((payload.get("valid_evidence_targets") or {}).keys())[:1]
+                return {
+                    "headline": "AI润色：2025年联接业务放量带动收入与现金流双增",
+                    "revenue_driver_summary": "公司核心收入由联接业务和感知业务构成。",
+                    "inflections": [
+                        {
+                            "dimension": "business_mix",
+                            "title": "收入与产品结构提速",
+                            "period_span": "2024FY→2025FY",
+                            "direction": "improving",
+                            "disclosed_fact": "2025年营业收入143.55亿元。",
+                            "management_explanation": "算力中心高速光模块订单同比大幅增长。",
+                            "ai_inference": "高端产品占比提升改善综合盈利质量。",
+                            "cited_targets": targets,
+                        }
+                    ],
+                    "disclosed_facts": [
+                        {"topic": "营收规模", "statement": "2025年营收143.55亿元。", "cited_targets": targets}
+                    ],
+                    "management_explanations": [
+                        {"topic": "需求驱动", "statement": "管理层归因于光模块订单增长。", "cited_targets": targets}
+                    ],
+                    "ai_inferences": [
+                        {"topic": "后续观察", "statement": "需跟踪现金流回款转化。", "cited_targets": targets}
+                    ],
+                    "uncertainties": ["后续海外交付节奏仍需跟踪"],
+                }
+            if task == "broker_thesis_tracker":
+                return {
+                    "headline": "AI润色：国信证券2025年预测方向兑现，2026年持续上修",
+                    "dimension_notes": ["营收与销量：2025年方向兑现"],
+                    "divergence_note": "单机构跟踪，暂无横向机构分歧。",
+                    "limitations": ["机构预测不代表实际业绩兑现"],
+                }
+            raise AssertionError(f"Unexpected task {task}")
+
+    provider = _StubProvider()
+    archive = RunArchive(tmp_path / "archive_ai", provider=provider)
+    try:
+        filing_2025 = _make_pdf(
+            tmp_path / "2025fy_ai.pdf",
+            [
+                "合并利润表 单位：元",
+                [
+                    ["项目", "2025年度", "2024年度"],
+                    ["营业收入", "14,355,000,000.00", "11,709,000,000.00"],
+                    ["营业成本", "11,309,000,000.00", "9,185,000,000.00"],
+                    ["归属于上市公司股东的净利润", "1,471,000,000.00", "1,221,000,000.00"],
+                    ["归属于上市公司股东的扣除非经常性损益的净利润", "1,187,000,000.00", "897,000,000.00"],
+                ],
+                "合并现金流量表 单位：元",
+                [
+                    ["项目", "2025年度", "2024年度"],
+                    ["经营活动产生的现金流量净额", "1,221,000,000.00", "732,000,000.00"],
+                    ["购建固定资产、无形资产和其他长期资产支付的现金", "1,014,000,000.00", "710,000,000.00"],
+                ],
+                "管理层讨论与分析：报告期内算力中心高速光模块订单同比大幅增长，带动联接业务收入与毛利率稳步提升。",
+            ],
+        )
+        broker_pdf = _make_pdf(
+            tmp_path / "broker_ai.pdf",
+            [
+                "盈利预测与估值 单位：百万元",
+                [
+                    ["会计年度", "2024A", "2025E", "2026E"],
+                    ["营业收入(百万元)", "11709", "14500", "20500"],
+                    ["归母净利润(百万元)", "1221", "1500", "2200"],
+                ],
+            ],
+        )
+        filing_2024 = _make_pdf(
+            tmp_path / "2024fy_ai.pdf",
+            [
+                "合并利润表 单位：元",
+                [
+                    ["项目", "2024年度", "2023年度"],
+                    ["营业收入", "11,709,000,000.00", "10,208,000,000.00"],
+                    ["营业成本", "9,185,000,000.00", "8,012,000,000.00"],
+                    ["归属于上市公司股东的净利润", "1,221,000,000.00", "1,007,000,000.00"],
+                    ["归属于上市公司股东的扣除非经常性损益的净利润", "897,000,000.00", "823,000,000.00"],
+                ],
+                "合并现金流量表 单位：元",
+                [
+                    ["项目", "2024年度", "2023年度"],
+                    ["经营活动产生的现金流量净额", "732,000,000.00", "620,000,000.00"],
+                    ["购建固定资产、无形资产和其他长期资产支付的现金", "710,000,000.00", "510,000,000.00"],
+                ],
+            ],
+        )
+        doc_f24 = archive.ingest(
+            filing_2024,
+            DocumentMeta(
+                company="华工科技",
+                institution="华工科技",
+                title="华工科技2024年年度报告",
+                published_at=date(2025, 3, 25),
+                kind="disclosure",
+            ),
+        )
+        doc_f = archive.ingest(
+            filing_2025,
+            DocumentMeta(
+                company="华工科技",
+                institution="华工科技",
+                title="华工科技2025年年度报告",
+                published_at=date(2026, 3, 31),
+                kind="disclosure",
+            ),
+        )
+        doc_b = archive.ingest(
+            broker_pdf,
+            DocumentMeta(
+                company="华工科技",
+                institution="国信证券",
+                title="华工科技深度跟踪报告",
+                published_at=date(2025, 11, 3),
+                kind="report",
+            ),
+        )
+        parent_snap = {
+            "id": "run-parent-ai-1",
+            "mode": "comprehensive",
+            "status": "completed",
+            "cutoff": "2026-04-30",
+            "company": {"name": "华工科技", "code": "000988", "exchange": "SZSE"},
+            "analysis_spec": {
+                "mode": "comprehensive",
+                "cutoff": "2026-04-30",
+                "company": {"name": "华工科技", "code": "000988"},
+                "financial_document_ids": [doc_f24.id, doc_f.id],
+                "supporting_document_ids": [],
+                "report_document_ids": [doc_b.id],
+                "use_ai_modern_layers": True,
+            },
+            "sources": {
+                doc_f24.id: {"title": doc_f24.meta.title, "sha256": doc_f24.sha256, "published_at": "2025-03-25"},
+                doc_f.id: {"title": doc_f.meta.title, "sha256": doc_f.sha256, "published_at": "2026-03-31"},
+                doc_b.id: {"title": doc_b.meta.title, "sha256": doc_b.sha256, "published_at": "2025-11-03"},
+            },
+            "financial_result": {"reports": []},
+        }
+        docs = {doc_f24.id: doc_f24, doc_f.id: doc_f, doc_b.id: doc_b}
+        attach_modern_research_layers(archive, parent_snap, docs)
+
+        assert parent_snap["two_year_financial_review"]["generation_mode"] == "ai_synthesized"
+        assert "AI润色" in parent_snap["two_year_financial_review"]["headline"]
+        assert parent_snap["broker_thesis_lookback"]["generation_mode"] == "ai_synthesized"
+        assert len(provider.calls) == 2
+
+        # Save parent snapshot in SQLite with valid sha256 so child loads it via archive.read(parent_id)
+        import hashlib
+
+        with archive._db() as db:
+            encoded = json.dumps(parent_snap, ensure_ascii=False, sort_keys=True)
+            db.execute(
+                "INSERT INTO runs(id,request_id,spec,budget_root,status) VALUES(?,?,?,?,?)",
+                (parent_snap["id"], "req-parent-1", json.dumps(parent_snap["analysis_spec"]), parent_snap["id"], "completed"),
+            )
+            db.execute(
+                "INSERT INTO snapshots(run_id,value,sha256) VALUES(?,?,?)",
+                (parent_snap["id"], encoded, hashlib.sha256(encoded.encode()).hexdigest()),
+            )
+
+        # Child with identical documents must reuse parent with 0 extra model calls
+        child_snap = {
+            **parent_snap,
+            "id": "run-child-reuse-1",
+            "parent": parent_snap["id"],
+            "analysis_spec": {**parent_snap["analysis_spec"], "parent": parent_snap["id"]},
+        }
+        child_snap.pop("two_year_financial_review", None)
+        child_snap.pop("broker_thesis_lookback", None)
+        child_snap.pop("evidence_anchors_index", None)
+
+        calls_before = len(provider.calls)
+        attach_modern_research_layers(archive, child_snap, docs)
+        assert len(provider.calls) == calls_before, "Unchanged child run must reuse parent with 0 new model calls"
+        assert child_snap["two_year_financial_review"]["cached"] is True
+        assert set(child_snap["two_year_financial_review"]["incremental_report"]["reused_doc_ids"]) == {doc_f24.id, doc_f.id}
+        assert child_snap["broker_thesis_lookback"]["cached"] is True
+    finally:
+        archive.close()
+
+
+def test_workflow_page_wind_catalog_import_entry(tmp_path: Path):
+    """断链 4: workflow_page exposes Wind catalog import UI and merges entries into draft candidates."""
+    from viewpoint_archive.workflow_page import _merge_wind_catalog_import
+    from viewpoint_archive.workflow_state import DraftStore
+
+    archive = RunArchive(tmp_path / "archive_wind")
+    try:
+        store = DraftStore(archive)
+        company = {"name": "华工科技产业股份有限公司", "short_name": "华工科技", "code": "000988", "exchange": "SZSE"}
+        key = "comprehensive:000988"
+        store.save(key, material_start="2025-01-01", material_end="2026-12-31")
+        csv_bytes = (
+            "股票代码,标题,发布日期,机构,类型\n"
+            "000988.SZ,华工科技2026年一季报点评：光模块放量,2026-04-28,国金证券,研报\n"
+            "000988.SZ,华工科技2026年一季度报告,2026-04-25,华工科技,财报\n"
+            "600519.SH,无关公司研报,2026-04-20,某券商,研报\n"
+        ).encode("utf-8-sig")
+
+        added, parsed_total, warnings = _merge_wind_catalog_import(
+            company, store, key, csv_bytes, "wind_export.csv"
+        )
+        assert parsed_total == 2
+        assert added == 2
+        assert any("000988" in w for w in warnings)
+        draft = store.read(key)
+        titles = {row["title"] for row in draft.get("online_candidates", [])}
+        assert "华工科技2026年一季报点评：光模块放量" in titles
+        assert "华工科技2026年一季度报告" in titles
+        assert "无关公司研报" not in titles
+        # Re-importing the same file should not create duplicate candidates
+        added_again, parsed_again, _ = _merge_wind_catalog_import(
+            company, store, key, csv_bytes, "wind_export.csv"
+        )
+        assert parsed_again == 2
+        assert added_again == 0
+
+        # Verify _online renders the Wind import expander cleanly
+        def _app(arch_root, comp):
+            from pathlib import Path
+
+            from viewpoint_archive.archive import ArchiveReader
+            from viewpoint_archive.workflow_page import _online
+            arch = ArchiveReader(Path(arch_root))
+            _online(arch, comp, "comprehensive", "comprehensive:000988")
+
+        at = AppTest.from_function(_app, args=(str(archive.root), company)).run(timeout=20)
+        assert not at.exception
+        expander_labels = [exp.label for exp in at.expander]
+        assert any("Wind" in lbl for lbl in expander_labels)
+    finally:
+        archive.close()
+
+

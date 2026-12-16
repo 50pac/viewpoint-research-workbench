@@ -7,6 +7,7 @@ and returns a cropped or full-page PNG preview with strict file-handle cleanup.
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 from typing import Any
 
@@ -121,10 +122,26 @@ def _locate_pdf_path(
                 pass
         sha = source_sha256 or (getattr(doc, "sha256", "") if doc is not None else "")
         if sha and hasattr(archive, "root"):
-            for name in (f"{sha}.pdf", sha):
-                cand = Path(archive.root) / "sources" / name
-                if cand.is_file():
-                    return cand
+            root = Path(archive.root)
+            for folder in ("sources", "online-sources"):
+                for name in (f"{sha}.pdf", sha):
+                    cand = root / folder / name
+                    if cand.is_file():
+                        return cand
+            # Fallback for online-sources sidecar files: source-<hash>.json + source-<hash>.pdf
+            online_dir = root / "online-sources"
+            if online_dir.is_dir():
+                for sidecar in online_dir.glob("source-*.json"):
+                    try:
+                        if sidecar.stat().st_size > 8 * 1024 * 1024:
+                            continue
+                        record = json.loads(sidecar.read_text(encoding="utf-8"))
+                        if isinstance(record, dict) and str(record.get("sha256") or "") == sha:
+                            pdf_cand = sidecar.with_suffix(".pdf")
+                            if pdf_cand.is_file():
+                                return pdf_cand
+                    except Exception:
+                        continue
     return None
 
 

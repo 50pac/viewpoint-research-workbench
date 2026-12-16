@@ -230,6 +230,10 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    if "use_ai_modern_layers" in spec:
+        if type(spec["use_ai_modern_layers"]) is not bool:
+            raise ValueError("现代复盘层模型开关须为布尔值")
+        normalized["use_ai_modern_layers"] = spec["use_ai_modern_layers"]
     if "evidence_gap_confirmations" in spec:
         from .evidence_gap import normalize_confirmations
         # Display-only audit of user-confirmed gap-fill additions; never selects material.
@@ -1218,21 +1222,71 @@ def work(archive, identifier, spec):
         archive._save(snapshot)
 
 
-def attach_modern_research_layers(archive, snapshot: dict, docs: dict | None = None) -> None:
+def _parent_period_snapshots(parent_snapshot: dict) -> list:
+    """Reconstruct prior PeriodFinancialSnapshot descriptors from a parent snapshot for incremental diffing."""
+    from .two_year_financial_review import (
+        PeriodFinancialSnapshot,
+        period_snapshots_from_financial_result,
+    )
+
+    by_period: dict[str, PeriodFinancialSnapshot] = {}
+    for ps in period_snapshots_from_financial_result(parent_snapshot):
+        by_period[ps.period] = ps
+
+    sources_meta = parent_snapshot.get("sources") or {}
+    spec = parent_snapshot.get("analysis_spec") or {}
+    disclosure_ids = set(spec.get("financial_document_ids") or []) | set(spec.get("supporting_document_ids") or [])
+    for anchor in (parent_snapshot.get("evidence_anchors_index") or {}).values():
+        if not isinstance(anchor, dict):
+            continue
+        period = str(anchor.get("report_period") or "").strip()
+        doc_id = str(anchor.get("document_id") or "").strip()
+        if not period or period == "未知期" or period in by_period:
+            continue
+        if disclosure_ids and doc_id and doc_id not in disclosure_ids:
+            continue
+        sha = str(anchor.get("source_sha256") or (sources_meta.get(doc_id) or {}).get("sha256") or "")
+        pub = str((sources_meta.get(doc_id) or {}).get("published_at") or "")
+        by_period[period] = PeriodFinancialSnapshot(
+            period=period,
+            published_at=pub,
+            document_id=doc_id,
+            source_sha256=sha,
+        )
+
+    prior_review = parent_snapshot.get("two_year_financial_review") or {}
+    for period in prior_review.get("periods_covered") or []:
+        if period and period not in by_period:
+            by_period[str(period)] = PeriodFinancialSnapshot(period=str(period))
+
+    return list(by_period.values())
+
+
+def attach_modern_research_layers(
+    archive,
+    snapshot: dict,
+    docs: dict | None = None,
+    *,
+    use_ai: bool | None = None,
+) -> None:
     """Persist Step-3 evidence anchors, Step-5 two-year review, and Step-6 broker lookback into snapshot.
 
-    Uses already-frozen reading packets (0 extra PDF parsing, 0 extra model calls) and never
-    rewrites historical records or fails the parent run.
+    Uses already-frozen reading packets (0 extra PDF parsing). When ``use_ai`` is False
+    (the default unless opted in via ``spec['use_ai_modern_layers']`` or argument), incurs
+    0 extra model calls. When ``parent`` is present on the snapshot/spec, reuses unaffected
+    prior periods and judgments via Step 4's incremental update engines.
     """
     from .broker_thesis_tracker import (
+        BrokerThesisLookbackReport,
+        BrokerThesisTracker,
         broker_claims_from_evidence_bundle,
         broker_claims_from_snapshot,
-        build_deterministic_lookback,
         extract_broker_risks_from_document,
     )
     from .pdf_evidence_pipeline import build_evidence_bundle_from_reading
     from .two_year_financial_review import (
         PeriodFinancialSnapshot,
+        TwoYearFinancialReview,
         TwoYearFinancialReviewGenerator,
         period_snapshot_from_evidence_bundle,
         period_snapshots_from_financial_result,
@@ -1240,6 +1294,7 @@ def attach_modern_research_layers(archive, snapshot: dict, docs: dict | None = N
 
     spec = snapshot.get("analysis_spec") or {}
     mode = spec.get("mode") or snapshot.get("mode") or ""
+    effective_use_ai = bool(spec.get("use_ai_modern_layers", False)) if use_ai is None else bool(use_ai)
     company_info = spec.get("company") or snapshot.get("company") or {}
     company_name = (
         company_info.get("name") or company_info.get("short_name")
@@ -1247,6 +1302,31 @@ def attach_modern_research_layers(archive, snapshot: dict, docs: dict | None = N
     ) or "目标公司"
     stock_code = str(company_info.get("code") or "") if isinstance(company_info, dict) else ""
     cutoff = str(spec.get("cutoff") or snapshot.get("cutoff") or "")
+
+    cache = None
+    if archive is not None and hasattr(archive, "_model_cache"):
+        try:
+            cache = archive._model_cache()
+        except Exception:
+            cache = None
+    provider = getattr(archive, "provider", None) if (archive is not None and effective_use_ai) else None
+    calls_dir = (
+        Path(archive.root) / "modern-review-calls"
+        if archive is not None and hasattr(archive, "root")
+        else None
+    )
+
+    parent_snapshot: dict | None = None
+    parent_id = spec.get("parent") or snapshot.get("parent")
+    if parent_id and archive is not None and hasattr(archive, "read"):
+        try:
+            candidate_parent = archive.read(parent_id)
+            if isinstance(candidate_parent, dict):
+                parent_snapshot = candidate_parent
+        except Exception:
+            parent_snapshot = None
+    parent_periods = _parent_period_snapshots(parent_snapshot) if parent_snapshot is not None else []
+    run_id = str(snapshot.get("id") or "modern-run")
 
     docs_map = docs or {}
     reading_dir = Path(archive.root) / "readings" if archive is not None and hasattr(archive, "root") else None
@@ -1355,12 +1435,32 @@ def attach_modern_research_layers(archive, snapshot: dict, docs: dict | None = N
     merged_periods = list(merged_by_period.values())
 
     if mode in {"financial", "comprehensive"} and merged_periods:
-        review = TwoYearFinancialReviewGenerator().generate(
-            company_name,
-            merged_periods,
-            stock_code=stock_code,
-            use_ai=False,
-        )
+        review_gen = TwoYearFinancialReviewGenerator(cache=cache, provider=provider)
+        parent_review = None
+        if parent_snapshot is not None and isinstance(parent_snapshot.get("two_year_financial_review"), dict):
+            try:
+                parent_review = TwoYearFinancialReview.model_validate(parent_snapshot["two_year_financial_review"])
+            except Exception:
+                parent_review = None
+        if parent_review is not None and parent_periods:
+            review = review_gen.update_with_new_quarter(
+                run_id,
+                company_name,
+                parent_periods,
+                merged_periods,
+                parent_review,
+                stock_code=stock_code,
+                use_ai=effective_use_ai,
+                output_dir=calls_dir,
+            )
+        else:
+            review = review_gen.generate(
+                company_name,
+                merged_periods,
+                stock_code=stock_code,
+                use_ai=effective_use_ai,
+                output_dir=calls_dir,
+            )
         snapshot["two_year_financial_review"] = review.model_dump(mode="json")
 
     if mode in {"research", "comprehensive"}:
@@ -1386,14 +1486,40 @@ def attach_modern_research_layers(archive, snapshot: dict, docs: dict | None = N
                 if inst and len(stmt) >= 5:
                     all_risks.append((inst, stmt))
         if dedup_claims or all_risks:
-            lookback = build_deterministic_lookback(
-                company_name,
-                list(dedup_claims.values()),
-                merged_periods,
-                stock_code=stock_code,
-                cutoff=cutoff,
-                broker_risks=all_risks,
-            )
+            tracker = BrokerThesisTracker(cache=cache, provider=provider)
+            parent_lookback = None
+            if parent_snapshot is not None and isinstance(parent_snapshot.get("broker_thesis_lookback"), dict):
+                try:
+                    parent_lookback = BrokerThesisLookbackReport.model_validate(
+                        parent_snapshot["broker_thesis_lookback"]
+                    )
+                except Exception:
+                    parent_lookback = None
+            if parent_lookback is not None and parent_periods:
+                lookback = tracker.update_with_new_disclosure(
+                    run_id,
+                    company_name,
+                    parent_lookback,
+                    list(dedup_claims.values()),
+                    parent_periods,
+                    merged_periods,
+                    broker_risks=all_risks,
+                    stock_code=stock_code,
+                    cutoff=cutoff,
+                    use_ai=effective_use_ai,
+                    output_dir=calls_dir,
+                )
+            else:
+                lookback = tracker.generate(
+                    company_name,
+                    list(dedup_claims.values()),
+                    merged_periods,
+                    stock_code=stock_code,
+                    cutoff=cutoff,
+                    broker_risks=all_risks,
+                    use_ai=effective_use_ai,
+                    output_dir=calls_dir,
+                )
             snapshot["broker_thesis_lookback"] = lookback.model_dump(mode="json")
 
 

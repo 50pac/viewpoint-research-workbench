@@ -283,7 +283,12 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
         if isinstance(cache, dict):
             cache["broker_thesis_lookback"] = lookback
 
-    if lookback is not None and lookback.verification_pairs:
+    if lookback is not None and (
+        lookback.verification_pairs
+        or lookback.consensus_estimates
+        or lookback.peer_divergences
+        or lookback.shared_risk_factors
+    ):
         st.info(lookback.headline)
         if lookback.dimension_summaries:
             badges = "  ·  ".join(
@@ -433,7 +438,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
     if mode in {"financial", "comprehensive"}:
         _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
-    if mode == "comprehensive":
+    if mode in {"research", "comprehensive"}:
         _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
     disclosures = brief.get("financial_disclosures") or {}
     if disclosures.get("items"):

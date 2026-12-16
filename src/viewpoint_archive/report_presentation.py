@@ -16,7 +16,7 @@ from .result_editorial import build_result_editorial, financial_binding_quality,
 _PRESENTATION_FILES = ("report_presentation.py", "report_exports.py", "report_pdf_template.py", "report_document_templates.py",
                        "result_editorial.py", "core_findings.py", "reading_brief.py", "evidence_display.py",
                        "chart_coverage.py", "financial_dimensions.py",
-                       "two_year_financial_review.py", "broker_thesis_tracker.py")
+                       "two_year_financial_review.py", "broker_thesis_tracker.py", "valuation_context.py")
 
 
 def presentation_fingerprint():
@@ -145,6 +145,19 @@ def _project_broker_lookback(snapshot, mode):
         ):
             return dumped
     except Exception:
+        return None
+    return None
+
+
+def _project_valuation_context(snapshot, mode):
+    saved = snapshot.get("valuation_context")
+    if isinstance(saved, dict) and (
+        saved.get("multiple_stats")
+        or saved.get("return_decomposition")
+        or saved.get("peer_comparison")
+    ):
+        return saved
+    if mode not in {"financial", "comprehensive"}:
         return None
     return None
 
@@ -355,6 +368,7 @@ def build_report_model(snapshot):
     mode_value = spec.get("mode") or snapshot.get("mode")
     two_year_review = _project_two_year_review(snapshot, mode_value)
     broker_lookback = _project_broker_lookback(snapshot, mode_value)
+    valuation_context = _project_valuation_context(snapshot, mode_value)
     return {"template_version": REPORT_TEMPLATE_VERSION, "title": _result_title(snapshot),
             "mode": mode_value,
             "company": report_company(snapshot), "subtitle": subtitle,
@@ -364,6 +378,7 @@ def build_report_model(snapshot):
             "editorial": editorial,
             "two_year_financial_review": two_year_review,
             "broker_thesis_lookback": broker_lookback,
+            "valuation_context": valuation_context,
             "sections": list(sections.values()), "topics": topics,
             "topics_title": "重要主题与限定词" if snapshot.get("single_report_result") else "重要主题必检",
             "charts": {"rows": chart_table, "summary": (chart_coverage or {}).get("summary", {}),

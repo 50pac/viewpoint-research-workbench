@@ -234,6 +234,19 @@ def normalize_spec(archive, supplied):
         if type(spec["use_ai_modern_layers"]) is not bool:
             raise ValueError("现代复盘层模型开关须为布尔值")
         normalized["use_ai_modern_layers"] = spec["use_ai_modern_layers"]
+    if "fetch_valuation_market" in spec:
+        if type(spec["fetch_valuation_market"]) is not bool:
+            raise ValueError("估值行情联网开关须为布尔值")
+        normalized["fetch_valuation_market"] = spec["fetch_valuation_market"]
+    if "valuation_peer_codes" in spec:
+        codes = spec["valuation_peer_codes"]
+        if (
+            not isinstance(codes, list)
+            or len(codes) > 12
+            or any(not isinstance(c, str) or not re.fullmatch(r"\d{6}", c.strip()) for c in codes)
+        ):
+            raise ValueError("可比同行证券代码须为最多12个六位数字代码")
+        normalized["valuation_peer_codes"] = list(dict.fromkeys(c.strip() for c in codes))
     if "evidence_gap_confirmations" in spec:
         from .evidence_gap import normalize_confirmations
         # Display-only audit of user-confirmed gap-fill additions; never selects material.
@@ -1521,6 +1534,76 @@ def attach_modern_research_layers(
                     output_dir=calls_dir,
                 )
             snapshot["broker_thesis_lookback"] = lookback.model_dump(mode="json")
+
+    if mode in {"financial", "comprehensive"} and merged_periods:
+        from .valuation_context import (
+            DailyMarketPoint,
+            PeerValuationSnapshot,
+            ValuationContextGenerator,
+            _extract_consensus_profit_from_snapshot,
+            fetch_eastmoney_market_history,
+            fetch_eastmoney_peer_snapshots,
+            pit_financials_from_periods,
+        )
+
+        pit_fin = pit_financials_from_periods(merged_periods, snapshot=snapshot)
+        raw_market = snapshot.get("valuation_market_points") or []
+        market_points = [
+            p if isinstance(p, DailyMarketPoint) else DailyMarketPoint.model_validate(p)
+            for p in raw_market
+            if isinstance(p, (dict, DailyMarketPoint))
+        ]
+        raw_peers = snapshot.get("valuation_peer_snapshots") or []
+        peer_snaps = [
+            p if isinstance(p, PeerValuationSnapshot) else PeerValuationSnapshot.model_validate(p)
+            for p in raw_peers
+            if isinstance(p, (dict, PeerValuationSnapshot))
+        ]
+        val_warnings: list[str] = []
+        val_cache_dir = (
+            Path(archive.root) / "online-cache" / "valuation"
+            if archive is not None and hasattr(archive, "root")
+            else None
+        )
+        fetch_market = bool(spec.get("fetch_valuation_market", False))
+        end_d = date.fromisoformat(cutoff) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cutoff) else date.today()
+        start_raw = str(spec.get("material_start") or "")
+        start_d = (
+            date.fromisoformat(start_raw)
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_raw)
+            else end_d.replace(
+                year=end_d.year - 2,
+                day=28 if (end_d.month, end_d.day) == (2, 29) else end_d.day,
+            )
+        )
+        if not market_points and fetch_market and stock_code:
+            market_points, w = fetch_eastmoney_market_history(
+                stock_code, start_d, end_d, cache_dir=val_cache_dir
+            )
+            val_warnings.extend(w)
+        peer_codes = spec.get("valuation_peer_codes") or []
+        if not peer_snaps and fetch_market and peer_codes:
+            peer_snaps, pw = fetch_eastmoney_peer_snapshots(peer_codes, cache_dir=val_cache_dir)
+            val_warnings.extend(pw)
+
+        if pit_fin or market_points:
+            cons_profit, cons_label = _extract_consensus_profit_from_snapshot(snapshot)
+            val_gen = ValuationContextGenerator(cache=cache, provider=provider)
+            valuation = val_gen.generate(
+                company_name,
+                pit_fin,
+                market_points,
+                stock_code=stock_code,
+                peers=peer_snaps,
+                consensus_profit_cny=cons_profit,
+                consensus_label=cons_label,
+                window_start=start_d.isoformat(),
+                window_end=end_d.isoformat(),
+                extra_limitations=val_warnings,
+                use_ai=effective_use_ai,
+                output_dir=calls_dir,
+            )
+            snapshot["valuation_context"] = valuation.model_dump(mode="json")
 
 
 def _history_revision(archive, db):

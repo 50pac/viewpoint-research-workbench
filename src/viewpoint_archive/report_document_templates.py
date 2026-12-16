@@ -127,6 +127,15 @@ def _has_broker_lookback(model):
     )
 
 
+def _has_valuation_context(model):
+    val = _map(model.get("valuation_context"))
+    return bool(
+        _items(val.get("multiple_stats"))
+        or _map(val.get("return_decomposition"))
+        or _map(val.get("peer_comparison"))
+    )
+
+
 def _html_two_year_review(review, *, compact=False):
     review = _map(review)
     if not review.get("headline"):
@@ -236,6 +245,113 @@ def _html_broker_lookback(lookback, *, compact=False):
         out.append('<h3>机构提示的核心风险清单</h3>')
         for risk in risks[: (6 if compact else 15)]:
             out.append('<p class="small">• ' + _h(risk) + '</p>')
+    out.append('</section>')
+    return "".join(out)
+
+
+def _html_valuation_context(valuation, *, compact=False):
+    val = _map(valuation)
+    stats = [_map(s) for s in _items(val.get("multiple_stats"))]
+    decomp = _map(val.get("return_decomposition"))
+    peer_comp = _map(val.get("peer_comparison"))
+    if not (stats or decomp or peer_comp):
+        return ""
+    out = [
+        '<section id="valuation-context"><div class="section-number">历史估值与同行对标</div>',
+        '<h2>两年历史估值拆解与同行对标</h2>',
+    ]
+    if val.get("headline"):
+        out.append('<p class="scope">' + _h(val["headline"]) + '</p>')
+    win = " 至 ".join(filter(None, (_text(val.get("window_start")), _text(val.get("window_end")))))
+    if win:
+        out.append('<p class="meta">历史估值区间：' + _h(win) + ' · 严格遵守时点合规（仅使用交易日当日已公开财报，无未来信息）</p>')
+    if stats:
+        out.append('<h3>两年历史估值倍数与分位分布</h3><table><thead><tr><th>估值倍数</th><th>当前值</th><th>P25 / 中位数 / P75</th><th>区间极值</th><th>两年分位</th></tr></thead><tbody>')
+        for s in stats:
+            out.append(
+                '<tr><td><strong>' + _h(s.get("metric_label")) + '</strong></td>'
+                '<td>' + _h(s.get("latest")) + 'x</td>'
+                '<td>' + _h(s.get("p25")) + 'x / ' + _h(s.get("median")) + 'x / ' + _h(s.get("p75")) + 'x</td>'
+                '<td>' + _h(s.get("min_val")) + 'x–' + _h(s.get("max_val")) + 'x</td>'
+                '<td>' + _h(s.get("current_percentile")) + '% · ' + _h(s.get("band_label")) + '</td></tr>'
+            )
+        out.append('</tbody></table>')
+    if decomp.get("summary"):
+        out.append('<h3>盈利变化与估值倍数变化拆解</h3><p>' + _h(decomp["summary"]) + '</p>')
+        out.append(
+            '<table><thead><tr><th>拆解区间</th><th>总市值变动</th><th>'
+            + _h(decomp.get("fundamental_label")) + '变动</th><th>'
+            + _h(decomp.get("metric_label")) + '倍数变动</th><th>交叉项</th></tr></thead><tbody><tr>'
+            '<td>' + _h(decomp.get("start_date")) + '→' + _h(decomp.get("end_date")) + '</td>'
+            '<td>' + _h(decomp.get("market_cap_change_pct")) + '%</td>'
+            '<td>' + _h(decomp.get("fundamental_change_pct")) + '%</td>'
+            '<td>' + _h(decomp.get("multiple_change_pct")) + '%</td>'
+            '<td>' + _h(decomp.get("interaction_pct")) + '%</td></tr></tbody></table>'
+        )
+    if peer_comp.get("peers"):
+        out.append('<h3>可比同行估值对标与溢折价归因</h3>')
+        if peer_comp.get("summary"):
+            out.append('<p>' + _h(peer_comp["summary"]) + '</p>')
+        out.append('<table><thead><tr><th>公司</th><th>PE(TTM)</th><th>PB</th><th>营收增速</th><th>ROE</th><th>毛利率</th></tr></thead><tbody>')
+        target = _map(peer_comp.get("target"))
+        for idx, item in enumerate([target, *(_map(p) for p in _items(peer_comp.get("peers")))]):
+            name = ("★ " + _text(item.get("company"))) if idx == 0 else _text(item.get("company"))
+            out.append(
+                '<tr><td><strong>' + _h(name) + '</strong></td>'
+                '<td>' + (_h(item.get("pe_ttm")) + 'x' if item.get("pe_ttm") is not None else '-') + '</td>'
+                '<td>' + (_h(item.get("pb")) + 'x' if item.get("pb") is not None else '-') + '</td>'
+                '<td>' + (_h(item.get("revenue_growth_pct")) + '%' if item.get("revenue_growth_pct") is not None else '-') + '</td>'
+                '<td>' + (_h(item.get("roe_pct")) + '%' if item.get("roe_pct") is not None else '-') + '</td>'
+                '<td>' + (_h(item.get("gross_margin_pct")) + '%' if item.get("gross_margin_pct") is not None else '-') + '</td></tr>'
+            )
+        out.append(
+            '<tr><td><strong>同行中位数</strong></td>'
+            '<td>' + (_h(peer_comp.get("peer_median_pe_ttm")) + 'x' if peer_comp.get("peer_median_pe_ttm") is not None else '-') + '</td>'
+            '<td>' + (_h(peer_comp.get("peer_median_pb")) + 'x' if peer_comp.get("peer_median_pb") is not None else '-') + '</td>'
+            '<td>' + (_h(peer_comp.get("peer_median_revenue_growth_pct")) + '%' if peer_comp.get("peer_median_revenue_growth_pct") is not None else '-') + '</td>'
+            '<td>' + (_h(peer_comp.get("peer_median_roe_pct")) + '%' if peer_comp.get("peer_median_roe_pct") is not None else '-') + '</td>'
+            '<td>' + (_h(peer_comp.get("peer_median_gross_margin_pct")) + '%' if peer_comp.get("peer_median_gross_margin_pct") is not None else '-') + '</td></tr></tbody></table>'
+        )
+        for factor in _items(peer_comp.get("attribution_factors"))[: (3 if compact else 8)]:
+            out.append('<p class="small">• ' + _h(factor) + '</p>')
+    scenarios = [_map(s) for s in _items(val.get("scenario_cases"))]
+    pe_mat = _map(val.get("pe_sensitivity"))
+    dcf_mat = _map(val.get("dcf_sensitivity"))
+    if scenarios or pe_mat.get("values") or dcf_mat.get("values"):
+        out.append('<details><summary><strong>展开情景假设与敏感性矩阵（按需参考，不替代经营事实复盘）</strong></summary>')
+        if scenarios:
+            out.append('<table><thead><tr><th>情景</th><th>盈利变动</th><th>目标PE</th><th>隐含股价</th><th>隐含空间</th><th>假设依据</th></tr></thead><tbody>')
+            for sc in scenarios:
+                out.append(
+                    '<tr><td><strong>' + _h(sc.get("label")) + '</strong></td>'
+                    '<td>' + _h(sc.get("earnings_growth_pct")) + '%</td>'
+                    '<td>' + _h(sc.get("target_pe")) + 'x</td>'
+                    '<td>' + (_h(sc.get("implied_price")) if sc.get("implied_price") is not None else '-') + '</td>'
+                    '<td>' + (_h(sc.get("upside_downside_pct")) + '%' if sc.get("upside_downside_pct") is not None else '-') + '</td>'
+                    '<td>' + _h(sc.get("assumption_note")) + '</td></tr>'
+                )
+            out.append('</tbody></table>')
+        for mat in (pe_mat, dcf_mat):
+            if not mat.get("values"):
+                continue
+            out.append('<h3>' + _h(mat.get("title")) + '（单位：' + _h(mat.get("value_unit")) + '）</h3><table><thead><tr><th>' + _h(mat.get("row_axis_label")) + '</th>')
+            for c_lbl in _items(mat.get("col_labels")):
+                out.append('<th>' + _h(c_lbl) + '</th>')
+            out.append('</tr></thead><tbody>')
+            ups_rows = _items(mat.get("upside_pct"))
+            for r_idx, r_lbl in enumerate(_items(mat.get("row_labels"))):
+                out.append('<tr><td><strong>' + _h(r_lbl) + '</strong></td>')
+                vals = mat["values"][r_idx]
+                ups = ups_rows[r_idx] if r_idx < len(ups_rows) else []
+                for c_idx, v in enumerate(vals):
+                    u = ups[c_idx] if c_idx < len(ups) else None
+                    cell = "不适用" if v is None else (f"{v} ({u}%)" if u is not None else str(v))
+                    out.append('<td>' + _h(cell) + '</td>')
+                out.append('</tr>')
+            out.append('</tbody></table>')
+            if mat.get("base_note"):
+                out.append('<p class="meta">' + _h(mat["base_note"]) + '</p>')
+        out.append('</details>')
     out.append('</section>')
     return "".join(out)
 
@@ -353,6 +469,91 @@ def _docx_broker_lookback(lookback, *, compact=False):
     return out
 
 
+def _docx_valuation_context(valuation, *, compact=False):
+    val = _map(valuation)
+    stats = [_map(s) for s in _items(val.get("multiple_stats"))]
+    decomp = _map(val.get("return_decomposition"))
+    peer_comp = _map(val.get("peer_comparison"))
+    if not (stats or decomp or peer_comp):
+        return []
+    out = []
+    if val.get("headline"):
+        out.append(_paragraph(val["headline"]))
+    win = " 至 ".join(filter(None, (_text(val.get("window_start")), _text(val.get("window_end")))))
+    if win:
+        out.append(_paragraph(f"历史估值区间：{win}  |  时点合规：仅使用交易日当日已公开财报，无未来信息", style="Small"))
+    if stats:
+        out.append(_paragraph("两年历史估值倍数与分位分布", style="Heading2"))
+        out.append(_table(
+            ["估值倍数", "当前值", "P25 / 中位数 / P75", "区间极值", "两年分位"],
+            [[
+                _text(s.get("metric_label")),
+                f"{_text(s.get('latest'))}x",
+                f"{_text(s.get('p25'))}x / {_text(s.get('median'))}x / {_text(s.get('p75'))}x",
+                f"{_text(s.get('min_val'))}x–{_text(s.get('max_val'))}x",
+                f"{_text(s.get('current_percentile'))}% · {_text(s.get('band_label'))}",
+            ] for s in stats],
+            [1600, 1200, 2560, 1950, 2550],
+        ))
+    if decomp.get("summary"):
+        out.append(_paragraph("盈利变化与估值倍数变化拆解", style="Heading2"))
+        out.append(_paragraph(decomp["summary"], style="Small"))
+        out.append(_table(
+            ["拆解区间", "总市值变动", f"{_text(decomp.get('fundamental_label'))}变动", f"{_text(decomp.get('metric_label'))}倍数变动", "交叉项"],
+            [[
+                f"{_text(decomp.get('start_date'))}→{_text(decomp.get('end_date'))}",
+                f"{_text(decomp.get('market_cap_change_pct'))}%",
+                f"{_text(decomp.get('fundamental_change_pct'))}%",
+                f"{_text(decomp.get('multiple_change_pct'))}%",
+                f"{_text(decomp.get('interaction_pct'))}%",
+            ]],
+            [2500, 1800, 2000, 2000, 1560],
+        ))
+    if peer_comp.get("peers"):
+        out.append(_paragraph("可比同行估值对标与溢折价归因", style="Heading2"))
+        if peer_comp.get("summary"):
+            out.append(_paragraph(peer_comp["summary"], style="Small"))
+        target = _map(peer_comp.get("target"))
+        p_rows = []
+        for idx, item in enumerate([target, *(_map(p) for p in _items(peer_comp.get("peers")))]):
+            name = ("★ " + _text(item.get("company"))) if idx == 0 else _text(item.get("company"))
+            p_rows.append([
+                name,
+                f"{_text(item.get('pe_ttm'))}x" if item.get("pe_ttm") is not None else "-",
+                f"{_text(item.get('pb'))}x" if item.get("pb") is not None else "-",
+                f"{_text(item.get('revenue_growth_pct'))}%" if item.get("revenue_growth_pct") is not None else "-",
+                f"{_text(item.get('roe_pct'))}%" if item.get("roe_pct") is not None else "-",
+                f"{_text(item.get('gross_margin_pct'))}%" if item.get("gross_margin_pct") is not None else "-",
+            ])
+        p_rows.append([
+            "同行中位数",
+            f"{_text(peer_comp.get('peer_median_pe_ttm'))}x" if peer_comp.get("peer_median_pe_ttm") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_pb'))}x" if peer_comp.get("peer_median_pb") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_revenue_growth_pct'))}%" if peer_comp.get("peer_median_revenue_growth_pct") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_roe_pct'))}%" if peer_comp.get("peer_median_roe_pct") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_gross_margin_pct'))}%" if peer_comp.get("peer_median_gross_margin_pct") is not None else "-",
+        ])
+        out.append(_table(["公司", "PE(TTM)", "PB", "营收增速", "ROE", "毛利率"], p_rows, [2560, 1400, 1200, 1600, 1550, 1550]))
+        for factor in _items(peer_comp.get("attribution_factors"))[: (3 if compact else 8)]:
+            out.append(_paragraph("• " + _text(factor), style="Small"))
+    scenarios = [_map(s) for s in _items(val.get("scenario_cases"))]
+    if scenarios:
+        out.append(_paragraph("情景假设与估值敏感性参考（不替代经营事实复盘）", style="Heading2"))
+        out.append(_table(
+            ["情景", "盈利变动", "目标PE", "隐含股价", "隐含空间", "假设说明"],
+            [[
+                _text(sc.get("label")),
+                f"{_text(sc.get('earnings_growth_pct'))}%",
+                f"{_text(sc.get('target_pe'))}x",
+                _text(sc.get("implied_price")) if sc.get("implied_price") is not None else "-",
+                f"{_text(sc.get('upside_downside_pct'))}%" if sc.get("upside_downside_pct") is not None else "-",
+                _text(sc.get("assumption_note")),
+            ] for sc in scenarios],
+            [1700, 1080, 980, 1080, 1080, 3940],
+        ))
+    return out
+
+
 def render_html(model, *, print_button=True) -> bytes:
     """Return a self-contained, safely escaped report with print styling."""
     model = _map(model)
@@ -369,6 +570,8 @@ def render_html(model, *, print_button=True) -> bytes:
     nav = [("summary", "研究摘要")]
     if _has_two_year_review(model):
         nav.append(("two-year-review", "两年经营复盘"))
+    if _has_valuation_context(model):
+        nav.append(("valuation-context", "历史估值与同行对标"))
     if _has_broker_lookback(model):
         nav.append(("broker-lookback", "机构判断回看"))
     nav += [(_anchor("section", item.get("key") or index), item.get("title") or "分析结论")
@@ -442,6 +645,8 @@ def render_html(model, *, print_button=True) -> bytes:
     out.append('</section>')
     if _has_two_year_review(model):
         out.append(_html_two_year_review(model.get("two_year_financial_review"), compact=False))
+    if _has_valuation_context(model):
+        out.append(_html_valuation_context(model.get("valuation_context"), compact=False))
     if _has_broker_lookback(model):
         out.append(_html_broker_lookback(model.get("broker_thesis_lookback"), compact=False))
     editorial = _map(model.get("editorial"))
@@ -561,6 +766,8 @@ def _render_reading_html(model, *, print_button=True):
     out.append('<p class="scope">' + _h(brief['scope']) + '</p><p class="small">' + _h(counts.get('scope')) + '</p>')
     if _has_two_year_review(model):
         out.append(_html_two_year_review(model.get("two_year_financial_review"), compact=True))
+    if _has_valuation_context(model):
+        out.append(_html_valuation_context(model.get("valuation_context"), compact=True))
     if _has_broker_lookback(model):
         out.append(_html_broker_lookback(model.get("broker_thesis_lookback"), compact=True))
     out.append('<h2>核心结论</h2>')
@@ -613,6 +820,9 @@ def _reading_docx_body(model):
     if _has_two_year_review(model):
         body.append(_paragraph('这家公司两年里发生了什么变化（两年经营复盘）', style='Heading1'))
         body.extend(_docx_two_year_review(model.get('two_year_financial_review'), compact=True))
+    if _has_valuation_context(model):
+        body.append(_paragraph('两年历史估值拆解与同行对标', style='Heading1'))
+        body.extend(_docx_valuation_context(model.get('valuation_context'), compact=True))
     if _has_broker_lookback(model):
         body.append(_paragraph('机构当时怎么判断，后来哪部分得到验证', style='Heading1'))
         body.extend(_docx_broker_lookback(model.get('broker_thesis_lookback'), compact=True))
@@ -741,6 +951,9 @@ def render_docx(model) -> bytes:
     if _has_two_year_review(model):
         heading('两年经营复盘 · 这家公司两年里发生了什么变化', 'two_year_review')
         body.extend(_docx_two_year_review(model.get('two_year_financial_review'), compact=False))
+    if _has_valuation_context(model):
+        heading('两年历史估值拆解与同行对标', 'valuation_context')
+        body.extend(_docx_valuation_context(model.get('valuation_context'), compact=False))
     if _has_broker_lookback(model):
         heading('机构判断回看 · 当时怎么判断，后来哪部分得到验证', 'broker_lookback')
         body.extend(_docx_broker_lookback(model.get('broker_thesis_lookback'), compact=False))
@@ -775,6 +988,8 @@ def render_docx(model) -> bytes:
     toc = [('summary', '研究摘要')]
     if _has_two_year_review(model):
         toc.append(('two_year_review', '两年经营复盘'))
+    if _has_valuation_context(model):
+        toc.append(('valuation_context', '历史估值与同行对标'))
     if _has_broker_lookback(model):
         toc.append(('broker_lookback', '机构判断回看'))
     toc += [(_anchor('section', section.get('key') or index), section.get('title') or '分析结论') for index, section in enumerate(sections)]

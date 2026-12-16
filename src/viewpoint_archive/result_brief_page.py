@@ -376,6 +376,261 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
                 _broker_evidence(snapshot, group["observations"], group, documents)
 
 
+def _render_sensitivity_table(matrix):
+    import pandas as pd
+
+    rows = []
+    for r_idx, r_lbl in enumerate(matrix.row_labels):
+        row = {matrix.row_axis_label: r_lbl}
+        for c_idx, c_lbl in enumerate(matrix.col_labels):
+            val = matrix.values[r_idx][c_idx]
+            up = matrix.upside_pct[r_idx][c_idx] if r_idx < len(matrix.upside_pct) and c_idx < len(matrix.upside_pct[r_idx]) else None
+            if val is None:
+                row[c_lbl] = "不适用"
+            elif up is not None:
+                sign = "+" if up > 0 else ""
+                row[c_lbl] = f"{val} ({sign}{up}%)"
+            else:
+                row[c_lbl] = str(val)
+        rows.append(row)
+    st.markdown(f"**{matrix.title}**（单位：{matrix.value_unit}）")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    if matrix.base_note:
+        st.caption(matrix.base_note)
+
+
+def _show_valuation_context(snapshot, key, cache, *, archive=None):
+    from pathlib import Path
+
+    from .valuation_context import (
+        ValuationContextReport,
+        build_valuation_context_from_snapshot,
+        fetch_eastmoney_peer_snapshots,
+        parse_market_history_csv,
+    )
+
+    live_key = f"{key}-valuation-live"
+    valuation = st.session_state.get(live_key)
+    if valuation is None and isinstance(cache, dict):
+        valuation = cache.get("valuation_context")
+    if valuation is None:
+        saved = snapshot.get("valuation_context")
+        if isinstance(saved, dict):
+            try:
+                valuation = ValuationContextReport.model_validate(saved)
+            except Exception:
+                valuation = None
+        if valuation is None:
+            try:
+                valuation = build_valuation_context_from_snapshot(snapshot, fetch_online_market=False)
+            except Exception:
+                valuation = None
+        if valuation is not None and isinstance(cache, dict):
+            cache["valuation_context"] = valuation
+
+    if valuation is None:
+        return
+
+    st.subheader("两年历史估值拆解与同行对标")
+    st.info(valuation.headline)
+
+    if valuation.multiple_stats:
+        cols = st.columns(min(4, len(valuation.multiple_stats)))
+        for col, stat in zip(cols, valuation.multiple_stats[:4], strict=True):
+            delta = (
+                f"近两年 {stat.current_percentile}% 分位 · {stat.band_label}"
+                if stat.current_percentile is not None
+                else stat.band_label
+            )
+            col.metric(stat.metric_label, f"{stat.latest}x", delta=delta, delta_color="off")
+
+    if valuation.history_series and valuation.multiple_stats:
+        import altair as alt
+        import pandas as pd
+
+        metric_choices = [s.metric for s in valuation.multiple_stats]
+        label_map = {s.metric: s.metric_label for s in valuation.multiple_stats}
+        metric_choices.append("close_price")
+        label_map["close_price"] = "未复权收盘价（元）"
+        selected_metric = st.selectbox(
+            "选择历史估值曲线指标",
+            metric_choices,
+            format_func=lambda m: label_map[m],
+            key=f"{key}-val-metric",
+        )
+        rows = []
+        for pt in valuation.history_series:
+            val = getattr(pt, selected_metric, None)
+            if val is None:
+                continue
+            rows.append({
+                "交易日": pt.trade_date,
+                "数值": float(val),
+                "可见财报期": pt.visible_period or "待补充",
+                "口径": pt.ttm_basis or "收盘价",
+                "事件": pt.filing_event_label,
+            })
+        if rows:
+            df = pd.DataFrame(rows)
+            line = (
+                alt.Chart(df)
+                .mark_line(color="#087F79", strokeWidth=2)
+                .encode(
+                    x=alt.X("交易日:T", title="交易日"),
+                    y=alt.Y("数值:Q", title=label_map[selected_metric], scale=alt.Scale(zero=False)),
+                    tooltip=["交易日:T", "数值:Q", "可见财报期:N", "口径:N", "事件:N"],
+                )
+            )
+            layers = [line]
+            marker_rows = [
+                {"交易日": m.matched_trade_date, "事件": f"{m.label}（{m.published_at}）"}
+                for m in valuation.filing_markers
+            ]
+            if marker_rows:
+                mdf = pd.DataFrame(marker_rows)
+                rules = (
+                    alt.Chart(mdf)
+                    .mark_rule(color="#D97706", strokeDash=[4, 4], opacity=0.75)
+                    .encode(x="交易日:T", tooltip=["交易日:T", "事件:N"])
+                )
+                layers.append(rules)
+            st.altair_chart(alt.layer(*layers).properties(height=280), use_container_width=True)
+            if valuation.filing_markers:
+                st.caption(
+                    "虚线标注财报披露日："
+                    + " · ".join(f"{m.label}({m.published_at})" for m in valuation.filing_markers[:8])
+                )
+
+    if valuation.return_decomposition is not None:
+        dec = valuation.return_decomposition
+        st.markdown("**盈利变化与估值倍数变化拆解**")
+        st.write(dec.summary)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("区间总市值变动", f"{'+' if dec.market_cap_change_pct > 0 else ''}{dec.market_cap_change_pct}%")
+        c2.metric(dec.fundamental_label + "变动", f"{'+' if dec.fundamental_change_pct > 0 else ''}{dec.fundamental_change_pct}%")
+        c3.metric(dec.metric_label + "倍数变动", f"{'+' if dec.multiple_change_pct > 0 else ''}{dec.multiple_change_pct}%")
+        c4.metric("交叉项", f"{'+' if dec.interaction_pct > 0 else ''}{dec.interaction_pct}%")
+        if dec.log_fundamental_share_pct is not None and dec.log_multiple_share_pct is not None:
+            st.caption(
+                f"对数归因占比（合计 100%）：{dec.fundamental_label}贡献 {dec.log_fundamental_share_pct}% · "
+                f"{dec.metric_label}倍数贡献 {dec.log_multiple_share_pct}%。"
+            )
+
+    if valuation.peer_comparison is not None:
+        import pandas as pd
+
+        pc = valuation.peer_comparison
+        st.markdown("**可比同行估值对标与溢折价归因**")
+        st.write(pc.summary)
+        peer_rows = []
+        for item in (pc.target, *pc.peers):
+            is_target = item is pc.target
+            peer_rows.append({
+                "公司": f"★ {item.company}" if is_target else item.company,
+                "代码": item.stock_code or "-",
+                "PE(TTM)": f"{item.pe_ttm}x" if item.pe_ttm is not None else "-",
+                "PB": f"{item.pb}x" if item.pb is not None else "-",
+                "PS(TTM)": f"{item.ps_ttm}x" if item.ps_ttm is not None else "-",
+                "营收增速": f"{item.revenue_growth_pct}%" if item.revenue_growth_pct is not None else "-",
+                "ROE": f"{item.roe_pct}%" if item.roe_pct is not None else "-",
+                "毛利率": f"{item.gross_margin_pct}%" if item.gross_margin_pct is not None else "-",
+            })
+        peer_rows.append({
+            "公司": "同行中位数",
+            "代码": "-",
+            "PE(TTM)": f"{pc.peer_median_pe_ttm}x" if pc.peer_median_pe_ttm is not None else "-",
+            "PB": f"{pc.peer_median_pb}x" if pc.peer_median_pb is not None else "-",
+            "PS(TTM)": f"{pc.peer_median_ps_ttm}x" if pc.peer_median_ps_ttm is not None else "-",
+            "营收增速": f"{pc.peer_median_revenue_growth_pct}%" if pc.peer_median_revenue_growth_pct is not None else "-",
+            "ROE": f"{pc.peer_median_roe_pct}%" if pc.peer_median_roe_pct is not None else "-",
+            "毛利率": f"{pc.peer_median_gross_margin_pct}%" if pc.peer_median_gross_margin_pct is not None else "-",
+        })
+        st.dataframe(pd.DataFrame(peer_rows), hide_index=True, use_container_width=True)
+        for factor in pc.attribution_factors:
+            st.caption("• " + factor)
+
+    if valuation.scenario_cases or valuation.pe_sensitivity or valuation.dcf_sensitivity:
+        with st.expander(
+            "展开情景假设与敏感性矩阵（按需参考，不替代经营事实复盘）",
+            expanded=False,
+            key=f"{key}-val-sensitivity",
+        ):
+            if valuation.scenario_cases:
+                import pandas as pd
+
+                sc_rows = [
+                    {
+                        "情景": sc.label,
+                        "相对基准盈利变动": f"{'+' if sc.earnings_growth_pct > 0 else ''}{sc.earnings_growth_pct}%",
+                        "目标 PE": f"{sc.target_pe}x",
+                        "隐含股价（元）": str(sc.implied_price) if sc.implied_price is not None else "-",
+                        "较当前隐含空间": (
+                            f"{'+' if sc.upside_downside_pct > 0 else ''}{sc.upside_downside_pct}%"
+                            if sc.upside_downside_pct is not None
+                            else "-"
+                        ),
+                        "假设依据": sc.assumption_note,
+                    }
+                    for sc in valuation.scenario_cases
+                ]
+                st.dataframe(pd.DataFrame(sc_rows), hide_index=True, use_container_width=True)
+            if valuation.pe_sensitivity is not None:
+                _render_sensitivity_table(valuation.pe_sensitivity)
+            if valuation.dcf_sensitivity is not None:
+                _render_sensitivity_table(valuation.dcf_sensitivity)
+
+    with st.expander("补充／刷新两年行情与可比同行数据（不改写历史快照）", expanded=False, key=f"{key}-val-inputs"):
+        peer_text = st.text_input(
+            "可选：输入可比同行 6 位股票代码（逗号分隔）",
+            placeholder="例如：300308,300502,300394",
+            key=f"{key}-val-peer-codes",
+        )
+        csv_file = st.file_uploader(
+            "可选：上传本地日行情 CSV（含日期、收盘价、总股本或总市值）",
+            type=["csv"],
+            key=f"{key}-val-csv",
+        )
+        val_cache_dir = (
+            Path(archive.root) / "online-cache" / "valuation"
+            if archive is not None and hasattr(archive, "root")
+            else None
+        )
+        c_fetch, c_csv = st.columns(2)
+        if c_fetch.button("联网获取两年未复权行情与估值", key=f"{key}-val-fetch-online"):
+            codes = [c.strip() for c in peer_text.replace("，", ",").split(",") if c.strip()]
+            fetched_peers = []
+            if codes:
+                fetched_peers, _ = fetch_eastmoney_peer_snapshots(codes, cache_dir=val_cache_dir)
+            refreshed = build_valuation_context_from_snapshot(
+                snapshot,
+                peers=fetched_peers,
+                fetch_online_market=True,
+                cache_dir=val_cache_dir,
+            )
+            if refreshed is not None:
+                st.session_state[live_key] = refreshed
+                st.rerun()
+        if c_csv.button("按上传 CSV 计算历史估值", disabled=csv_file is None, key=f"{key}-val-apply-csv") and csv_file is not None:
+            pts = parse_market_history_csv(csv_file.getvalue(), source=csv_file.name)
+            codes = [c.strip() for c in peer_text.replace("，", ",").split(",") if c.strip()]
+            fetched_peers = []
+            if codes:
+                fetched_peers, _ = fetch_eastmoney_peer_snapshots(codes, cache_dir=val_cache_dir)
+            refreshed = build_valuation_context_from_snapshot(
+                snapshot,
+                market_points=pts,
+                peers=fetched_peers,
+                fetch_online_market=False,
+                cache_dir=val_cache_dir,
+            )
+            if refreshed is not None:
+                st.session_state[live_key] = refreshed
+                st.rerun()
+
+    if valuation.limitations:
+        st.caption("估值口径提示：" + "；".join(valuation.limitations[:3]))
+
+
 def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None, documents=None, archive=None):
     """Render the default brief; return True only when full review is requested.
 
@@ -438,6 +693,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
     if mode in {"financial", "comprehensive"}:
         _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
+        _show_valuation_context(snapshot, key, cache, archive=archive)
     if mode in {"research", "comprehensive"}:
         _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
     disclosures = brief.get("financial_disclosures") or {}

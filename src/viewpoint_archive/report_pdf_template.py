@@ -427,6 +427,127 @@ def _broker_lookback_flowables(lookback, styles, *, compact=False):
     return out
 
 
+def _valuation_context_flowables(valuation, styles, *, compact=False):
+    if not isinstance(valuation, dict):
+        return []
+    stats = valuation.get("multiple_stats") or []
+    decomp = valuation.get("return_decomposition")
+    peer_comp = valuation.get("peer_comparison")
+    if not (stats or decomp or peer_comp):
+        return []
+    out = []
+    if valuation.get("headline"):
+        out.append(_p(valuation["headline"], styles))
+    win = " 至 ".join(filter(None, (_text(valuation.get("window_start")), _text(valuation.get("window_end")))))
+    if win:
+        out.append(_p(f"历史估值区间：{win}  |  时点合规：仅使用各交易日已公开财报，无未来信息", styles, "small"))
+    if stats:
+        out.append(_p("两年历史估值倍数与分位分布", styles, "h2"))
+        s_rows = [
+            [
+                _text(s.get("metric_label")),
+                f"{_text(s.get('latest'))}x",
+                f"{_text(s.get('p25'))}x / {_text(s.get('median'))}x / {_text(s.get('p75'))}x",
+                f"{_text(s.get('min_val'))}x–{_text(s.get('max_val'))}x",
+                f"{_text(s.get('current_percentile'))}% · {_text(s.get('band_label'))}",
+            ]
+            for s in stats
+        ]
+        out.append(_table(
+            ["估值倍数", "当前值", "P25 / 中位数 / P75", "区间极值", "两年分位"],
+            s_rows, [.16, .12, .26, .20, .26], styles, style="small", padding=4,
+        ))
+    if isinstance(decomp, dict) and decomp.get("summary"):
+        out.append(_p("盈利变化与估值倍数变化拆解", styles, "h2"))
+        out.append(_p(decomp["summary"], styles, "small"))
+        out.append(_table(
+            ["拆解区间", "总市值变动", f"{_text(decomp.get('fundamental_label'))}变动", f"{_text(decomp.get('metric_label'))}倍数变动", "交叉项"],
+            [[
+                f"{_text(decomp.get('start_date'))}→{_text(decomp.get('end_date'))}",
+                f"{_text(decomp.get('market_cap_change_pct'))}%",
+                f"{_text(decomp.get('fundamental_change_pct'))}%",
+                f"{_text(decomp.get('multiple_change_pct'))}%",
+                f"{_text(decomp.get('interaction_pct'))}%",
+            ]],
+            [.26, .18, .20, .20, .16], styles, style="small", padding=4,
+        ))
+    if isinstance(peer_comp, dict) and peer_comp.get("peers"):
+        out.append(_p("可比同行估值对标与溢折价归因", styles, "h2"))
+        if peer_comp.get("summary"):
+            out.append(_p(peer_comp["summary"], styles, "small"))
+        target = peer_comp.get("target") or {}
+        p_rows = []
+        for idx, item in enumerate([target, *(peer_comp.get("peers") or [])]):
+            name = ("★ " + _text(item.get("company"))) if idx == 0 else _text(item.get("company"))
+            p_rows.append([
+                name,
+                f"{_text(item.get('pe_ttm'))}x" if item.get("pe_ttm") is not None else "-",
+                f"{_text(item.get('pb'))}x" if item.get("pb") is not None else "-",
+                f"{_text(item.get('revenue_growth_pct'))}%" if item.get("revenue_growth_pct") is not None else "-",
+                f"{_text(item.get('roe_pct'))}%" if item.get("roe_pct") is not None else "-",
+                f"{_text(item.get('gross_margin_pct'))}%" if item.get("gross_margin_pct") is not None else "-",
+            ])
+        p_rows.append([
+            "同行中位数",
+            f"{_text(peer_comp.get('peer_median_pe_ttm'))}x" if peer_comp.get("peer_median_pe_ttm") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_pb'))}x" if peer_comp.get("peer_median_pb") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_revenue_growth_pct'))}%" if peer_comp.get("peer_median_revenue_growth_pct") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_roe_pct'))}%" if peer_comp.get("peer_median_roe_pct") is not None else "-",
+            f"{_text(peer_comp.get('peer_median_gross_margin_pct'))}%" if peer_comp.get("peer_median_gross_margin_pct") is not None else "-",
+        ])
+        out.append(_table(
+            ["公司", "PE(TTM)", "PB", "营收增速", "ROE", "毛利率"],
+            p_rows, [.26, .14, .12, .16, .16, .16], styles, style="small", padding=4,
+        ))
+        for factor in (peer_comp.get("attribution_factors") or [])[: (3 if compact else 8)]:
+            out.append(_p("• " + _text(factor), styles, "small"))
+    scenarios = valuation.get("scenario_cases") or []
+    if scenarios:
+        out.append(_p("情景假设与估值敏感性参考（不替代经营事实复盘）", styles, "h2"))
+        sc_rows = [
+            [
+                _text(sc.get("label")),
+                f"{_text(sc.get('earnings_growth_pct'))}%",
+                f"{_text(sc.get('target_pe'))}x",
+                _text(sc.get("implied_price")) if sc.get("implied_price") is not None else "-",
+                f"{_text(sc.get('upside_downside_pct'))}%" if sc.get("upside_downside_pct") is not None else "-",
+                _text(sc.get("assumption_note")),
+            ]
+            for sc in scenarios
+        ]
+        out.append(_table(
+            ["情景", "盈利变动", "目标PE", "隐含股价", "隐含空间", "假设说明"],
+            sc_rows, [.17, .11, .10, .11, .11, .40], styles, style="small", padding=4,
+        ))
+    if not compact:
+        for mat_key in ("pe_sensitivity", "dcf_sensitivity"):
+            mat = valuation.get(mat_key)
+            if not isinstance(mat, dict) or not mat.get("values"):
+                continue
+            out.append(_p(f"{_text(mat.get('title'))}（单位：{_text(mat.get('value_unit'))}）", styles, "h2"))
+            cols = list(mat.get("col_labels") or [])
+            headers = [_text(mat.get("row_axis_label")), *cols]
+            rows = []
+            for r_idx, r_lbl in enumerate(mat.get("row_labels") or []):
+                vals = mat["values"][r_idx]
+                ups = (mat.get("upside_pct") or [])[r_idx] if r_idx < len(mat.get("upside_pct") or []) else []
+                row_cells = [_text(r_lbl)]
+                for c_idx, val in enumerate(vals):
+                    up = ups[c_idx] if c_idx < len(ups) else None
+                    if val is None:
+                        row_cells.append("不适用")
+                    elif up is not None:
+                        row_cells.append(f"{val}\n({up}%)")
+                    else:
+                        row_cells.append(str(val))
+                rows.append(row_cells)
+            widths = [.20, *([.80 / max(1, len(cols))] * len(cols))]
+            out.append(_table(headers, rows, widths, styles, style="tiny", padding=3.5))
+            if mat.get("base_note"):
+                out.append(_p(_text(mat["base_note"]), styles, "tiny"))
+    return out
+
+
 def _build_story(model, styles):
     if model.get("reading_brief"):
         return _reading_story(model, styles)
@@ -509,6 +630,17 @@ def _build_story(model, styles):
                 "严格区分披露事实、管理层解释与 AI 推论三层证据，每条结论附对应财报页码与表位。",
                 new_page=True, reserve=75 * mm)
         story.extend(_two_year_review_flowables(two_year, styles, compact=False))
+
+    valuation = model.get("valuation_context")
+    if isinstance(valuation, dict) and (
+        valuation.get("multiple_stats")
+        or valuation.get("return_decomposition")
+        or valuation.get("peer_comparison")
+    ):
+        section("两年历史估值拆解与同行对标", "report-valuation-context",
+                "任一历史估值点均严格绑定交易日当日已公开财报，不引入未来信息；情景假设与敏感性仅供辅助参考。",
+                new_page=True, reserve=75 * mm)
+        story.extend(_valuation_context_flowables(valuation, styles, compact=False))
 
     lookback = model.get("broker_thesis_lookback")
     if isinstance(lookback, dict) and (
@@ -713,6 +845,14 @@ def _reading_story(model, styles):
     if isinstance(two_year, dict) and two_year.get("headline"):
         story.extend([CondPageBreak(55 * mm), _p("这家公司两年里发生了什么变化（两年经营复盘）", styles, "h1")])
         story.extend(_two_year_review_flowables(two_year, styles, compact=True))
+    valuation = model.get("valuation_context")
+    if isinstance(valuation, dict) and (
+        valuation.get("multiple_stats")
+        or valuation.get("return_decomposition")
+        or valuation.get("peer_comparison")
+    ):
+        story.extend([CondPageBreak(55 * mm), _p("两年历史估值拆解与同行对标", styles, "h1")])
+        story.extend(_valuation_context_flowables(valuation, styles, compact=True))
     lookback = model.get("broker_thesis_lookback")
     if isinstance(lookback, dict) and (
         lookback.get("verification_pairs")

@@ -14,6 +14,7 @@ from viewpoint_archive.broker_thesis_tracker import (  # noqa: E402
     BrokerThesisTracker,
     broker_claims_from_evidence_bundle,
     broker_claims_from_snapshot,
+    extract_broker_risks_from_document,
     flag_judgments_for_new_disclosure,
 )
 from viewpoint_archive.domain import DocumentMeta  # noqa: E402
@@ -66,6 +67,7 @@ def main() -> None:
 
     claims = []
     disclosures = []
+    broker_risks: list[tuple[str, str]] = []
     if args.snapshot and args.snapshot.is_file():
         snap = json.loads(args.snapshot.read_text(encoding="utf-8"))
         claims.extend(broker_claims_from_snapshot(snap))
@@ -83,10 +85,11 @@ def main() -> None:
             published_at=pub,
             date_note="命令行传入研报原件",
         )
-        _, _, bundle = build_document_evidence_bundle(
+        doc, _, bundle = build_document_evidence_bundle(
             pdf_path, meta, stock_code=args.code, use_docling=False, use_review_subagent=False
         )
         claims.extend(broker_claims_from_evidence_bundle(bundle, institution=inst))
+        broker_risks.extend(extract_broker_risks_from_document(doc, institution=inst))
 
     for spec in args.filing_pdf:
         pdf_path, _, pub = _parse_pdf_arg(spec)
@@ -112,6 +115,7 @@ def main() -> None:
         disclosures,
         stock_code=args.code,
         cutoff=args.cutoff,
+        broker_risks=broker_risks,
         use_ai=args.use_ai,
     )
 

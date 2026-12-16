@@ -158,7 +158,7 @@ def test_real_pdf_clickable_anchors_segment_margin_mda_and_unclear_amount(tmp_pa
     assert "bbox" in parsed_seg
     assert "看分业务毛利" in format_clickable_anchor(seg_anchor)
 
-    optical_cell = next(a for a in bundle.anchors if a.label == "看分业务毛利 · 光联接业务")
+    optical_cell = next(a for a in bundle.anchors if a.label == "看分业务毛利 · 分产品 / 光联接业务")
     assert optical_cell.table_coord is not None
     assert optical_cell.table_coord.row == 1
     assert optical_cell.table_coord.col == 3

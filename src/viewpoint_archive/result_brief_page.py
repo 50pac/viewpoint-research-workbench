@@ -220,10 +220,18 @@ def _show_broker_review(snapshot, key, cache, documents):
             with st.expander(f"新公告／新财报触发的旧判断修正提示（{len(lookback.revision_alerts)}条）", key=f"{key}-lookback-alerts"):
                 for alert in lookback.revision_alerts:
                     st.write(f"- **{alert.institution} · {alert.metric}（{alert.target_period}）**：{alert.reason}")
+        if lookback.consensus_estimates:
+            with st.expander(f"多机构一致预期汇总（{len(lookback.consensus_estimates)}项）", key=f"{key}-lookback-consensus"):
+                for ce in lookback.consensus_estimates:
+                    st.write(f"- **{ce.target_period} · {ce.metric}**：{ce.summary}")
         if lookback.peer_divergences:
             with st.expander(f"多机构预期共识与分歧（{len(lookback.peer_divergences)}组）", key=f"{key}-lookback-peers"):
                 for div in lookback.peer_divergences:
                     st.write(f"- **{div.metric}（{div.target_period}）**：{div.summary}")
+        if lookback.shared_risk_factors:
+            with st.expander(f"机构提示的核心风险清单（{len(lookback.shared_risk_factors)}条）", key=f"{key}-lookback-risks"):
+                for risk in lookback.shared_risk_factors:
+                    st.write(f"- {risk}")
 
     if isinstance(cache, dict) and "broker-review" in cache:
         timeline, peers = cache["broker-review"]

@@ -537,3 +537,89 @@ def test_broker_forecast_table_margin_contraction_empty_interim_and_early_warnin
     assert len(early_alerts) == 1
     assert early_alerts[0].action == "watch_closely"
     assert "背离" in early_alerts[0].reason
+
+
+def test_borderless_three_line_broker_table_consensus_and_shared_risks():
+    from datetime import date
+
+    from viewpoint_archive.broker_thesis_tracker import extract_broker_risks_from_document
+    from viewpoint_archive.domain import Document, DocumentMeta, Page, text_digest
+    from viewpoint_archive.pdf_evidence_pipeline import locate_broker_forecast_tables
+
+    # Simulate Guosen-style borderless 3-line forecast table (pdfplumber tables=[])
+    p1_text = (
+        "海尔智家2025年三季报点评\n"
+        "风险提示：原材料价格上涨；海外需求不及预期；行业竞争加剧。\n"
+        "盈利预测和财务指标 2023 2024 2025E 2026E 2027E\n"
+        "营业收入(百万元) 261,428 285,981 311,629 330,637 348,453\n"
+        "归母净利润(百万元) 16597 18741 21319 23715 26263\n"
+    )
+    pages1 = (Page(number=1, status="text", text=p1_text),)
+    doc1 = Document(
+        id="doc-gs-1", sha256="a" * 64, text_sha256=text_digest(pages1),
+        acquired_at="2025-11-03T00:00:00Z", parser="pdfplumber",
+        meta=DocumentMeta(company="海尔智家", institution="国信证券", title="国信25Q3点评", kind="report", published_at=date(2025, 11, 3)),
+        pages=pages1,
+    )
+    ident1 = OriginalIdentity(
+        document_id="doc-gs-1", source_sha256="a" * 64, company="海尔智家", stock_code="600690",
+        title="国信25Q3点评", kind="report", verifiable_published_at="2025-11-03",
+    )
+    anchors1, _ = locate_broker_forecast_tables(ident1, {1: {"text": p1_text, "tables": [], "blocks": []}}, document=doc1)
+    # 2 metrics x 3 forecast years (2025E, 2026E, 2027E) = 6; historical 2023/2024 skipped!
+    assert len(anchors1) == 6
+    b1 = DocumentEvidenceBundle(original=ident1, anchors=tuple(anchors1), docling_report=DoclingFallbackReport(available=False))
+    c1 = broker_claims_from_evidence_bundle(b1, institution="国信证券")
+    assert len(c1) == 6
+    assert next(c for c in c1 if c.target_period == "2026FY" and c.metric == "归母净利润").predicted_value == Decimal("23715000000")
+
+    # Second report by same broker slashing 2026E profit + a peer broker for consensus & shared risks
+    p2_text = (
+        "海尔智家2025年报点评\n"
+        "风险提示：原材料价格上涨；汇率波动风险。\n"
+        "盈利预测和财务指标 2024 2025 2026E 2027E 2028E\n"
+        "营业收入(百万元) 285,981 302,347 317,169 333,717 350,429\n"
+        "归母净利润(百万元) 18741 19553 20601 22571 24634\n"
+    )
+    pages2 = (Page(number=1, status="text", text=p2_text),)
+    doc2 = Document(
+        id="doc-gs-2", sha256="b" * 64, text_sha256=text_digest(pages2),
+        acquired_at="2026-04-04T00:00:00Z", parser="pdfplumber",
+        meta=DocumentMeta(company="海尔智家", institution="国信证券", title="国信25年报点评", kind="report", published_at=date(2026, 4, 4)),
+        pages=pages2,
+    )
+    ident2 = OriginalIdentity(
+        document_id="doc-gs-2", source_sha256="b" * 64, company="海尔智家", stock_code="600690",
+        title="国信25年报点评", kind="report", verifiable_published_at="2026-04-04",
+    )
+    anchors2, _ = locate_broker_forecast_tables(ident2, {1: {"text": p2_text, "tables": [], "blocks": []}}, document=doc2)
+    b2 = DocumentEvidenceBundle(original=ident2, anchors=tuple(anchors2), docling_report=DoclingFallbackReport(available=False))
+    c2 = broker_claims_from_evidence_bundle(b2, institution="国信证券")
+
+    peer_claim = BrokerClaimItem(
+        claim_id="c-peer-haier-26",
+        institution="中信证券",
+        published_at="2026-04-06",
+        document_id="doc-zx-1",
+        target_period="2026FY",
+        dimension="profitability_margin",
+        metric="归母净利润",
+        measure="amount_cny",
+        predicted_value=Decimal("22000000000"),
+        statement="预计2026年归母净利润220亿元",
+        quote_text="预计2026年归母净利润220亿元。",
+    )
+    risks = [
+        *extract_broker_risks_from_document(doc1, institution="国信证券"),
+        ("中信证券", "原材料价格上涨"),
+    ]
+    rep = build_deterministic_lookback("海尔智家", [*c1, *c2, peer_claim], [], stock_code="600690", broker_risks=risks)
+    # Same-broker revision track captures downward revision 237.15亿 -> 206.01亿!
+    gs_rev = next(r for r in rep.institution_revisions if r.institution == "国信证券" and r.target_period == "2026FY" and r.metric == "归母净利润")
+    assert "下调" in gs_rev.revision_summary
+    # Multi-broker consensus summary computed for 2026FY 归母净利润
+    ce = next(x for x in rep.consensus_estimates if x.target_period == "2026FY" and x.metric == "归母净利润")
+    assert ce.institution_count == 2
+    assert ce.min_value == Decimal("20601000000") and ce.max_value == Decimal("22000000000")
+    # Shared risk factor ranked #1 across both brokers
+    assert any("2家机构提示" in r and "原材料价格上涨" in r for r in rep.shared_risk_factors)

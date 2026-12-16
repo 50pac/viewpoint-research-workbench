@@ -305,7 +305,11 @@ def review_document_evidence(
                     auto_fixable=True,
                 ))
             text = anchor.exact_text.strip()
-            if text and sum(ch.isdigit() for ch in text) / len(text) > 0.25:
+            if (
+                text
+                and not anchor.label.startswith("看研报预测")
+                and sum(ch.isdigit() for ch in text) / len(text) > 0.25
+            ):
                 findings.append(ReviewFinding(
                     code="numeric_dense_explanation_quote",
                     severity="warning",

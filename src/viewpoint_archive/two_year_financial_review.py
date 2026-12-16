@@ -99,13 +99,31 @@ def _metric_anchors_for(
 
 
 def _preferred_segments(segments: Sequence[SegmentMetricPoint]) -> list[SegmentMetricPoint]:
-    """Select one coherent segment taxonomy (分产品 > 分行业/分部 > all) to avoid cross-taxonomy collisions."""
-    preferred = [seg for seg in segments if "产品" in seg.category]
+    """Select one coherent, deduplicated segment taxonomy (分产品 > 分行业/分部 > all) excluding subtotals, channels & regions."""
+    subtotals = {"合计", "总计", "小计", "主营业务合计", "主营业务小计"}
+    channels = {"经销", "直营", "直销", "代销", "线上", "线下", "其他模式"}
+    regions = {"华北", "华南", "华东", "华中", "西南", "西北", "东北", "国内", "国外", "境外", "境内", "海外", "中国大陆", "其他地区"}
+    cleaned = [seg for seg in segments if seg.segment_name.strip() not in subtotals]
+    preferred = [
+        seg for seg in cleaned
+        if "产品" in seg.category and seg.segment_name.strip() not in channels and seg.segment_name.strip() not in regions
+    ]
     if not preferred:
-        preferred = [seg for seg in segments if "行业" in seg.category or "分部" in seg.category]
+        preferred = [
+            seg for seg in cleaned
+            if ("行业" in seg.category or "分部" in seg.category)
+            and seg.segment_name.strip() not in channels
+            and seg.segment_name.strip() not in regions
+        ]
     if not preferred:
-        preferred = list(segments)
-    return preferred
+        preferred = [seg for seg in cleaned if seg.segment_name.strip() not in channels] or cleaned
+    deduped: dict[str, SegmentMetricPoint] = {}
+    for seg in preferred:
+        key = seg.segment_name.strip()
+        prev = deduped.get(key)
+        if prev is None or (seg.revenue_cny or Decimal(-1)) > (prev.revenue_cny or Decimal(-1)):
+            deduped[key] = seg
+    return list(deduped.values())
 
 
 def _dec(value: Any) -> Decimal | None:
@@ -590,6 +608,23 @@ def _build_deterministic_review(
         if old.gross_margin_pct is not None and new.gross_margin_pct is not None:
             gm_diff = new.gross_margin_pct - old.gross_margin_pct
             gm_note = f"；综合毛利率由 {_fmt_pct(old.gross_margin_pct)} 变为 {_fmt_pct(new.gross_margin_pct)}（{'+' if gm_diff > 0 else ''}{gm_diff.quantize(Decimal('0.01'))}个百分点）"
+        ex_note = ""
+        ex_growth: Decimal | None = None
+        if (
+            old.parent_profit_ex_nonrecurring_cny is not None
+            and new.parent_profit_ex_nonrecurring_cny is not None
+            and old.parent_profit_ex_nonrecurring_cny > 0
+            and new.parent_profit_ex_nonrecurring_cny >= 0
+        ):
+            ex_growth = (
+                (new.parent_profit_ex_nonrecurring_cny - old.parent_profit_ex_nonrecurring_cny)
+                / old.parent_profit_ex_nonrecurring_cny
+                * Decimal(100)
+            )
+            ex_note = (
+                f"；扣非归母净利润由 {_fmt_cny(old.parent_profit_ex_nonrecurring_cny)} "
+                f"变更为 {_fmt_cny(new.parent_profit_ex_nonrecurring_cny)}（{_fmt_pct(ex_growth, signed=True)}）"
+            )
         delta_cny = new.parent_profit_cny - old.parent_profit_cny
         if old.parent_profit_cny > 0 and new.parent_profit_cny >= 0:
             profit_growth = delta_cny / old.parent_profit_cny * Decimal(100)
@@ -605,7 +640,7 @@ def _build_deterministic_review(
             change_desc = f"{profit_turnaround_label} {_fmt_cny(abs(delta_cny))}"
         fact_p = (
             f"{span}，归母净利润由 {_fmt_cny(old.parent_profit_cny)} 变更为 {_fmt_cny(new.parent_profit_cny)}"
-            f"（{change_desc}）{gm_note}。"
+            f"（{change_desc}）{ex_note}{gm_note}。"
         )
         q_gm = _match_quote_for_keywords(all_quotes, ("毛利率", "利润", "成本", "产品结构", "费用"))
         if profit_turnaround_label == "扭亏为盈":
@@ -631,8 +666,14 @@ def _build_deterministic_review(
         else:
             p_dir = "improving" if (profit_growth or 0) > 3 else "pressured" if (profit_growth or 0) < -3 else "stable"
             p_infer = "盈利与收入基本同步变动，利润率中枢保持相对稳定。"
+        if ex_growth is not None and profit_growth is not None:
+            if ex_growth - profit_growth >= Decimal("5.0"):
+                p_infer += f" 扣非归母净利润增速（{_fmt_pct(ex_growth, signed=True)}）显著快于表观归母净利润（{_fmt_pct(profit_growth, signed=True)}），非经常性损益依赖度下降，核心主业盈利质量实质改善。"
+            elif profit_growth - ex_growth >= Decimal("8.0"):
+                p_infer += f" 扣非归母净利润增速（{_fmt_pct(ex_growth, signed=True)}）明显落后于表观归母净利润（{_fmt_pct(profit_growth, signed=True)}），需关注非经常性收益（政府补助或投资收益）对表观利润的阶段性拉动。"
+                uncertainties.append("扣非净利润增速明显低于表观归母净利润，非经常性损益的可持续性需结合附注复核。")
         prof_m_labels, prof_m_targets = _metric_anchors_for(
-            (new, old), ("归属于上市公司股东的净利润", "营业成本"), limit=4
+            (new, old), ("归属于上市公司股东的净利润", "扣非归母净利润", "营业成本"), limit=6
         )
         p_fact_labels = tuple(dict.fromkeys([*prof_m_labels, *driver_profile.evidence_labels[:1]]))
         p_fact_targets = tuple(dict.fromkeys([*prof_m_targets, *driver_profile.evidence_targets[:1]]))
@@ -873,11 +914,17 @@ def period_snapshot_from_evidence_bundle(
                     if scaled is not None:
                         auto_metrics[m_key] = scaled
         elif anchor.anchor_kind == "table_cell" and "看分业务毛利" in anchor.label and anchor.table_coord is not None:
-            raw_label = anchor.table_coord.row_label or anchor.label.replace("看分业务毛利 · ", "")
+            raw_label = (
+                anchor.label.replace("看分业务毛利 · ", "", 1)
+                if anchor.label.startswith("看分业务毛利 · ")
+                else (anchor.table_coord.row_label or anchor.label)
+            )
             category = "分产品"
             seg_name = raw_label
             if " / " in raw_label:
                 category, seg_name = raw_label.split(" / ", 1)
+            elif seg_name.strip().endswith(("制造业", "行业", "业")):
+                category = "分行业"
             margin_val = None
             rev_val = None
             cost_val = None

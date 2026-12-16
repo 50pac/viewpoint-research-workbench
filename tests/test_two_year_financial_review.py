@@ -425,3 +425,32 @@ def test_evidence_bundle_unit_scaling_headline_metrics_and_layer_citation_hygien
         assert all("看管理层解释" not in lbl for lbl in fact.evidence_labels)
         assert len(fact.evidence_targets) >= 1
     assert any("核心产品A收入+50.00%（毛利率+5.00pct）" in f.statement for f in review.disclosed_facts)
+
+
+def test_ex_nonrecurring_earnings_quality_and_industry_vs_product_separation():
+    s24 = PeriodFinancialSnapshot(
+        period="2024FY",
+        revenue_cny=Decimal("11709000000"),
+        parent_profit_cny=Decimal("1221000000"),
+        parent_profit_ex_nonrecurring_cny=Decimal("897000000"),
+        gross_margin_pct=Decimal("21.55"),
+    )
+    s25 = PeriodFinancialSnapshot(
+        period="2025FY",
+        revenue_cny=Decimal("14355000000"),
+        parent_profit_cny=Decimal("1471000000"),
+        parent_profit_ex_nonrecurring_cny=Decimal("1187000000"),
+        gross_margin_pct=Decimal("21.22"),
+        segments=(
+            SegmentMetricPoint(period="2025FY", segment_name="电气机械及器材制造业", category="分行业", revenue_cny=Decimal("14000000000"), gross_margin_pct=Decimal("21.5")),
+            SegmentMetricPoint(period="2025FY", segment_name="光电器件系列产品", category="分产品", revenue_cny=Decimal("6097000000"), gross_margin_pct=Decimal("13.26")),
+            SegmentMetricPoint(period="2025FY", segment_name="敏感元器件", category="分产品", revenue_cny=Decimal("4027000000"), gross_margin_pct=Decimal("24.46")),
+        ),
+    )
+    review = TwoYearFinancialReviewGenerator().generate("华工科技", [s24, s25], stock_code="000988", use_ai=False)
+    # Industry row MUST NOT mix into primary product engines
+    assert "电气机械及器材制造业" not in review.how_it_makes_money.primary_engines
+    assert review.how_it_makes_money.primary_engines == ("光电器件系列产品", "敏感元器件")
+    prof = next(i for i in review.what_changed if i.dimension == "profitability")
+    assert "扣非归母净利润" in prof.disclosed_fact
+    assert "核心主业盈利质量实质改善" in prof.ai_inference

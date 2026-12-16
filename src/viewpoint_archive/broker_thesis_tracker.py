@@ -257,6 +257,23 @@ class InstitutionRevisionTrack(Record):
     omission_note: str = ""
 
 
+class ConsensusEstimateSummary(Record):
+    """Aggregated multi-broker consensus (mean, median, min, max, spread) for one target period & metric."""
+
+    dimension: JudgmentDimension
+    metric: str = Field(min_length=1)
+    target_period: str = Field(min_length=1)
+    measure: Literal["amount_cny", "margin_pct", "growth_pct"]
+    institution_count: int = Field(ge=2)
+    institutions: tuple[str, ...] = ()
+    mean_value: Decimal
+    median_value: Decimal
+    min_value: Decimal
+    max_value: Decimal
+    spread_pct: Decimal | None = None
+    summary: str = Field(min_length=1)
+
+
 class PeerDivergenceGroup(Record):
     """Cross-institution consensus or divergence (explicitly distinct from company operating change)."""
 
@@ -318,6 +335,8 @@ class BrokerThesisLookbackReport(Record):
     verification_pairs: tuple[JudgmentVerificationPair, ...] = ()
     institution_revisions: tuple[InstitutionRevisionTrack, ...] = ()
     peer_divergences: tuple[PeerDivergenceGroup, ...] = ()
+    consensus_estimates: tuple[ConsensusEstimateSummary, ...] = ()
+    shared_risk_factors: tuple[str, ...] = ()
     revision_alerts: tuple[JudgmentRevisionAlert, ...] = ()
     limitations: tuple[str, ...] = ()
     generation_mode: Literal["ai_synthesized", "deterministic_grounded"] = "deterministic_grounded"
@@ -479,17 +498,25 @@ def broker_claims_from_evidence_bundle(
     pub = bundle.original.verifiable_published_at
     claims: list[BrokerClaimItem] = []
 
-    # 1. Extract structured numeric forecast cells from broker earnings-forecast tables (看研报预测 · 2025FY ...)
+    # 1. Extract structured numeric forecast anchors (BOTH gridded table_cell AND borderless 3-line quote_sentence!)
+    seen_forecast_keys: set[tuple[str, str]] = set()
     for anchor in bundle.anchors:
-        if anchor.anchor_kind != "table_cell" or not anchor.label.startswith("看研报预测 · "):
+        if not anchor.label.startswith("看研报预测 · "):
             continue
         rest = anchor.label.replace("看研报预测 · ", "", 1).strip()
-        parts = rest.split(" ", 1)
-        if len(parts) != 2 or not _PERIOD_RE.fullmatch(parts[0]):
+        # Borderless 3-line format puts value in label: '2026FY 营业收入：330,637（单位：百万元）'
+        # Gridded format puts value in exact_text: '2025FY 营业收入预测：16,325（单位：百万元）'
+        if "：" in rest:
+            head_part, val_part = rest.split("：", 1)
+            parts = head_part.strip().split(" ", 1)
+            m_val = re.search(r"([-+]?[\d,]+(?:\.\d+)?)\s*(%?)", val_part)
+        else:
+            parts = rest.split(" ", 1)
+            m_val = re.search(r"预测[：:]\s*([-+]?[\d,]+(?:\.\d+)?)\s*(%?)", anchor.exact_text)
+        if len(parts) != 2 or not _PERIOD_RE.fullmatch(parts[0]) or not m_val:
             continue
         period, metric = parts[0], parts[1].strip()
-        m_val = re.search(r"预测[：:]\s*([-+]?[\d,]+(?:\.\d+)?)\s*(%?)", anchor.exact_text)
-        if not m_val:
+        if (period, metric) in seen_forecast_keys:
             continue
         raw_num = _dec(m_val.group(1))
         if raw_num is None:
@@ -507,6 +534,7 @@ def broker_claims_from_evidence_bundle(
                 continue
             measure = "amount_cny"
             pred_val = raw_num * mult
+        seen_forecast_keys.add((period, metric))
         dim = _infer_dimension(metric, anchor.exact_text)
         cid = _stable_id("claim", {
             "inst": inst,
@@ -542,9 +570,9 @@ def broker_claims_from_evidence_bundle(
             date_conflict=bundle.original.date_conflict,
         ))
 
-    # 2. Extract forward-looking qualitative / growth-rate quote sentences
+    # 2. Extract forward-looking qualitative / growth-rate quote sentences (skip forecast-table anchors)
     for anchor in bundle.anchors:
-        if anchor.anchor_kind not in {"quote_sentence", "management_explanation"}:
+        if anchor.anchor_kind not in {"quote_sentence", "management_explanation"} or anchor.label.startswith("看研报预测"):
             continue
         text = anchor.exact_text.strip()
         if len(text) < 12 or _NOISE_STMT_RE.search(text):
@@ -1391,6 +1419,99 @@ def flag_judgments_for_new_disclosure(
     return tuple(alerts)
 
 
+def _build_consensus_estimates(claims: Sequence[BrokerClaimItem]) -> tuple[ConsensusEstimateSummary, ...]:
+    """Compute multi-broker consensus (mean, median, min, max, spread) for numeric forecasts."""
+    grouped: dict[tuple[JudgmentDimension, str, str, str], list[BrokerClaimItem]] = defaultdict(list)
+    for c in claims:
+        if (
+            c.target_period
+            and not c.date_conflict
+            and c.measure in {"amount_cny", "margin_pct", "growth_pct"}
+            and c.predicted_value is not None
+        ):
+            grouped[(c.dimension, c.metric, c.target_period, c.measure)].append(c)
+
+    out: list[ConsensusEstimateSummary] = []
+    for (dim, metric, period, measure), items in sorted(grouped.items(), key=lambda kv: (kv[0][2], kv[0][1])):
+        latest_by_inst: dict[str, BrokerClaimItem] = {}
+        for item in sorted(items, key=lambda x: x.published_at):
+            latest_by_inst[item.institution] = item
+        if len(latest_by_inst) < 2:
+            continue
+        insts = tuple(sorted(latest_by_inst))
+        vals = sorted(c.predicted_value for c in latest_by_inst.values() if c.predicted_value is not None)
+        n = len(vals)
+        mean_v = (sum(vals, Decimal(0)) / Decimal(n)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        median_v = (
+            vals[n // 2]
+            if n % 2 == 1
+            else ((vals[n // 2 - 1] + vals[n // 2]) / Decimal(2)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        )
+        lo, hi = vals[0], vals[-1]
+        spread_pct: Decimal | None = None
+        if measure == "amount_cny":
+            if lo > 0:
+                spread_pct = ((hi - lo) / lo * Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            summary = (
+                f"{n} 家机构（{'、'.join(insts)}）对 {period} {metric} 一致预期均值 {_fmt_cny(mean_v)}、"
+                f"中位数 {_fmt_cny(median_v)}（区间 {_fmt_cny(lo)}~{_fmt_cny(hi)}"
+                + (f"，极差 {spread_pct}%" if spread_pct is not None else "")
+                + "）。"
+            )
+        else:
+            spread_pct = (hi - lo).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            summary = (
+                f"{n} 家机构（{'、'.join(insts)}）对 {period} {metric} 一致预期均值 {_fmt_pct(mean_v)}、"
+                f"中位数 {_fmt_pct(median_v)}（区间 {_fmt_pct(lo)}~{_fmt_pct(hi)}，极差 {spread_pct}pct）。"
+            )
+        out.append(ConsensusEstimateSummary(
+            dimension=dim,
+            metric=metric,
+            target_period=period,
+            measure=measure,  # type: ignore[arg-type]
+            institution_count=n,
+            institutions=insts,
+            mean_value=mean_v,
+            median_value=median_v,
+            min_value=lo,
+            max_value=hi,
+            spread_pct=spread_pct,
+            summary=summary,
+        ))
+    return tuple(out)
+
+
+def extract_broker_risks_from_document(document: Any, *, institution: str = "") -> list[tuple[str, str]]:
+    """Extract clean risk items from '风险提示：...' blocks in a broker report Document."""
+    inst = institution or getattr(getattr(document, "meta", None), "institution", "") or "券商研报"
+    risks: list[tuple[str, str]] = []
+    for page in getattr(document, "pages", ())[:3]:
+        text = str(getattr(page, "text", "") or "")
+        for m in re.finditer(r"风险提示[：:]\s*([^\n。]{6,220}[。]?)", text):
+            chunk = re.sub(r"\s+", "", m.group(1))
+            for part in re.split(r"[；;、]", chunk):
+                clean = part.strip("。；;，, ")
+                if 5 <= len(clean) <= 36 and not _NOISE_STMT_RE.search(clean) and "分析师" not in clean:
+                    risks.append((inst, clean))
+    return risks
+
+
+def _aggregate_shared_risks(risk_pairs: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    """Rank shared broker risk factors across distinct institutions."""
+    by_risk: dict[str, set[str]] = defaultdict(set)
+    for inst, risk in risk_pairs:
+        norm = risk.strip("。；;，, ")
+        if len(norm) < 5 or _NOISE_STMT_RE.search(norm):
+            continue
+        by_risk[norm].add(inst)
+    ranked = sorted(by_risk.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    out: list[str] = []
+    for risk, insts in ranked[:8]:
+        prefix = f"[{len(insts)}家机构提示：{'、'.join(sorted(insts))}] " if len(insts) >= 2 else f"[{next(iter(insts))}] "
+        out.append(prefix + risk)
+    return tuple(out)
+
+
 def build_deterministic_lookback(
     company: str,
     claims: Sequence[BrokerClaimItem],
@@ -1399,6 +1520,7 @@ def build_deterministic_lookback(
     stock_code: str = "",
     cutoff: str = "",
     new_events: Sequence[DisclosureEvent] = (),
+    broker_risks: Sequence[tuple[str, str]] = (),
 ) -> BrokerThesisLookbackReport:
     """Build a 100% deterministic, evidence-grounded Step-6 institutional lookback report (0 model calls)."""
     outline = select_research_outline("broker_thesis_tracker")
@@ -1435,6 +1557,8 @@ def build_deterministic_lookback(
     dim_summaries = _summarize_dimensions(pairs)
     revisions = _build_institution_revisions(ordered_claims)
     divergences = _build_peer_divergences(ordered_claims)
+    consensus = _build_consensus_estimates(ordered_claims)
+    shared_risks = _aggregate_shared_risks(broker_risks)
 
     report_ids = {c.document_id or f"{c.institution}-{c.published_at}" for c in ordered_claims}
     if not ordered_claims:
@@ -1462,6 +1586,8 @@ def build_deterministic_lookback(
         verification_pairs=tuple(pairs),
         institution_revisions=revisions,
         peer_divergences=divergences,
+        consensus_estimates=consensus,
+        shared_risk_factors=shared_risks,
         revision_alerts=(),
         limitations=tuple(dict.fromkeys(limitations)),
         generation_mode="deterministic_grounded",
@@ -1496,6 +1622,7 @@ class BrokerThesisTracker:
         stock_code: str = "",
         cutoff: str = "",
         new_events: Sequence[DisclosureEvent] = (),
+        broker_risks: Sequence[tuple[str, str]] = (),
         use_ai: bool = True,
         output_dir: Path | None = None,
         reasoning_effort: ReasoningEffort | None = None,
@@ -1510,6 +1637,7 @@ class BrokerThesisTracker:
             stock_code=stock_code,
             cutoff=cutoff,
             new_events=new_events,
+            broker_risks=broker_risks,
         )
         if not use_ai or self.provider is None or self.router is None or not base.verification_pairs:
             return base
@@ -1716,10 +1844,18 @@ def build_lookback_from_snapshot(
     cutoff = str(snapshot.get("cutoff") or (snapshot.get("analysis_spec") or {}).get("cutoff") or "")
     claims = broker_claims_from_snapshot(snapshot, include_ratings_and_risks=include_ratings_and_risks)
     disclosures = period_snapshots_from_financial_result(snapshot)
+    risks: list[tuple[str, str]] = []
+    for obs in (snapshot.get("research_synthesis") or {}).get("observations") or []:
+        if isinstance(obs, dict) and obs.get("nature") == "risk" and obs.get("metric") == "风险事项":
+            inst = str(obs.get("institution") or "").strip()
+            stmt = str(obs.get("statement") or "").strip()
+            if inst and len(stmt) >= 5 and not _NOISE_STMT_RE.search(stmt):
+                risks.append((inst, stmt))
     return build_deterministic_lookback(
         company_name,
         claims,
         disclosures,
         stock_code=stock_code,
         cutoff=cutoff,
+        broker_risks=risks,
     )

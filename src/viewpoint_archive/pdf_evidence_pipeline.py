@@ -43,7 +43,16 @@ _SEGMENT_TITLE_RE = re.compile(
     r"主营业务分(?:行业|产品|地区|销售模式)|分产品情况|分行业情况|分业务|主营业务构成|"
     r"占公司营业收入或营业利润\s*10%以上的行业"
 )
-_SEGMENT_SUBHEADER_RE = re.compile(r"^(?:分行业|分产品|分地区|分销售模式|按行业|按产品|按地区)$")
+_SEGMENT_SUBTOTAL_LABELS = frozenset({"合计", "总计", "小计", "主营业务合计", "主营业务小计", "合 计", "小 计"})
+_SEGMENT_SUBHEADER_RE = re.compile(
+    r"^(?:分行业|分产品|分地区|分销售模式|销售模式|分业务|按行业|按产品|按地区|按销售模式|"
+    r"主营业务分(?:行业|产品|地区|销售模式)情况)$"
+)
+_RUNNING_HEADER_PREFIX_RE = re.compile(
+    r"^(?:[\u4e00-\u9fffA-Za-z0-9（）()]{4,40}20\d{2}\s*年(?:年度|半年度|第[一三]季度)报告(?:全文|摘要)?\s+|"
+    r"分析师登记编号[：:]\s*S\d+\s+|"
+    r"总(?:股本|市值)/流通[^ \n]{0,24}\s+)"
+)
 _MDA_CUE_RE = re.compile(
     r"(?:毛利率|营业收入|归属于上市公司股东的净利润|成本|销量|产能|海外|需求|价格|订单|研发|回款|现金流)"
     r"[^。！？\n]{4,160}(?:主要系|主要是|原因|带动|导致|所致|提升|下降|增长|改善|承压|放量|影响)"
@@ -596,6 +605,22 @@ def _find_segment_matrix(cells: Sequence[Sequence[Any]]) -> tuple[list[str], int
     return None
 
 
+def _normalize_segment_group(raw: str) -> str:
+    compact = _compact_cell(raw)
+    for canonical in ("分行业", "分产品", "分地区", "分销售模式", "分业务"):
+        if canonical in compact:
+            return canonical
+    if "销售模式" in compact:
+        return "分销售模式"
+    if "按行业" in compact:
+        return "分行业"
+    if "按产品" in compact:
+        return "分产品"
+    if "按地区" in compact:
+        return "分地区"
+    return compact
+
+
 def _first_row_label(row: Sequence[Any]) -> str:
     """Return the first non-empty non-numeric label cell within the leading 2 columns."""
     for raw in row[:2]:
@@ -703,6 +728,12 @@ def locate_segment_margin_tables(
                     basis=basis, parser_engine=engine,
                 ))
                 active_group = ""
+                if headers and _SEGMENT_SUBHEADER_RE.fullmatch(headers[0]):
+                    active_group = _normalize_segment_group(headers[0])
+                elif header_idx > 0 and cells[0]:
+                    top_lbl = _compact_cell(_first_row_label(cells[0]))
+                    if _SEGMENT_SUBHEADER_RE.fullmatch(top_lbl):
+                        active_group = _normalize_segment_group(top_lbl)
                 rev_col = next(
                     (i for i, h in enumerate(headers) if h in {"营业收入", "主营业务收入"} or ("营业收入" in h and "比" not in h and len(h) <= 10)),
                     None,
@@ -717,12 +748,12 @@ def locate_segment_margin_tables(
                     row_label = _first_row_label(row)
                     compact_label = _compact_cell(row_label)
                     if _SEGMENT_SUBHEADER_RE.fullmatch(compact_label):
-                        active_group = compact_label
+                        active_group = _normalize_segment_group(compact_label)
                         continue
                     if margin_col >= len(row):
                         continue
                     val = _clean_cell(row[margin_col])
-                    if not row_label or not val or row_label in {"合计", "总计"}:
+                    if not row_label or not val or row_label in _SEGMENT_SUBTOTAL_LABELS or compact_label in _SEGMENT_SUBTOTAL_LABELS:
                         continue
                     cell_bbox = table_bbox
                     if r_idx < len(cell_bboxes) and margin_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][margin_col]:
@@ -956,7 +987,7 @@ def _match_headline_metric_key(raw_label: str, section: str) -> tuple[str, int] 
             return ("parent_profit", 3 if section == "summary" else 2)
     if "经营活动产生的现金流量净额" in normalized and section in {"summary", "consolidated_cashflow"}:
         return ("operating_cash_flow", 3 if section == "summary" else 2)
-    if "购建固定资产" in normalized and "支付的现金" in normalized and section == "consolidated_cashflow":
+    if "购建固定资产" in normalized and ("支付的现金" in normalized or "无形资产和其他长" in normalized) and section == "consolidated_cashflow":
         return ("capex", 3)
     return None
 
@@ -1017,6 +1048,15 @@ def _pick_current_period_cell(
 
 
 _FORECAST_COL_RE = re.compile(r"^(20\d{2})\s*[EeFf]$")
+_YEAR_COL_TOKEN_RE = re.compile(r"\b(20\d{2})([AaEeFf]?)\b")
+_LINE_NUM_TOKEN_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
+_FORECAST_HEADER_SEQ_RE = re.compile(r"(?<!\d)((?:20\d{2}[AaEeFf]?(?:\s+|$)){2,7})")
+_INLINE_FORECAST_ROW_RE = re.compile(
+    r"(营业总收入|营业收入|主营业务收入|归属母公司净利润|归属于母公司所有者的净利润|"
+    r"归属于上市公司股东的净利润|归母净利润|归母净利|综合毛利率|销售毛利率|毛利率)"
+    r"\s*(?:[（(](?:人民币)?\s*(亿元|百万元|万元|千元|元|%)[）)])?"
+    r"((?:\s+[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?){2,7})"
+)
 
 
 def _match_broker_forecast_metric(raw_label: str) -> tuple[str, str, str] | None:
@@ -1041,20 +1081,25 @@ def locate_broker_forecast_tables(
     identity: OriginalIdentity,
     pages_data: dict[int, dict[str, Any]],
     *,
+    document: Document | None = None,
     document_declares_rmb: bool = False,
 ) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
-    """Locate clickable forecast cells (2025E/2026E/...) inside broker research report tables."""
+    """Locate clickable forecast cells (2025E/2026E/...) inside broker reports (gridded AND borderless 3-line tables)."""
     if identity.kind != "report":
         return [], []
 
     anchors: list[ClickableEvidenceAnchor] = []
     bases: list[AccountingBasisCheck] = []
     seen_keys: set[tuple[str, str]] = set()
+    docs_map = {document.id: document} if document is not None else {}
 
     for page_no in sorted(pages_data):
         pdata = pages_data[page_no]
         page_text = str(pdata.get("text") or "")
         tables = pdata.get("tables") or []
+        blocks = pdata.get("blocks") or []
+
+        # Pass 1: Gridded tables extracted by pdfplumber
         for t_idx, table in enumerate(tables):
             cells = table.get("cells") or []
             if len(cells) < 2:
@@ -1142,6 +1187,91 @@ def locate_broker_forecast_tables(
                         parser_engine=engine,
                     ))
                     bases.append(row_basis)
+
+        # Pass 2: Borderless 3-line broker forecast tables in page_text (works on BOTH newline & space-joined text!)
+        if not page_text.strip():
+            continue
+        page_basis = inspect_accounting_basis(
+            page_text,
+            [],
+            title=identity.title,
+            report_period=identity.report_period,
+            document_declares_rmb=document_declares_rmb,
+        )
+        for hdr_m in _FORECAST_HEADER_SEQ_RE.finditer(page_text):
+            year_matches = _YEAR_COL_TOKEN_RE.findall(hdr_m.group(1))
+            if len(year_matches) < 2 or not any(sfx.upper() in {"E", "F"} for _, sfx in year_matches):
+                continue
+            active_year_cols = [(yr, sfx.upper() in {"E", "F"}) for yr, sfx in year_matches]
+            tail_start = hdr_m.end()
+            tail = page_text[tail_start : tail_start + 900]
+            for row_m in _INLINE_FORECAST_ROW_RE.finditer(tail):
+                raw_metric = row_m.group(1)
+                inline_u = row_m.group(2) or ""
+                nums_chunk = row_m.group(3)
+                matched = _match_broker_forecast_metric(raw_metric)
+                if matched is None:
+                    continue
+                metric_key, metric_title, m_kind = matched
+                num_matches = list(_LINE_NUM_TOKEN_RE.finditer(nums_chunk))
+                if len(num_matches) != len(active_year_cols):
+                    continue
+                if m_kind == "amount":
+                    u_scale_txt: Any = inline_u if inline_u in {"亿元", "百万元", "万元", "千元", "元"} else page_basis.unit_scale
+                    if u_scale_txt == "unknown":
+                        continue
+                    row_basis_txt = page_basis.model_copy(update={
+                        "currency": "CNY",
+                        "unit_scale": u_scale_txt,
+                        "entity_scope": "consolidated",
+                        "period_basis": "annual",
+                        "issues": (),
+                        "verified": True,
+                    })
+                else:
+                    row_basis_txt = page_basis.model_copy(update={
+                        "entity_scope": "consolidated",
+                        "period_basis": "annual",
+                    })
+
+                row_abs_start = tail_start + row_m.start()
+                nums_abs_start = tail_start + row_m.start(3)
+                line_bbox = _match_block_bbox(row_m.group(0), blocks)
+                for (yr, is_forecast), nm in zip(active_year_cols, num_matches):
+                    if not is_forecast:
+                        continue
+                    period = f"{yr}FY"
+                    if (period, metric_key) in seen_keys:
+                        continue
+                    raw_val = nm.group(0)
+                    snippet = page_text[row_abs_start : nums_abs_start + nm.end()]
+                    if docs_map:
+                        try:
+                            verified = verify_quote(Quote(document_id=identity.document_id, page=page_no, text=snippet), docs_map)
+                            span_start, span_end, exact_txt = verified.start, verified.end, verified.text
+                        except ValueError:
+                            continue
+                    else:
+                        span_start, span_end, exact_txt = row_abs_start, nums_abs_start + nm.end(), snippet
+                    seen_keys.add((period, metric_key))
+                    unit_suffix = "%" if m_kind == "pct" and not raw_val.endswith("%") else (
+                        f"（单位：{row_basis_txt.unit_scale}）" if m_kind == "amount" else ""
+                    )
+                    anchors.append(make_quote_anchor(
+                        identity,
+                        label=f"看研报预测 · {period} {metric_title}：{raw_val}{unit_suffix}",
+                        text_span=TextSpanLocation(
+                            physical_page=page_no,
+                            start=span_start,
+                            end=span_end,
+                            bbox=line_bbox,
+                        ),
+                        exact_text=exact_txt,
+                        anchor_kind="quote_sentence",
+                        basis=row_basis_txt,
+                        parser_engine="pdfplumber",
+                    ))
+                    bases.append(row_basis_txt)
 
     return anchors, bases
 
@@ -1246,7 +1376,20 @@ def locate_headline_financial_metrics(
                 row_label = next((_clean_cell(c) for c in row[:3] if _clean_cell(c) and not _MONETARY_CELL_RE.fullmatch(_clean_cell(c))), "")
                 if not row_label:
                     continue
-                matched = _match_headline_metric_key(row_label, effective_section)
+                # Combine multi-row wrapped row labels (e.g. CATL '归属于上市公司股东' + '的扣除非经常性损益' + '的净利润')
+                combined_label = row_label
+                for look in (1, 2):
+                    nxt_idx = r_idx + look
+                    if nxt_idx >= len(cells) or not cells[nxt_idx]:
+                        break
+                    nxt_row = cells[nxt_idx]
+                    if any(_MONETARY_CELL_RE.fullmatch(_clean_cell(c)) for c in nxt_row[1:] if _clean_cell(c)):
+                        break
+                    nxt_lbl = next((_clean_cell(c) for c in nxt_row[:3] if _clean_cell(c)), "")
+                    if not nxt_lbl or len(nxt_lbl) > 24:
+                        break
+                    combined_label += nxt_lbl
+                matched = _match_headline_metric_key(combined_label, effective_section) or _match_headline_metric_key(row_label, effective_section)
                 if matched is None:
                     continue
                 metric_key, priority = matched
@@ -1403,7 +1546,7 @@ def locate_management_explanations(
         blocks = page_rec.get("blocks") or []
         tables = page_rec.get("tables") or []
         for raw_sent in _SENTENCE_SPLIT_RE.findall(page.text):
-            sent = raw_sent.strip()
+            sent = _RUNNING_HEADER_PREFIX_RE.sub("", raw_sent.strip()).strip()
             if len(sent) < 12 or len(sent) > 360:
                 continue
             if _COVER_NOISE_RE.search(sent):
@@ -1555,7 +1698,7 @@ def build_evidence_bundle_from_reading(
         identity, pages_data, document_declares_rmb=declares_rmb
     )
     forecast_anchors, forecast_basis = locate_broker_forecast_tables(
-        identity, pages_data, document_declares_rmb=declares_rmb
+        identity, pages_data, document=document, document_declares_rmb=declares_rmb
     )
     segment_anchors, seg_basis = locate_segment_margin_tables(
         identity, pages_data, document_declares_rmb=declares_rmb

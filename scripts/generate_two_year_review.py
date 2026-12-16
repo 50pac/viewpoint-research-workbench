@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,8 +43,8 @@ def main() -> None:
             institution=args.company,
             title=pdf_path.stem,
             kind="disclosure",
-            published_at=date.today(),
-            date_note="命令行传入本地原件",
+            published_at=None,
+            date_note="命令行传入本地原件（未提供公告日）",
         )
         _, _, bundle = build_document_evidence_bundle(
             pdf_path, meta, stock_code=args.code, use_docling=False, use_review_subagent=False

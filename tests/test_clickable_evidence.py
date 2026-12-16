@@ -33,6 +33,8 @@ from viewpoint_archive.pdf_evidence_pipeline import (
     build_document_evidence_bundle,
     detect_unclear_amounts,
     inspect_accounting_basis,
+    locate_headline_financial_metrics,
+    locate_management_explanations,
     locate_segment_margin_tables,
 )
 
@@ -431,3 +433,171 @@ def test_real_ashare_edge_cases_boilerplate_restate_sse_units_pct_tables_and_sub
     assert not any(a.physical_page == 144 for a in sse_anchors)
     assert any(a.physical_page == 162 and "液体乳" in a.label for a in sse_anchors)
     assert any(a.physical_page == 202 and "分部 / 奶粉及奶制品" in a.label for a in sse_anchors)
+
+
+def test_headline_metrics_continuation_tables_and_quote_table_filtering():
+    identity = OriginalIdentity(
+        document_id="doc-hg24",
+        source_sha256="d" * 64,
+        company="华工科技",
+        stock_code="000988",
+        title="2024年年度报告",
+        kind="disclosure",
+        report_period="2024FY",
+        verifiable_published_at="2025-03-26",
+    )
+    pages_data = {
+        8: {
+            "text": "六、主要会计数据和财务指标",
+            "blocks": [{"text": "六、主要会计数据和财务指标", "bbox": [36.0, 50.0, 300.0, 68.0]}],
+            "tables": [{
+                "table_id": "p8-t1",
+                "bbox": [36.0, 80.0, 560.0, 260.0],
+                "cells": [
+                    ["", "2024年", "2023年", "本年比上年增减"],
+                    ["营业收入（元）", "11,709,175,466.84", "10,309,733,003.52", "13.57%"],
+                    ["归属于上市公司股东的净利润（元）", "1,220,749,895.79", "1,007,476,049.74", "21.17%"],
+                    ["归属于上市公司股东的扣除非经常性\n损益的净利润（元）", "897,428,904.58", "819,223,995.03", "9.55%"],
+                    ["经营活动产生的现金流量净额（元）", "731,883,872.91", "1,488,189,306.18", "-50.82%"],
+                    ["每股经营活动产生的现金流量净额（元/股）", "0.73", "1.48", "-50.68%"],
+                ],
+                "cell_bboxes": [],
+            }],
+        },
+        9: {
+            "text": "八、分季度主要财务指标\n单位：元",
+            "blocks": [{"text": "八、分季度主要财务指标", "bbox": [36.0, 50.0, 300.0, 68.0]}],
+            "tables": [{
+                "table_id": "p9-t1",
+                "bbox": [36.0, 80.0, 560.0, 200.0],
+                "cells": [
+                    ["", "第一季度", "第二季度", "第三季度", "第四季度"],
+                    ["营业收入", "2,170,165,169.07", "3,029,944,895.82", "3,801,593,831.22", "2,707,471,570.73"],
+                ],
+                "cell_bboxes": [],
+            }],
+        },
+        18: {
+            "text": "主营业务分行业、分产品情况\n单位：元",
+            "blocks": [],
+            "tables": [{
+                "table_id": "p18-t2",
+                "bbox": [36.0, 300.0, 560.0, 480.0],
+                "cells": [
+                    ["", None, "营业收入", "营业成本", "毛利率"],
+                    ["", "分行业", "", "", ""],
+                    ["电子设备制造", "", "7,466,497,379.21", "6,050,936,276.23", "18.96%"],
+                ],
+                "cell_bboxes": [],
+            }],
+        },
+        19: {
+            "text": "华工科技2024年年度报告",
+            "blocks": [],
+            "tables": [{
+                "table_id": "p19-t1",
+                "bbox": [36.0, 60.0, 560.0, 240.0],
+                "cells": [
+                    ["分产品", None, None, None, None, None, None],
+                    ["光电器件系列产品", "", "3,974,818,104.16", "", "3,640,538,927.97", "", "8.41%"],
+                ],
+                "cell_bboxes": [],
+            }],
+        },
+        78: {
+            "text": "3、合并利润表\n单位：元",
+            "blocks": [{"text": "3、合并利润表", "bbox": [36.0, 400.0, 200.0, 415.0]}],
+            "tables": [{
+                "table_id": "p78-t2",
+                "bbox": [36.0, 430.0, 560.0, 720.0],
+                "cells": [
+                    ["", "项目", "", "", "2024年度", "", "", "2023年度", ""],
+                    ["", "其中：营业收入", "", "11,709,175,466.84", "", "", "10,309,733,003.52", "", ""],
+                    ["", "其中：营业成本", "", "9,186,329,479.93", "", "", "7,989,206,271.42", "", ""],
+                ],
+                "cell_bboxes": [],
+            }],
+        },
+        81: {
+            "text": "5、合并现金流量表\n单位：元",
+            "blocks": [{"text": "5、合并现金流量表", "bbox": [36.0, 300.0, 220.0, 315.0]}],
+            "tables": [{
+                "table_id": "p81-t2",
+                "bbox": [36.0, 330.0, 560.0, 700.0],
+                "cells": [
+                    ["", "项目", "", "", "2024年度", "", "", "2023年度", ""],
+                    ["", "经营活动产生的现金流量净额", "", "731,883,872.91", "", "", "1,488,189,306.18", "", ""],
+                ],
+                "cell_bboxes": [],
+            }],
+        },
+        82: {
+            "text": "投资活动现金流入小计\n6、母公司现金流量表\n单位：元",
+            "blocks": [{"text": "6、母公司现金流量表", "bbox": [36.0, 420.0, 220.0, 435.0]}],
+            "tables": [
+                {
+                    "table_id": "p82-t1",
+                    "bbox": [36.0, 60.0, 560.0, 380.0],
+                    "cells": [
+                        ["", "投资活动现金流入小计", "", "1,264,306,209.24", "", "", "358,220,169.64", "", ""],
+                        ["", "购建固定资产、无形资产和其他长期资产支付的现金", "", "709,785,010.98", "", "", "398,526,186.08", "", ""],
+                    ],
+                    "cell_bboxes": [],
+                },
+                {
+                    "table_id": "p82-t2",
+                    "bbox": [36.0, 450.0, 560.0, 740.0],
+                    "cells": [
+                        ["", "项目", "", "", "2024年度", "", "", "2023年度", ""],
+                        ["", "购建固定资产、无形资产和其他长期资产支付的现金", "", "46,329,451.96", "", "", "66,358,124.05", "", ""],
+                    ],
+                    "cell_bboxes": [],
+                },
+            ],
+        },
+    }
+
+    headline_anchors, _ = locate_headline_financial_metrics(identity, pages_data, document_declares_rmb=True)
+    by_label = {a.label: a for a in headline_anchors}
+    assert "11,709,175,466.84" in by_label["看核心财务指标 · 营业收入"].exact_text
+    assert "9,186,329,479.93" in by_label["看核心财务指标 · 营业成本"].exact_text
+    assert "1,220,749,895.79" in by_label["看核心财务指标 · 归属于上市公司股东的净利润"].exact_text
+    assert "897,428,904.58" in by_label["看核心财务指标 · 扣非归母净利润"].exact_text
+    assert "731,883,872.91" in by_label["看核心财务指标 · 经营活动产生的现金流量净额"].exact_text
+    # Must pick consolidated continuation table (709.79M), NOT parent cashflow table (46.33M) on same page!
+    assert "709,785,010.98" in by_label["看核心财务指标 · 购建长期资产资本开支"].exact_text
+    assert by_label["看核心财务指标 · 购建长期资产资本开支"].table_coord.table_index == 0
+
+    seg_anchors, _ = locate_segment_margin_tables(identity, pages_data, document_declares_rmb=True)
+    cont_cell = next(a for a in seg_anchors if "分产品 / 光电器件系列产品" in a.label)
+    assert cont_cell.physical_page == 19
+    assert "8.41%" in cont_cell.exact_text and "3,974,818,104.16" in cont_cell.exact_text
+
+    # Flattened table text & accounting policy boilerplate must be excluded from management explanations
+    from datetime import date
+
+    from viewpoint_archive.domain import Document, DocumentMeta, Page, text_digest
+
+    pages = (
+        Page(
+            number=1,
+            status="text",
+            text=(
+                "固定资产按成本并考虑预计弃置费用因素的影响进行初始计量。\n"
+                "财务费用 -84,186,970.06 -106,935,731.60 研发费用 877,582,808.65 761,262,850.28 主要系研发投入增加。\n"
+                "报告期内，公司光联接业务营业收入大幅增长，主要系全球AI算力基础设施需求放量带动高速光模块出货提升。"
+            ),
+        ),
+    )
+    doc = Document(
+        id="doc-quote-filter",
+        sha256="e" * 64,
+        text_sha256=text_digest(pages),
+        acquired_at="2025-03-26T00:00:00Z",
+        parser="pdfplumber",
+        meta=DocumentMeta(company="华工科技", institution="华工科技", title="2024年年度报告", kind="disclosure", published_at=date(2025, 3, 26)),
+        pages=pages,
+    )
+    quotes = locate_management_explanations(doc, stock_code="000988")
+    assert len(quotes) == 1
+    assert "高速光模块出货提升" in quotes[0].exact_text

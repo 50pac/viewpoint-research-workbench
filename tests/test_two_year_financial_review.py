@@ -13,6 +13,7 @@ from viewpoint_archive.two_year_financial_review import (
     PeriodFinancialSnapshot,
     SegmentMetricPoint,
     TwoYearFinancialReviewGenerator,
+    period_snapshot_from_evidence_bundle,
     period_snapshots_from_financial_result,
 )
 
@@ -325,3 +326,102 @@ def test_loss_turnaround_prior_year_filtering_and_empty_metrics_honesty():
     honest = gen.generate("缺数据公司", empty_pair, use_ai=False)
     assert honest.what_changed == ()
     assert honest.evidence_depth_reached == "facts_only"
+
+
+def test_evidence_bundle_unit_scaling_headline_metrics_and_layer_citation_hygiene():
+    from viewpoint_archive.clickable_evidence import (
+        AccountingBasisCheck,
+        DoclingFallbackReport,
+        DocumentEvidenceBundle,
+        OriginalIdentity,
+        TableCoordinate,
+        TextSpanLocation,
+        make_quote_anchor,
+        make_table_anchor,
+    )
+
+    def _make_bundle(period: str, rev_wan: str, cost_wan: str, prof_wan: str, ocf_wan: str, capex_wan: str, seg_wan: str, seg_gm: str):
+        ident = OriginalIdentity(
+            document_id=f"doc-{period}",
+            source_sha256=("1" if period == "2024FY" else "2") * 64,
+            company="示例万元公司",
+            stock_code="600001",
+            title=f"{period[:4]}年年度报告",
+            kind="disclosure",
+            report_period=period,
+        )
+        wan_basis = AccountingBasisCheck(
+            currency="CNY", unit_scale="万元", entity_scope="consolidated", period_basis="annual", verified=True
+        )
+        unknown_basis = AccountingBasisCheck(currency="unknown", unit_scale="unknown")
+        anchors = (
+            make_table_anchor(
+                ident, label="看核心财务指标 · 营业收入",
+                table_coord=TableCoordinate(physical_page=8, table_index=0, row=1, col=1, bbox=(10, 10, 100, 30), row_label="营业收入"),
+                exact_text=f"营业收入：{rev_wan}（单位：万元）", anchor_kind="table_cell", basis=wan_basis,
+            ),
+            make_table_anchor(
+                ident, label="看核心财务指标 · 营业成本",
+                table_coord=TableCoordinate(physical_page=68, table_index=0, row=2, col=1, bbox=(10, 10, 100, 30), row_label="营业成本"),
+                exact_text=f"营业成本：{cost_wan}（单位：万元）", anchor_kind="table_cell", basis=wan_basis,
+            ),
+            make_table_anchor(
+                ident, label="看核心财务指标 · 归属于上市公司股东的净利润",
+                table_coord=TableCoordinate(physical_page=8, table_index=0, row=2, col=1, bbox=(10, 30, 100, 50), row_label="归属于上市公司股东的净利润"),
+                exact_text=f"归属于上市公司股东的净利润：{prof_wan}（单位：万元）", anchor_kind="table_cell", basis=wan_basis,
+            ),
+            make_table_anchor(
+                ident, label="看核心财务指标 · 经营活动产生的现金流量净额",
+                table_coord=TableCoordinate(physical_page=8, table_index=0, row=3, col=1, bbox=(10, 50, 100, 70), row_label="经营活动产生的现金流量净额"),
+                exact_text=f"经营活动产生的现金流量净额：{ocf_wan}（单位：万元）", anchor_kind="table_cell", basis=wan_basis,
+            ),
+            make_table_anchor(
+                ident, label="看核心财务指标 · 购建长期资产资本开支",
+                table_coord=TableCoordinate(physical_page=72, table_index=0, row=1, col=1, bbox=(10, 10, 100, 30), row_label="购建长期资产资本开支"),
+                exact_text=f"购建长期资产资本开支：{capex_wan}（单位：万元）", anchor_kind="table_cell", basis=wan_basis,
+            ),
+            make_table_anchor(
+                ident, label="看分业务毛利 · 分产品 / 核心产品A",
+                table_coord=TableCoordinate(physical_page=18, table_index=0, row=2, col=3, bbox=(10, 10, 100, 30), row_label="分产品 / 核心产品A"),
+                exact_text=f"分产品 / 核心产品A 毛利率：{seg_gm}%；营业收入：{seg_wan}", anchor_kind="table_cell", basis=wan_basis,
+            ),
+            # Unknown-unit segment must NOT be silently scaled as 元
+            make_table_anchor(
+                ident, label="看分业务毛利 · 分产品 / 缺单位产品B",
+                table_coord=TableCoordinate(physical_page=18, table_index=0, row=3, col=3, bbox=(10, 30, 100, 50), row_label="分产品 / 缺单位产品B"),
+                exact_text="分产品 / 缺单位产品B 毛利率：15.00%；营业收入：999,999", anchor_kind="table_cell", basis=unknown_basis,
+            ),
+            make_quote_anchor(
+                ident, label="看管理层解释",
+                text_span=TextSpanLocation(physical_page=16, start=0, end=30),
+                exact_text="报告期内核心产品A高毛利新品放量带动利润率与现金流显著改善。",
+                anchor_kind="management_explanation",
+            ),
+        )
+        return DocumentEvidenceBundle(
+            original=ident,
+            anchors=anchors,
+            docling_report=DoclingFallbackReport(available=False),
+        )
+
+    s24 = period_snapshot_from_evidence_bundle(_make_bundle("2024FY", "100,000", "75,000", "10,000", "9,000", "5,000", "60,000", "25.00"))
+    s25 = period_snapshot_from_evidence_bundle(_make_bundle("2025FY", "130,000", "91,000", "16,000", "18,000", "6,000", "90,000", "30.00"))
+
+    # Verify 万元 -> CNY 元 scaling (× 10,000) and unknown unit stays None
+    assert s25.revenue_cny == Decimal("1300000000")
+    assert s25.gross_margin_pct == Decimal("30.00")
+    assert s25.capex_cny == Decimal("60000000")
+    seg_a = next(s for s in s25.segments if s.segment_name == "核心产品A")
+    seg_b = next(s for s in s25.segments if s.segment_name == "缺单位产品B")
+    assert seg_a.revenue_cny == Decimal("900000000")
+    assert seg_b.revenue_cny is None
+
+    review = TwoYearFinancialReviewGenerator().generate("示例万元公司", [s24, s25], stock_code="600001", use_ai=False)
+    assert review.evidence_depth_reached == "full_three_layers"
+    assert review.window_start == "2024FY" and review.window_end == "2025FY"
+    assert len(review.what_changed) == 4
+    # Layer 1 disclosed_facts must NEVER attach management_explanation quote anchors
+    for fact in review.disclosed_facts:
+        assert all("看管理层解释" not in lbl for lbl in fact.evidence_labels)
+        assert len(fact.evidence_targets) >= 1
+    assert any("核心产品A收入+50.00%（毛利率+5.00pct）" in f.statement for f in review.disclosed_facts)

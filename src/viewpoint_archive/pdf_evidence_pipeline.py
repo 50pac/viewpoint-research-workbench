@@ -69,6 +69,23 @@ _URL_OR_DATE_RE = re.compile(r"(?:https?://|www\.|^\d{4}\.\d{1,2}\.\d{1,2}$|^\d{
 _GOODWILL_NOISE_RE = re.compile(r"可收回金额|减值金额|折现率|商誉")
 _SEGMENT_REVENUE_COST_TITLE_RE = re.compile(r"合同分类|商品类型|分产品|分行业|分地区|分部报告|报告分部|主营业务分")
 _SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?]?")
+_INLINE_ROW_UNIT_RE = re.compile(r"[（(](?:人民币)?\s*(亿元|百万元|万元|千元|元)[）)]")
+_MONETARY_CELL_RE = re.compile(r"^[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+_RAW_ACCOUNTING_NUM_RE = re.compile(r"[-+]?\d{1,3}(?:,\d{3})+\.\d{2}")
+_QUOTE_BOILERPLATE_RE = re.compile(
+    r"计入当期损益的政府补助|非经常性损益项目|主要研发项目名|拟达到的\s*目标|"
+    r"初始计量|后续计量|会计政策变更|公允价值计量|减值准备的计提|弃置费用|"
+    r"(?:营业收入|净利润)\s+亿元|同比增长\s*[。，,]"
+)
+_QUARTER_HEADER_RE = re.compile(r"第一季度|第二季度|第三季度|第四季度|1[-—–]3月|4[-—–]6月|7[-—–]9月|10[-—–]12月")
+_HEADLINE_METRIC_TITLES: dict[str, str] = {
+    "revenue": "营业收入",
+    "cost_of_sales": "营业成本",
+    "parent_profit": "归属于上市公司股东的净利润",
+    "parent_profit_ex_nonrecurring": "扣非归母净利润",
+    "operating_cash_flow": "经营活动产生的现金流量净额",
+    "capex": "购建长期资产资本开支",
+}
 
 
 def _alert_id(document_id: str, page: int, field_name: str, reason: str) -> str:
@@ -579,15 +596,65 @@ def _find_segment_matrix(cells: Sequence[Sequence[Any]]) -> tuple[list[str], int
     return None
 
 
+def _first_row_label(row: Sequence[Any]) -> str:
+    """Return the first non-empty non-numeric label cell within the leading 2 columns."""
+    for raw in row[:2]:
+        val = _clean_cell(raw)
+        if val and not _NUMBER_CLEAN_RE.fullmatch(val):
+            return val
+    return ""
+
+
+def _parse_continuation_segment_row(
+    row: Sequence[Any],
+) -> tuple[str, int, str, str, str] | None:
+    """Parse a continuation-page segment row [name, rev, cost, margin%] verified by (rev-cost)/rev ~= margin."""
+    from decimal import Decimal, InvalidOperation
+
+    row_label = _first_row_label(row)
+    if not row_label or row_label in {"合计", "总计"}:
+        return None
+    label_col = 0 if _clean_cell(row[0]) == row_label else 1
+
+    nums: list[tuple[int, str]] = []
+    for c_idx in range(label_col + 1, len(row)):
+        val = _clean_cell(row[c_idx])
+        if val and _NUMBER_CLEAN_RE.fullmatch(val):
+            nums.append((c_idx, val))
+    if len(nums) < 3:
+        return None
+
+    rev_text = nums[0][1]
+    cost_text = nums[1][1]
+    margin_col, margin_text = nums[2]
+    if rev_text.endswith("%") or cost_text.endswith("%") or not margin_text.endswith("%"):
+        return None
+    try:
+        rev_d = Decimal(rev_text.replace(",", ""))
+        cost_d = Decimal(cost_text.replace(",", ""))
+        margin_d = Decimal(margin_text.replace("%", "").replace(",", ""))
+    except InvalidOperation:
+        return None
+    if rev_d <= 0 or cost_d < 0:
+        return None
+    calc_pct = (rev_d - cost_d) / rev_d * Decimal(100)
+    if abs(calc_pct - margin_d) > Decimal("1.5"):
+        return None
+    return row_label, margin_col, margin_text, rev_text, cost_text
+
+
 def locate_segment_margin_tables(
     identity: OriginalIdentity,
     pages_data: dict[int, dict[str, Any]],
     *,
     document_declares_rmb: bool = False,
 ) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
-    """Locate '看分业务毛利' original tables (direct margin column, rev/cost breakdown, or segment matrix)."""
+    """Locate '看分业务毛利' original tables (direct margin column, continuation pages, rev/cost breakdown, or segment matrix)."""
     anchors: list[ClickableEvidenceAnchor] = []
     basis_list: list[AccountingBasisCheck] = []
+    last_layout_a_page: int | None = None
+    last_layout_a_basis: AccountingBasisCheck | None = None
+    last_layout_a_group: str = ""
 
     for page_no in sorted(pages_data):
         pdata = pages_data[page_no]
@@ -607,7 +674,11 @@ def locate_segment_margin_tables(
             if margin_col is not None:
                 header_line = " ".join(headers)
                 has_rev_or_cost = any(k in header_line for k in ("营业收入", "主营业务收入", "营业成本", "收入"))
-                has_subheaders = any(_SEGMENT_SUBHEADER_RE.fullmatch(_compact_cell(row[0])) for row in cells[header_idx + 1:] if row)
+                has_subheaders = any(
+                    _SEGMENT_SUBHEADER_RE.fullmatch(_compact_cell(_first_row_label(row)))
+                    for row in cells[header_idx + 1:]
+                    if row
+                )
                 is_segment = bool(_SEGMENT_TITLE_RE.search(page_text)) or has_subheaders or any(
                     k in header_line for k in ("分行业", "分产品", "分地区", "业务", "产品")
                 )
@@ -643,8 +714,8 @@ def locate_segment_margin_tables(
                 for r_idx, row in enumerate(cells[header_idx + 1:], start=header_idx + 1):
                     if not row:
                         continue
-                    row_label = _clean_cell(row[0])
-                    compact_label = _compact_cell(row[0])
+                    row_label = _first_row_label(row)
+                    compact_label = _compact_cell(row_label)
                     if _SEGMENT_SUBHEADER_RE.fullmatch(compact_label):
                         active_group = compact_label
                         continue
@@ -676,7 +747,63 @@ def locate_segment_margin_tables(
                         anchor_kind="table_cell",
                         basis=basis, parser_engine=engine,
                     ))
+                last_layout_a_page = page_no
+                last_layout_a_basis = basis
+                last_layout_a_group = active_group
                 continue
+
+            # Layout A-Continuation: Next-page continuation of Layout A segment table without repeated header
+            if (
+                t_idx == 0
+                and last_layout_a_page is not None
+                and page_no == last_layout_a_page + 1
+                and last_layout_a_basis is not None
+            ):
+                first_lbl = _compact_cell(_first_row_label(cells[0]))
+                starts_with_sub = bool(_SEGMENT_SUBHEADER_RE.fullmatch(first_lbl))
+                cont_rows: list[tuple[int, str, str, int, str, str, str]] = []
+                active_group = last_layout_a_group
+                for r_idx, row in enumerate(cells):
+                    if not row:
+                        continue
+                    row_lbl = _first_row_label(row)
+                    compact_lbl = _compact_cell(row_lbl)
+                    if _SEGMENT_SUBHEADER_RE.fullmatch(compact_lbl):
+                        active_group = compact_lbl
+                        continue
+                    parsed_row = _parse_continuation_segment_row(row)
+                    if parsed_row is not None:
+                        r_name, m_col, m_val, r_val, c_val = parsed_row
+                        cont_rows.append((r_idx, active_group, r_name, m_col, m_val, r_val, c_val))
+                if cont_rows and (starts_with_sub or len(cont_rows) >= 2):
+                    cont_basis = inspect_accounting_basis(
+                        page_text, [], title=identity.title,
+                        report_period=identity.report_period,
+                        document_declares_rmb=document_declares_rmb,
+                        inherited_basis=last_layout_a_basis,
+                    )
+                    basis_list.append(cont_basis)
+                    for r_idx, grp, r_name, m_col, m_val, r_val, c_val in cont_rows:
+                        cell_bbox = table_bbox
+                        if r_idx < len(cell_bboxes) and m_col < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][m_col]:
+                            cell_bbox = _normalize_bbox(cell_bboxes[r_idx][m_col], table_bbox)
+                        display_row = f"{grp} / {r_name}" if grp else r_name
+                        anchors.append(make_table_anchor(
+                            identity,
+                            label=f"看分业务毛利 · {display_row}",
+                            table_coord=TableCoordinate(
+                                physical_page=page_no, table_index=t_idx, table_id=table_id,
+                                row=r_idx, col=m_col, bbox=cell_bbox,
+                                row_label=display_row, column_header="毛利率",
+                            ),
+                            exact_text=f"{display_row} 毛利率：{m_val}；营业收入：{r_val}；营业成本：{c_val}",
+                            anchor_kind="table_cell",
+                            basis=cont_basis, parser_engine=engine,
+                        ))
+                    last_layout_a_page = page_no
+                    last_layout_a_basis = cont_basis
+                    last_layout_a_group = active_group
+                    continue
 
             # Layout B: Revenue + Cost breakdown table (e.g., 合同分类 / 商品类型 in SSE H1 notes)
             rev_cost = _find_rev_cost_segment_cols(cells)
@@ -774,6 +901,315 @@ def locate_segment_margin_tables(
     return anchors, basis_list
 
 
+def _classify_statement_heading(text: str) -> str | None:
+    """Identify statement section transitions from a heading line or block."""
+    compact = _compact_cell(text)
+    if not compact or len(compact) > 60:
+        return None
+    if "分季度主要财务指标" in compact or "非经常性损益项目" in compact:
+        return "other"
+    if "主要会计数据和财务指标" in compact or "主要会计数据及财务指标" in compact:
+        return "summary"
+    if "母公司利润表" in compact:
+        return "parent_income"
+    if "合并利润表" in compact:
+        return "consolidated_income"
+    if "母公司现金流量表" in compact:
+        return "parent_cashflow"
+    if "合并现金流量表" in compact:
+        return "consolidated_cashflow"
+    if any(
+        kw in compact
+        for kw in (
+            "合并资产负债表",
+            "母公司资产负债表",
+            "合并所有者权益变动表",
+            "母公司所有者权益变动表",
+            "财务报表附注",
+            "公司基本情况",
+            "合并股东权益变动表",
+            "母公司股东权益变动表",
+        )
+    ):
+        return "other"
+    return None
+
+
+def _match_headline_metric_key(raw_label: str, section: str) -> tuple[str, int] | None:
+    """Map a statutory financial statement row label to a canonical metric key & priority."""
+    compact = _compact_cell(raw_label)
+    if not compact or "每股" in compact or "加权" in compact or "比率" in compact or "增长" in compact:
+        return None
+    normalized = _INLINE_ROW_UNIT_RE.sub("", compact)
+    normalized = re.sub(r"^[一二三四五六七八九十\d]+[、.．]\s*", "", normalized)
+    if normalized in {"营业收入", "其中：营业收入", "其中:营业收入"} and section in {"summary", "consolidated_income"}:
+        return ("revenue", 3 if section == "summary" else 2)
+    if normalized == "营业总收入" and section in {"summary", "consolidated_income"}:
+        return ("revenue", 1)
+    if normalized in {"营业成本", "其中：营业成本", "其中:营业成本"} and section == "consolidated_income":
+        return ("cost_of_sales", 3)
+    if "扣除非经常性损益" in normalized and ("归属于上市公司股东" in normalized or "归属于母公司所有者" in normalized):
+        if section in {"summary", "consolidated_income"}:
+            return ("parent_profit_ex_nonrecurring", 3 if section == "summary" else 2)
+    if ("归属于上市公司股东的净利润" in normalized or "归属于母公司所有者的净利润" in normalized or "归属于母公司股东的净利润" in normalized) and "扣除" not in normalized:
+        if section in {"summary", "consolidated_income"}:
+            return ("parent_profit", 3 if section == "summary" else 2)
+    if "经营活动产生的现金流量净额" in normalized and section in {"summary", "consolidated_cashflow"}:
+        return ("operating_cash_flow", 3 if section == "summary" else 2)
+    if "购建固定资产" in normalized and "支付的现金" in normalized and section == "consolidated_cashflow":
+        return ("capex", 3)
+    return None
+
+
+def _pick_current_period_cell(
+    row: Sequence[Any],
+    headers: Sequence[str],
+    *,
+    report_period: str = "",
+) -> tuple[int, str] | None:
+    """Pick the current-period numeric cell, safely handling sparse/merged spacer columns & Q3 cumulative columns."""
+    label_col = -1
+    for c_idx in range(min(3, len(row))):
+        val = _clean_cell(row[c_idx])
+        if val and not _MONETARY_CELL_RE.fullmatch(val):
+            label_col = c_idx
+            break
+    if label_col < 0:
+        return None
+
+    note_col = next((i for i, h in enumerate(headers) if "附注" in h), None)
+    cum_col = next((i for i, h in enumerate(headers) if "年初至报告期末" in h), None)
+    period_cols = [
+        i for i, h in enumerate(headers)
+        if i > label_col and h and "附注" not in h and not any(k in h for k in ("增减", "变动", "同比", "比上年", "比例"))
+        and any(k in h for k in ("20", "本年", "本期", "本报告期", "年初至", "上期", "上年"))
+    ]
+
+    numeric_cells: list[tuple[int, str]] = []
+    for c_idx in range(label_col + 1, len(row)):
+        val = _clean_cell(row[c_idx])
+        if not val or val.endswith("%") or val.endswith("％"):
+            continue
+        if not _MONETARY_CELL_RE.fullmatch(val):
+            continue
+        if note_col is not None and abs(c_idx - note_col) == 0 and "." not in val and "," not in val and len(val) <= 3:
+            continue
+        numeric_cells.append((c_idx, val))
+    if not numeric_cells:
+        return None
+
+    # For Q3 / dual-column summary tables, explicitly prefer cumulative '年初至报告期末' column
+    if cum_col is not None and (report_period.endswith("Q3") or any("本报告期" in h for h in headers)):
+        best = min(numeric_cells, key=lambda pair: abs(pair[0] - cum_col))
+        if abs(best[0] - cum_col) <= 2:
+            return best
+        return None
+
+    # Guard against blank current-period cell shifting into prior-period column
+    if len(period_cols) >= 2:
+        prior_col = period_cols[1]
+        in_current = [pair for pair in numeric_cells if pair[0] < prior_col]
+        if not in_current:
+            return None
+        return in_current[0]
+
+    return numeric_cells[0]
+
+
+def locate_headline_financial_metrics(
+    identity: OriginalIdentity,
+    pages_data: dict[int, dict[str, Any]],
+    *,
+    document_declares_rmb: bool = False,
+) -> tuple[list[ClickableEvidenceAnchor], list[AccountingBasisCheck]]:
+    """Locate clickable cells for core consolidated metrics (revenue, cost, profit, OCF, capex)."""
+    if identity.kind != "disclosure":
+        return [], []
+
+    best_by_metric: dict[str, tuple[int, ClickableEvidenceAnchor, AccountingBasisCheck]] = {}
+    active_section = "other"
+    section_basis: AccountingBasisCheck | None = None
+
+    for page_no in sorted(pages_data):
+        pdata = pages_data[page_no]
+        page_text = str(pdata.get("text") or "")
+        compact_head = _compact_cell(page_text[:120])
+        if page_text.count("......") >= 3 or page_text.count("……") >= 3 or "目录" in compact_head[:30]:
+            continue
+
+        blocks = pdata.get("blocks") or []
+        heading_events: list[tuple[float, str]] = []
+        for blk in blocks:
+            btext = str(blk.get("text") or "")
+            for line in btext.splitlines():
+                sec = _classify_statement_heading(line)
+                if sec is not None:
+                    y0 = float(blk["bbox"][1]) if isinstance(blk.get("bbox"), (list, tuple)) and len(blk["bbox"]) == 4 else 0.0
+                    heading_events.append((y0, sec))
+        if not heading_events:
+            for line in page_text.splitlines():
+                sec = _classify_statement_heading(line)
+                if sec is not None:
+                    heading_events.append((0.0, sec))
+        heading_events.sort(key=lambda item: item[0])
+
+        tables = pdata.get("tables") or []
+        indexed_tables = sorted(
+            enumerate(tables),
+            key=lambda item: _normalize_bbox(item[1].get("bbox"))[1],
+        )
+
+        event_cursor = 0
+        for t_idx, table in indexed_tables:
+            table_bbox = _normalize_bbox(table.get("bbox"))
+            t_y0 = table_bbox[1]
+            while event_cursor < len(heading_events) and heading_events[event_cursor][0] <= t_y0 + 10.0:
+                new_sec = heading_events[event_cursor][1]
+                if new_sec != active_section:
+                    active_section = new_sec
+                    section_basis = None
+                event_cursor += 1
+
+            cells = table.get("cells") or []
+            if len(cells) < 2:
+                continue
+            headers = [_compact_cell(c) for c in cells[0]]
+            header_joined = " ".join(headers)
+            if _QUARTER_HEADER_RE.search(header_joined):
+                continue
+
+            # Heuristic recognition for standalone tables without preceding heading blocks (e.g., compact test fixtures)
+            effective_section = active_section
+            if effective_section == "other":
+                if any("归属于上市公司股东的净利润" in _compact_cell(r[0]) for r in cells[1:8] if r) and any(
+                    k in header_joined for k in ("20", "本报告期", "年初至", "主要会计数据")
+                ):
+                    effective_section = "summary"
+
+            if effective_section not in {"summary", "consolidated_income", "consolidated_cashflow"}:
+                continue
+
+            table_basis = inspect_accounting_basis(
+                page_text,
+                headers,
+                title=identity.title,
+                report_period=identity.report_period,
+                document_declares_rmb=document_declares_rmb,
+                inherited_basis=section_basis,
+            )
+            if table_basis.unit_scale != "unknown":
+                section_basis = table_basis
+
+            # Determine if row 0 is a header or already data (continuation page table)
+            row0_is_header = any(
+                k in header_joined for k in ("项目", "主要会计数据", "20", "年度", "本报告期", "本期", "年初至")
+            )
+            start_row = 1 if row0_is_header else 0
+            eff_headers = headers if row0_is_header else []
+            cell_bboxes = table.get("cell_bboxes") or []
+            table_id = str(table.get("table_id") or f"p{page_no}-t{t_idx + 1}")
+            engine: Any = table.get("parser_engine") or "pdfplumber"
+
+            for r_idx, row in enumerate(cells[start_row:], start=start_row):
+                if not row:
+                    continue
+                row_label = next((_clean_cell(c) for c in row[:3] if _clean_cell(c) and not _MONETARY_CELL_RE.fullmatch(_clean_cell(c))), "")
+                if not row_label:
+                    continue
+                matched = _match_headline_metric_key(row_label, effective_section)
+                if matched is None:
+                    continue
+                metric_key, priority = matched
+                if metric_key in best_by_metric and best_by_metric[metric_key][0] >= priority:
+                    continue
+
+                picked = _pick_current_period_cell(row, eff_headers, report_period=identity.report_period)
+                if picked is None:
+                    continue
+                c_idx, raw_val = picked
+
+                # Resolve unit scale: inline row unit takes precedence over table/inherited basis
+                row_basis = table_basis
+                inline_unit = _INLINE_ROW_UNIT_RE.search(_compact_cell(row_label))
+                if inline_unit:
+                    u_scale: Any = inline_unit.group(1)
+                    cleaned_issues = tuple(
+                        iss for iss in table_basis.issues
+                        if "金额单位" not in iss and "合并与母公司" not in iss and "合并或母公司" not in iss
+                    )
+                    row_basis = table_basis.model_copy(update={
+                        "currency": "CNY",
+                        "unit_scale": u_scale,
+                        "entity_scope": "consolidated",
+                        "issues": cleaned_issues,
+                        "verified": table_basis.period_basis != "unknown" and not cleaned_issues,
+                    })
+                elif row_basis.entity_scope != "consolidated":
+                    cleaned_issues = tuple(
+                        iss for iss in row_basis.issues
+                        if "合并与母公司" not in iss and "合并或母公司" not in iss
+                    )
+                    row_basis = row_basis.model_copy(update={
+                        "entity_scope": "consolidated",
+                        "issues": cleaned_issues,
+                        "verified": (
+                            row_basis.currency == "CNY"
+                            and row_basis.unit_scale != "unknown"
+                            and row_basis.period_basis != "unknown"
+                            and not cleaned_issues
+                        ),
+                    })
+
+                cell_bbox = table_bbox
+                if r_idx < len(cell_bboxes) and c_idx < len(cell_bboxes[r_idx]) and cell_bboxes[r_idx][c_idx]:
+                    cell_bbox = _normalize_bbox(cell_bboxes[r_idx][c_idx], table_bbox)
+
+                metric_title = _HEADLINE_METRIC_TITLES[metric_key]
+                col_hdr = eff_headers[c_idx] if c_idx < len(eff_headers) and eff_headers[c_idx] else (
+                    identity.report_period or "本期"
+                )
+                unit_suffix = f"（单位：{row_basis.unit_scale}）" if row_basis.unit_scale != "unknown" else ""
+                anchor = make_table_anchor(
+                    identity,
+                    label=f"看核心财务指标 · {metric_title}",
+                    table_coord=TableCoordinate(
+                        physical_page=page_no,
+                        table_index=t_idx,
+                        table_id=table_id,
+                        row=r_idx,
+                        col=c_idx,
+                        bbox=cell_bbox,
+                        row_label=metric_title,
+                        column_header=col_hdr,
+                    ),
+                    exact_text=f"{metric_title}：{raw_val}{unit_suffix}",
+                    anchor_kind="table_cell",
+                    basis=row_basis,
+                    parser_engine=engine,
+                )
+                best_by_metric[metric_key] = (priority, anchor, row_basis)
+
+        # Apply any trailing heading events at bottom of page (heading before page-break table!)
+        while event_cursor < len(heading_events):
+            new_sec = heading_events[event_cursor][1]
+            if new_sec != active_section:
+                active_section = new_sec
+                section_basis = None
+            event_cursor += 1
+
+    ordered_keys = (
+        "revenue",
+        "cost_of_sales",
+        "parent_profit",
+        "parent_profit_ex_nonrecurring",
+        "operating_cash_flow",
+        "capex",
+    )
+    anchors = [best_by_metric[k][1] for k in ordered_keys if k in best_by_metric]
+    bases = [best_by_metric[k][2] for k in ordered_keys if k in best_by_metric]
+    return anchors, bases
+
+
 def _match_block_bbox(snippet: str, blocks: Sequence[dict[str, Any]]) -> BBox | None:
     compact_snippet = "".join(snippet.split())[:30]
     if not compact_snippet:
@@ -784,6 +1220,32 @@ def _match_block_bbox(snippet: str, blocks: Sequence[dict[str, Any]]) -> BBox | 
             if block.get("bbox"):
                 return _normalize_bbox(block["bbox"])
     return None
+
+
+def _bbox_inside_any_table(bbox: BBox | None, tables: Sequence[dict[str, Any]]) -> bool:
+    if bbox is None or not tables:
+        return False
+    cx = (bbox[0] + bbox[2]) / 2.0
+    cy = (bbox[1] + bbox[3]) / 2.0
+    for tbl in tables:
+        tb = _normalize_bbox(tbl.get("bbox"))
+        if tb == (0.0, 0.0, 1.0, 1.0):
+            continue
+        if tb[0] - 2.0 <= cx <= tb[2] + 2.0 and tb[1] - 2.0 <= cy <= tb[3] + 2.0:
+            return True
+    return False
+
+
+def _looks_like_flattened_table_prose(sent: str) -> bool:
+    """Detect flattened multi-column table rows masquerading as prose."""
+    if _QUOTE_BOILERPLATE_RE.search(sent):
+        return True
+    if len(_RAW_ACCOUNTING_NUM_RE.findall(sent)) >= 2:
+        return True
+    tokens = sent.split()
+    if len(tokens) >= 10 and (sum(len(t) for t in tokens) / len(tokens)) < 10.0:
+        return True
+    return False
 
 
 def locate_management_explanations(
@@ -807,15 +1269,22 @@ def locate_management_explanations(
     for page in document.pages:
         if not page.text.strip():
             continue
-        blocks = (pages_data or {}).get(page.number, {}).get("blocks") or []
+        page_rec = (pages_data or {}).get(page.number, {})
+        blocks = page_rec.get("blocks") or []
+        tables = page_rec.get("tables") or []
         for raw_sent in _SENTENCE_SPLIT_RE.findall(page.text):
             sent = raw_sent.strip()
             if len(sent) < 12 or len(sent) > 360:
                 continue
             if _COVER_NOISE_RE.search(sent):
                 continue
-            # Skip numeric-dense table rows that happen to contain financial keywords
+            # Skip numeric-dense or flattened multi-column table rows
             if sum(ch.isdigit() for ch in sent) / len(sent) > 0.25:
+                continue
+            if _looks_like_flattened_table_prose(sent):
+                continue
+            bbox = _match_block_bbox(sent, blocks)
+            if _bbox_inside_any_table(bbox, tables):
                 continue
             score = 0
             if keywords:
@@ -828,7 +1297,10 @@ def locate_management_explanations(
             if re.search(r"主要系|主要是|变动原因|原因如下|管理层|报告期内|预计|有望", sent):
                 score += 4
             if score > 0:
-                scored.append((score, page.number, sent, _match_block_bbox(sent, blocks)))
+                # Prefer Section-3 MD&A pages over deep financial-statement footnotes in long annual reports
+                if not is_report and len(document.pages) >= 60 and page.number <= max(45, len(document.pages) // 3):
+                    score += 3
+                scored.append((score, page.number, sent, bbox))
 
     scored.sort(key=lambda item: (-item[0], item[1]))
     anchors: list[ClickableEvidenceAnchor] = []
@@ -949,6 +1421,9 @@ def build_evidence_bundle_from_reading(
             detail="本次未启用 Docling 补识别，困难页已保留标记。",
         )
 
+    headline_anchors, headline_basis = locate_headline_financial_metrics(
+        identity, pages_data, document_declares_rmb=declares_rmb
+    )
     segment_anchors, seg_basis = locate_segment_margin_tables(
         identity, pages_data, document_declares_rmb=declares_rmb
     )
@@ -958,8 +1433,8 @@ def build_evidence_bundle_from_reading(
         pages_data=pages_data,
         stock_code=stock_code,
     )
-    all_anchors = tuple([*segment_anchors, *explanation_anchors])
-    all_basis = tuple([*basis_checks, *seg_basis])
+    all_anchors = tuple([*headline_anchors, *segment_anchors, *explanation_anchors])
+    all_basis = tuple([*basis_checks, *headline_basis, *seg_basis])
 
     bundle = DocumentEvidenceBundle(
         original=identity,

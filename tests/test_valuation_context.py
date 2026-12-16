@@ -423,3 +423,88 @@ def test_valuation_ui_exports_and_pipeline_wiring():
     assert pipe_snap.get("valuation_context")
     assert pipe_snap["valuation_context"]["data_status"] == "complete"
     assert pipe_snap["valuation_context"]["return_decomposition"]["metric_used"] == "pe_ttm"
+
+
+def test_debug_regressions_markers_shares_precedence_and_stale_equity():
+    """Guard real-data debug fixes: no pre-window marker pileup, PIT shares > latest_approx, stale equity & period-end balance filter."""
+    from viewpoint_archive.two_year_financial_review import PeriodFinancialSnapshot
+    from viewpoint_archive.valuation_context import (
+        compute_multiple_stats,
+        pit_financials_from_periods,
+    )
+
+    # 1. Pre-window filing (published 2024-03-28 before market window 2025-01-02) is visible for PIT TTM,
+    #    but must NOT be stamped as a FilingDisclosureMarker on 2025-01-02!
+    fins = [
+        PointInTimeFinancialRecord(
+            period="2023FY",
+            published_at="2024-03-28",
+            revenue_cny=Decimal("10000000000"),
+            parent_profit_cny=Decimal("1000000000"),
+            shareholders_equity_cny=Decimal("8000000000"),
+            total_shares=Decimal("800000000"),  # historical shares before a later share issuance
+        ),
+        PointInTimeFinancialRecord(
+            period="2025FY",
+            published_at="2026-03-26",
+            revenue_cny=Decimal("14000000000"),
+            parent_profit_cny=Decimal("1400000000"),
+            shareholders_equity_cny=None,  # missing equity in 2025FY -> >1yr gap from 2023FY!
+            total_shares=Decimal("1000000000"),
+        ),
+    ]
+    mkts = [
+        DailyMarketPoint(
+            trade_date="2025-01-02",
+            close_price=Decimal("25.00"),
+            total_shares=Decimal("1000000000"),
+            shares_basis="latest_approx",
+        ),
+        DailyMarketPoint(
+            trade_date="2026-03-26",
+            close_price=Decimal("35.00"),
+            total_shares=Decimal("1000000000"),
+            shares_basis="latest_approx",
+        ),
+    ]
+    series, markers, _ = compute_pit_valuation_series(mkts, fins)
+    # Only 2025FY was disclosed within [2025-01-02, 2026-03-26]
+    assert [m.period for m in markers] == ["2025FY"]
+    assert series[0].filing_event_label == ""
+    assert series[1].filing_event_label == "2025年报披露"
+
+    # On 2025-01-02, PIT filing shares (800M) must override latest_approx (1000M): MC = 25 * 800M = 20B -> PE = 20.00x
+    assert series[0].total_shares == Decimal("800000000")
+    assert series[0].pe_ttm == Decimal("20.00")
+    assert series[0].pb == Decimal("2.50")
+
+    # On 2026-03-26, 2023FY equity is 2 years stale relative to 2025FY -> PB must be None (no stale distortion!)
+    assert series[1].pb is None
+    stats = {s.metric: s for s in compute_multiple_stats(series)}
+    assert stats["pb"].latest is None
+    assert stats["pb"].current_percentile is None
+
+    # 2. pit_financials_from_periods must filter balance-sheet values by period end (never grab opening balance)
+    snap_bs = {
+        "financial_result": {
+            "reports": [
+                {
+                    "document_id": "d1",
+                    "filing_id": "000988-2025FY",
+                    "dimensions": {
+                        "values": [
+                            # Prior-year opening balance listed FIRST!
+                            {"scope": "consolidated", "metric": "parent_equity", "amount_cny": "9000000000", "end": "2024-12-31"},
+                            {"scope": "consolidated", "metric": "parent_equity", "amount_cny": "12000000000", "end": "2025-12-31"},
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    pit_recs = pit_financials_from_periods(
+        [PeriodFinancialSnapshot(period="2025FY", published_at="2026-03-26", document_id="d1")],
+        snapshot=snap_bs,
+    )
+    assert pit_recs[0].shareholders_equity_cny == Decimal("12000000000")
+

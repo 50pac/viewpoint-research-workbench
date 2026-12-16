@@ -270,10 +270,10 @@ def _html_valuation_context(valuation, *, compact=False):
         for s in stats:
             out.append(
                 '<tr><td><strong>' + _h(s.get("metric_label")) + '</strong></td>'
-                '<td>' + _h(s.get("latest")) + 'x</td>'
+                '<td>' + (_h(s.get("latest")) + 'x' if s.get("latest") is not None else '-') + '</td>'
                 '<td>' + _h(s.get("p25")) + 'x / ' + _h(s.get("median")) + 'x / ' + _h(s.get("p75")) + 'x</td>'
                 '<td>' + _h(s.get("min_val")) + 'x–' + _h(s.get("max_val")) + 'x</td>'
-                '<td>' + _h(s.get("current_percentile")) + '% · ' + _h(s.get("band_label")) + '</td></tr>'
+                '<td>' + ((_h(s.get("current_percentile")) + '% · ') if s.get("current_percentile") is not None else '') + _h(s.get("band_label")) + '</td></tr>'
             )
         out.append('</tbody></table>')
     if decomp.get("summary"):
@@ -488,10 +488,10 @@ def _docx_valuation_context(valuation, *, compact=False):
             ["估值倍数", "当前值", "P25 / 中位数 / P75", "区间极值", "两年分位"],
             [[
                 _text(s.get("metric_label")),
-                f"{_text(s.get('latest'))}x",
+                f"{_text(s.get('latest'))}x" if s.get("latest") is not None else "-",
                 f"{_text(s.get('p25'))}x / {_text(s.get('median'))}x / {_text(s.get('p75'))}x",
                 f"{_text(s.get('min_val'))}x–{_text(s.get('max_val'))}x",
-                f"{_text(s.get('current_percentile'))}% · {_text(s.get('band_label'))}",
+                (f"{_text(s.get('current_percentile'))}% · " if s.get("current_percentile") is not None else "") + _text(s.get("band_label")),
             ] for s in stats],
             [1600, 1200, 2560, 1950, 2550],
         ))

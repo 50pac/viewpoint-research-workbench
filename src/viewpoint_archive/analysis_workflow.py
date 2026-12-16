@@ -1440,6 +1440,12 @@ def attach_modern_research_layers(
                     else bs.operating_cash_flow_cny
                 ),
                 "capex_cny": prev.capex_cny if prev.capex_cny is not None else bs.capex_cny,
+                "shareholders_equity_cny": (
+                    prev.shareholders_equity_cny
+                    if prev.shareholders_equity_cny is not None
+                    else bs.shareholders_equity_cny
+                ),
+                "total_shares": prev.total_shares if prev.total_shares is not None else bs.total_shares,
                 "gross_margin_pct": prev.gross_margin_pct if prev.gross_margin_pct is not None else bs.gross_margin_pct,
                 "segments": prev.segments or bs.segments,
                 "management_quotes": prev.management_quotes or bs.management_quotes,

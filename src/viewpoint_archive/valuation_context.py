@@ -27,6 +27,7 @@ import io
 import json
 import math
 import re
+import time
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -169,6 +170,7 @@ class DailyMarketPoint(Record):
     net_debt_cny: Decimal | None = None
     source: str = ""
     price_basis: Literal["unadjusted", "adjusted", "unknown"] = "unadjusted"
+    shares_basis: Literal["point_in_time", "latest_approx", "unknown"] = "point_in_time"
 
 
 class PointInTimeFinancialRecord(Record):
@@ -427,9 +429,18 @@ def _pit_ttm_flow(
 def _pit_latest_stock(
     visible: Sequence[PointInTimeFinancialRecord],
     field: str,
+    *,
+    max_year_gap: int | None = None,
 ) -> Decimal | None:
     ordered = sorted(visible, key=lambda r: _period_sort_key(r.period), reverse=True)
+    if not ordered:
+        return None
+    latest_year = _period_sort_key(ordered[0].period)[0]
     for rec in ordered:
+        if max_year_gap is not None:
+            rec_year = _period_sort_key(rec.period)[0]
+            if latest_year > 0 and rec_year > 0 and (latest_year - rec_year) > max_year_gap:
+                break
         val = getattr(rec, field, None)
         if val is not None:
             return val
@@ -457,11 +468,14 @@ def compute_pit_valuation_series(
     if not valid_fin:
         notes.append("缺少带明确披露日的财报数据，当前仅保留价格序列，无法计算时点估值倍数。")
 
-    # Map each filing publication date to the first trading day >= published_at inside market window
+    # Map each filing disclosed WITHIN the chart window to the first trading day >= published_at
     trade_dates = [p.trade_date for p in ordered_market]
+    window_first_td, window_last_td = trade_dates[0], trade_dates[-1]
     event_by_trade_date: dict[str, list[PointInTimeFinancialRecord]] = {}
     marker_targets: list[tuple[PointInTimeFinancialRecord, str]] = []
     for fin in valid_fin:
+        if fin.published_at < window_first_td or fin.published_at > window_last_td:
+            continue
         matched = next((td for td in trade_dates if td >= fin.published_at), None)
         if matched is not None:
             event_by_trade_date.setdefault(matched, []).append(fin)
@@ -479,7 +493,11 @@ def compute_pit_valuation_series(
         if visible:
             visible_period = max(visible, key=lambda r: _period_sort_key(r.period)).period
 
-        pit_shares = pt.total_shares if pt.total_shares is not None else _pit_latest_stock(visible, "total_shares")
+        filing_shares = _pit_latest_stock(visible, "total_shares")
+        if pt.shares_basis == "latest_approx":
+            pit_shares = filing_shares if filing_shares is not None else pt.total_shares
+        else:
+            pit_shares = pt.total_shares if pt.total_shares is not None else filing_shares
         mc = pt.market_cap_cny
         if mc is None and pit_shares is not None and pit_shares > 0:
             mc = _q2(pt.close_price * pit_shares)
@@ -492,9 +510,9 @@ def compute_pit_valuation_series(
         ttm_ocf, _ = _pit_ttm_flow(visible, "operating_cash_flow_cny")
         ttm_capex, _ = _pit_ttm_flow(visible, "capex_cny")
         ttm_ebitda, _ = _pit_ttm_flow(visible, "ebitda_cny")
-        equity = _pit_latest_stock(visible, "shareholders_equity_cny")
-        total_debt = _pit_latest_stock(visible, "total_debt_cny")
-        cash = _pit_latest_stock(visible, "cash_and_equivalents_cny")
+        equity = _pit_latest_stock(visible, "shareholders_equity_cny", max_year_gap=1)
+        total_debt = _pit_latest_stock(visible, "total_debt_cny", max_year_gap=1)
+        cash = _pit_latest_stock(visible, "cash_and_equivalents_cny", max_year_gap=1)
 
         pe_ttm: Decimal | None = None
         pe_ex_ttm: Decimal | None = None
@@ -582,14 +600,15 @@ def compute_multiple_stats(series: Sequence[ValuationHistoryPoint]) -> list[Mult
         if not vals:
             continue
         ordered = sorted(vals)
-        latest = vals[-1]
-        pct = _rank_percentile(ordered, latest)
+        latest_raw = getattr(series[-1], metric, None) if series else None
+        latest = latest_raw if (latest_raw is not None and latest_raw > 0) else None
+        pct = _rank_percentile(ordered, latest) if latest is not None else None
         mean_val = _q2(sum(ordered, Decimal("0")) / Decimal(len(ordered)))
         stats.append(MultipleDistributionStats(
             metric=metric,  # type: ignore[arg-type]
             metric_label=MULTIPLE_LABELS[metric],  # type: ignore[index]
             sample_days=len(ordered),
-            latest=_q2(latest),
+            latest=_q2(latest) if latest is not None else None,
             min_val=_q2(ordered[0]),
             p25=_percentile_linear(ordered, 25.0),
             median=_percentile_linear(ordered, 50.0),
@@ -1032,6 +1051,63 @@ def _eastmoney_secid(stock_code: str) -> str:
     return f"0.{code}"
 
 
+def _eastmoney_get_json(
+    url: str,
+    params: dict[str, Any],
+    *,
+    timeout: float = 15.0,
+    retries: int = 2,
+) -> dict[str, Any]:
+    """GET JSON from Eastmoney with short retry backoff."""
+    import httpx
+
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://quote.eastmoney.com/",
+    }
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True) as client:
+                resp = client.get(url, params=params)
+                resp.raise_for_status()
+                return resp.json()
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(0.35 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _eastmoney_batch_quotes(
+    secids: Sequence[str],
+    *,
+    timeout: float = 12.0,
+) -> dict[str, dict[str, Any]]:
+    """Fetch batch cross-sectional snapshots in one call via Eastmoney ulist.np/get (fltt=2)."""
+    clean_secids = [s for s in dict.fromkeys(secids) if s]
+    if not clean_secids:
+        return {}
+    payload = _eastmoney_get_json(
+        "https://push2.eastmoney.com/api/qt/ulist.np/get",
+        {
+            "fltt": "2",
+            "secids": ",".join(clean_secids),
+            # f12=code, f14=name, f20=market_cap, f23=PB, f37=ROE(%), f38=total_shares,
+            # f41=RevYoY(%), f46=ProfitYoY(%), f49=GrossMargin(%), f115=PE(TTM)
+            "fields": "f2,f12,f14,f20,f23,f37,f38,f41,f46,f49,f115",
+        },
+        timeout=timeout,
+    )
+    diff = ((payload or {}).get("data") or {}).get("diff") or []
+    by_code: dict[str, dict[str, Any]] = {}
+    for item in diff:
+        if isinstance(item, dict) and item.get("f12"):
+            by_code[str(item["f12"]).strip()] = item
+    return by_code
+
+
 def fetch_eastmoney_market_history(
     stock_code: str,
     start_date: date,
@@ -1048,64 +1124,56 @@ def fetch_eastmoney_market_history(
     secid = _eastmoney_secid(stock_code)
     if not secid:
         return [], ["缺少有效六位 A 股代码，跳过联网行情获取。"]
+    code = secid.split(".")[-1]
 
     warnings: list[str] = []
     cache_key = hashlib.sha256(
-        f"em-kline-v1|{secid}|{start_date.isoformat()}|{end_date.isoformat()}".encode("utf-8")
+        f"em-kline-v2|{secid}|{start_date.isoformat()}|{end_date.isoformat()}".encode("utf-8")
     ).hexdigest()[:20]
     cache_file = (Path(cache_dir) / f"kline_{cache_key}.json") if cache_dir else None
 
     kline_data: dict[str, Any] | None = None
-    quote_data: dict[str, Any] | None = None
+    quote_row: dict[str, Any] | None = None
     if cache_file is not None and cache_file.is_file():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             if isinstance(cached, dict):
                 kline_data = cached.get("kline")
-                quote_data = cached.get("quote")
+                quote_row = cached.get("quote_row")
         except Exception:
             kline_data = None
 
     if kline_data is None:
         try:
-            import httpx
-
-            headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
-            with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True) as client:
-                r1 = client.get(
-                    "https://push2his.eastmoney.com/api/qt/stock/kline/get",
-                    params={
-                        "secid": secid,
-                        "klt": "101",  # daily
-                        "fqt": "0",    # unadjusted close (未复权)
-                        "beg": start_date.strftime("%Y%m%d"),
-                        "end": end_date.strftime("%Y%m%d"),
-                        "fields1": "f1,f2,f3,f4,f5,f6",
-                        "fields2": "f51,f52,f53,f54,f55,f56",
-                    },
-                )
-                r1.raise_for_status()
-                kline_data = r1.json()
-                try:
-                    r2 = client.get(
-                        "https://push2.eastmoney.com/api/qt/stock/get",
-                        params={"secid": secid, "fields": "f57,f58,f84,f116,f162,f167"},
-                    )
-                    if r2.status_code == 200:
-                        quote_data = r2.json()
-                except Exception:
-                    quote_data = None
+            kline_data = _eastmoney_get_json(
+                "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+                {
+                    "secid": secid,
+                    "klt": "101",  # daily
+                    "fqt": "0",    # unadjusted close (未复权)
+                    "beg": start_date.strftime("%Y%m%d"),
+                    "end": end_date.strftime("%Y%m%d"),
+                    "fields1": "f1,f2,f3,f4,f5,f6",
+                    "fields2": "f51,f52,f53,f54,f55,f56",
+                },
+                timeout=timeout,
+            )
+            try:
+                batch = _eastmoney_batch_quotes([secid], timeout=min(timeout, 10.0))
+                quote_row = batch.get(code)
+            except Exception:
+                quote_row = None
             if cache_file is not None and isinstance(kline_data, dict):
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
                 cache_file.write_text(
-                    json.dumps({"kline": kline_data, "quote": quote_data}, ensure_ascii=False),
+                    json.dumps({"kline": kline_data, "quote_row": quote_row}, ensure_ascii=False),
                     encoding="utf-8",
                 )
         except Exception as exc:
             return [], [f"东方财富历史行情暂不可达（{type(exc).__name__}），可上传本地行情 CSV 后生成估值曲线。"]
 
     raw_klines = ((kline_data or {}).get("data") or {}).get("klines") or []
-    quote_shares = _dec(((quote_data or {}).get("data") or {}).get("f84"))
+    quote_shares = _dec((quote_row or {}).get("f38"))
     if quote_shares is not None:
         warnings.append(
             "东方财富接口仅提供当前最新总股本（未含历史逐日股本变动）；"
@@ -1127,6 +1195,7 @@ def fetch_eastmoney_market_history(
             total_shares=quote_shares,
             source="东方财富公开日行情（未复权收盘价）",
             price_basis="unadjusted",
+            shares_basis="latest_approx" if quote_shares is not None else "unknown",
         ))
     if not points:
         warnings.append("东方财富返回的历史日行情为空，请检查证券代码与日期窗口。")
@@ -1139,51 +1208,59 @@ def fetch_eastmoney_peer_snapshots(
     cache_dir: Path | None = None,
     timeout: float = 12.0,
 ) -> tuple[list[PeerValuationSnapshot], list[str]]:
-    """Fetch cross-sectional peer valuation metrics (PE-TTM, PB, Market Cap, ROE, GM) from Eastmoney."""
+    """Fetch cross-sectional peer valuation metrics (PE-TTM, PB, ROE, Growth, GM) in one batch call."""
     results: list[PeerValuationSnapshot] = []
     warnings: list[str] = []
     today_str = date.today().isoformat()
+    secid_by_code: dict[str, str] = {}
     for raw_code in peer_codes:
         secid = _eastmoney_secid(raw_code)
-        code = secid.split(".")[-1] if secid else ""
-        if not secid:
-            continue
-        cache_file = (Path(cache_dir) / f"peer_{code}_{today_str}.json") if cache_dir else None
-        payload: dict[str, Any] | None = None
+        if secid:
+            secid_by_code[secid.split(".")[-1]] = secid
+    if not secid_by_code:
+        return [], []
+
+    rows_by_code: dict[str, dict[str, Any]] = {}
+    missing_secids: list[str] = []
+    for code, secid in secid_by_code.items():
+        cache_file = (Path(cache_dir) / f"peer_v3_{code}_{today_str}.json") if cache_dir else None
         if cache_file is not None and cache_file.is_file():
             try:
-                payload = json.loads(cache_file.read_text(encoding="utf-8"))
+                loaded = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    rows_by_code[code] = loaded
+                    continue
             except Exception:
-                payload = None
-        if payload is None:
-            try:
-                import httpx
+                pass
+        missing_secids.append(secid)
 
-                headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
-                with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True) as client:
-                    resp = client.get(
-                        "https://push2.eastmoney.com/api/qt/stock/get",
-                        params={"secid": secid, "fields": "f57,f58,f116,f162,f167,f183,f184,f186,f187,f37"},
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                if cache_file is not None:
-                    cache_file.parent.mkdir(parents=True, exist_ok=True)
-                    cache_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            except Exception as exc:
-                warnings.append(f"可比公司 {code} 估值快照获取失败（{type(exc).__name__}）。")
-                continue
+    if missing_secids:
+        try:
+            fetched = _eastmoney_batch_quotes(missing_secids, timeout=timeout)
+            for code, row in fetched.items():
+                rows_by_code[code] = row
+                if cache_dir is not None:
+                    cf = Path(cache_dir) / f"peer_v3_{code}_{today_str}.json"
+                    cf.parent.mkdir(parents=True, exist_ok=True)
+                    cf.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            warnings.append(f"东方财富可比公司批量估值快照获取失败（{type(exc).__name__}）。")
 
-        data = (payload or {}).get("data") or {}
-        name = str(data.get("f58") or code).strip()
-        mc = _dec(data.get("f116"))
-        # Eastmoney push2 returns PE(f162) & PB(f167) scaled by 100
-        raw_pe = _dec(data.get("f162"))
-        raw_pb = _dec(data.get("f167"))
-        pe = _q2(raw_pe / Decimal("100")) if (raw_pe is not None and raw_pe > 0) else None
-        pb = _q2(raw_pb / Decimal("100")) if (raw_pb is not None and raw_pb > 0) else None
-        rev_g = _dec(data.get("f184"))
-        gm = _dec(data.get("f186"))
+    for code in secid_by_code:
+        data = rows_by_code.get(code)
+        if not data:
+            if not warnings:
+                warnings.append(f"未获取到可比公司 {code} 的公开估值快照。")
+            continue
+        name = str(data.get("f14") or code).strip()
+        mc = _dec(data.get("f20"))
+        raw_pe = _dec(data.get("f115"))
+        raw_pb = _dec(data.get("f23"))
+        pe = _q2(raw_pe) if (raw_pe is not None and raw_pe > 0) else None
+        pb = _q2(raw_pb) if (raw_pb is not None and raw_pb > 0) else None
+        rev_g = _dec(data.get("f41"))
+        prof_g = _dec(data.get("f46"))
+        gm = _dec(data.get("f49"))
         roe = _dec(data.get("f37"))
         results.append(PeerValuationSnapshot(
             company=name,
@@ -1193,6 +1270,7 @@ def fetch_eastmoney_peer_snapshots(
             pe_ttm=pe,
             pb=pb,
             revenue_growth_pct=_q2(rev_g) if rev_g is not None else None,
+            profit_growth_pct=_q2(prof_g) if prof_g is not None else None,
             gross_margin_pct=_q2(gm) if gm is not None else None,
             roe_pct=_q2(roe) if roe is not None else None,
             source="东方财富公开估值快照",
@@ -1217,14 +1295,24 @@ def pit_financials_from_periods(
         if not isinstance(row, dict):
             continue
         filing_id = str(row.get("filing_id") or "")
-        m = re.search(r"(20\d{2}(?:FY|H1|Q1|Q3))", filing_id)
+        m = re.search(r"(20\d{2})(FY|H1|Q1|Q3)", filing_id)
         if not m:
             continue
-        per = m.group(1)
+        year_str, kind_str = m.group(1), m.group(2)
+        per = f"{year_str}{kind_str}"
+        expected_end = {
+            "Q1": f"{year_str}-03-31",
+            "H1": f"{year_str}-06-30",
+            "Q3": f"{year_str}-09-30",
+            "FY": f"{year_str}-12-31",
+        }[kind_str]
         bucket = bs_by_period.setdefault(per, {})
         dims = row.get("dimensions") or {}
         for val in dims.get("values") or []:
             if not isinstance(val, dict) or val.get("scope") != "consolidated":
+                continue
+            val_end = str(val.get("end") or "").strip()
+            if val_end and val_end != expected_end:
                 continue
             metric = str(val.get("metric") or "")
             amt = _dec(val.get("amount_cny"))
@@ -1241,7 +1329,7 @@ def pit_financials_from_periods(
         if not pub:
             continue
         bs = bs_by_period.get(ps.period, {})
-        equity = bs.get("parent_equity") or bs.get("total_equity")
+        equity = ps.shareholders_equity_cny or bs.get("parent_equity") or bs.get("total_equity")
         cash = bs.get("cash") or bs.get("cash_equivalents")
         debt_parts = [bs[k] for k in _DEBT_METRICS if k in bs]
         total_debt = sum(debt_parts, Decimal("0")) if debt_parts else None
@@ -1263,6 +1351,7 @@ def pit_financials_from_periods(
             shareholders_equity_cny=equity,
             total_debt_cny=total_debt,
             cash_and_equivalents_cny=cash,
+            total_shares=ps.total_shares,
             gross_margin_pct=ps.gross_margin_pct,
             evidence_label=ev_label,
             click_target=ev_target,
@@ -1392,10 +1481,18 @@ def build_deterministic_valuation_context(
         )
     else:
         data_status = "complete" if (decomp is not None and peer_comp is not None) else "partial"
-        pe_stat = next((s for s in stats if s.metric == "pe_ttm"), stats[0])
+        pe_stat = next((s for s in stats if s.metric == "pe_ttm" and s.latest is not None), None) or next(
+            (s for s in stats if s.latest is not None), stats[0]
+        )
+        latest_str = f"{pe_stat.latest}x" if pe_stat.latest is not None else "待补充"
+        pct_str = (
+            f"近两年 {pe_stat.current_percentile}% 分位，处于{pe_stat.band_label}"
+            if pe_stat.current_percentile is not None
+            else pe_stat.band_label
+        )
         headline_parts = [
-            f"截至 {latest.trade_date if latest else eff_end}，{company}{pe_stat.metric_label}为 {pe_stat.latest}x"
-            f"（近两年 {pe_stat.current_percentile}% 分位，处于{pe_stat.band_label}）"
+            f"截至 {latest.trade_date if latest else eff_end}，{company}{pe_stat.metric_label}为 {latest_str}"
+            f"（{pct_str}）"
         ]
         if decomp is not None:
             headline_parts.append(
@@ -1545,11 +1642,16 @@ def build_valuation_context_from_snapshot(
     market_points: Sequence[DailyMarketPoint] = (),
     peers: Sequence[PeerValuationSnapshot] = (),
     periods: Sequence[PeriodFinancialSnapshot] | None = None,
+    archive: Any = None,
+    documents: dict[str, Any] | None = None,
     fetch_online_market: bool = False,
     cache_dir: Path | None = None,
 ) -> ValuationContextReport | None:
     """Convenience builder from an archived RunArchive snapshot (0 network calls unless opted in)."""
-    from .two_year_financial_review import period_snapshots_from_financial_result
+    from .two_year_financial_review import (
+        period_snapshot_from_evidence_bundle,
+        period_snapshots_from_financial_result,
+    )
 
     spec = snapshot.get("analysis_spec") or {}
     company_info = spec.get("company") or snapshot.get("company") or {}
@@ -1567,7 +1669,93 @@ def build_valuation_context_from_snapshot(
         else end_d.replace(year=end_d.year - 2, day=28 if (end_d.month, end_d.day) == (2, 29) else end_d.day) + timedelta(days=1)
     )
 
-    used_periods = list(periods) if periods is not None else period_snapshots_from_financial_result(snapshot)
+    if periods is not None:
+        used_periods = list(periods)
+    else:
+        merged_by_period: dict[str, PeriodFinancialSnapshot] = {
+            ps.period: ps for ps in period_snapshots_from_financial_result(snapshot)
+        }
+        # Also enrich from frozen Step-3 reading packets when archive is supplied (supports legacy snapshots)
+        reading_dir = Path(archive.root) / "readings" if archive is not None and hasattr(archive, "root") else None
+        if reading_dir is not None and reading_dir.is_dir():
+            from .pdf_evidence_pipeline import build_evidence_bundle_from_reading
+
+            doc_ids = list(dict.fromkeys([
+                *(spec.get("financial_document_ids") or []),
+                *(spec.get("supporting_document_ids") or []),
+            ]))
+            docs_map = dict(documents or {})
+            if doc_ids and not all(did in docs_map for did in doc_ids) and hasattr(archive, "documents"):
+                try:
+                    for d in archive.documents(ids=doc_ids):
+                        docs_map[d.id] = d
+                except Exception:
+                    pass
+            for did in doc_ids:
+                doc = docs_map.get(did)
+                if doc is None or getattr(doc, "format", "pdf") != "pdf" or doc.meta.kind != "disclosure":
+                    continue
+                receipt = None
+                if hasattr(archive, "reading_record"):
+                    try:
+                        receipt = archive.reading_record(did)
+                    except Exception:
+                        receipt = None
+                elif hasattr(archive, "_db"):
+                    try:
+                        from .pdf_reading import ReadingReceipt
+
+                        with archive._db() as db:
+                            row = db.execute("SELECT value FROM reading_records WHERE document_id=?", (did,)).fetchone()
+                        if row:
+                            receipt = ReadingReceipt.model_validate_json(row[0])
+                    except Exception:
+                        receipt = None
+                if receipt is None:
+                    continue
+                try:
+                    bundle = build_evidence_bundle_from_reading(
+                        doc,
+                        receipt,
+                        reading_dir,
+                        stock_code=stock_code,
+                        use_docling=False,
+                        auto_review=False,
+                        use_review_subagent=False,
+                    )
+                    bs = period_snapshot_from_evidence_bundle(bundle)
+                except Exception:
+                    continue
+                if not bs.period or bs.period == "未知期":
+                    continue
+                prev = merged_by_period.get(bs.period)
+                if prev is None:
+                    merged_by_period[bs.period] = bs
+                else:
+                    merged_by_period[bs.period] = prev.model_copy(update={
+                        "published_at": prev.published_at or bs.published_at,
+                        "revenue_cny": prev.revenue_cny if prev.revenue_cny is not None else bs.revenue_cny,
+                        "parent_profit_cny": prev.parent_profit_cny if prev.parent_profit_cny is not None else bs.parent_profit_cny,
+                        "parent_profit_ex_nonrecurring_cny": (
+                            prev.parent_profit_ex_nonrecurring_cny
+                            if prev.parent_profit_ex_nonrecurring_cny is not None
+                            else bs.parent_profit_ex_nonrecurring_cny
+                        ),
+                        "operating_cash_flow_cny": (
+                            prev.operating_cash_flow_cny
+                            if prev.operating_cash_flow_cny is not None
+                            else bs.operating_cash_flow_cny
+                        ),
+                        "capex_cny": prev.capex_cny if prev.capex_cny is not None else bs.capex_cny,
+                        "shareholders_equity_cny": (
+                            prev.shareholders_equity_cny
+                            if prev.shareholders_equity_cny is not None
+                            else bs.shareholders_equity_cny
+                        ),
+                        "total_shares": prev.total_shares if prev.total_shares is not None else bs.total_shares,
+                        "gross_margin_pct": prev.gross_margin_pct if prev.gross_margin_pct is not None else bs.gross_margin_pct,
+                    })
+        used_periods = list(merged_by_period.values())
     pit_fin = pit_financials_from_periods(used_periods, snapshot=snapshot)
     if not pit_fin and not market_points:
         return None

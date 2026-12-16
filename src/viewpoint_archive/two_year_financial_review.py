@@ -191,6 +191,8 @@ class PeriodFinancialSnapshot(Record):
     parent_profit_ex_nonrecurring_cny: Decimal | None = None
     operating_cash_flow_cny: Decimal | None = None
     capex_cny: Decimal | None = None
+    shareholders_equity_cny: Decimal | None = None
+    total_shares: Decimal | None = None
     gross_margin_pct: Decimal | None = None
     segments: tuple[SegmentMetricPoint, ...] = ()
     management_quotes: tuple[ClickableEvidenceAnchor, ...] = ()
@@ -901,6 +903,8 @@ def period_snapshot_from_evidence_bundle(
         "扣非归母净利润": "parent_profit_ex_nonrecurring",
         "经营活动产生的现金流量净额": "operating_cash_flow",
         "购建长期资产资本开支": "capex",
+        "归属于上市公司股东的所有者权益": "parent_equity",
+        "实收资本（或股本）": "total_shares",
     }
 
     for anchor in bundle.anchors:
@@ -976,6 +980,8 @@ def period_snapshot_from_evidence_bundle(
             else auto_metrics.get("operating_cash_flow")
         ),
         capex_cny=capex_cny if capex_cny is not None else auto_metrics.get("capex"),
+        shareholders_equity_cny=auto_metrics.get("parent_equity"),
+        total_shares=auto_metrics.get("total_shares"),
         gross_margin_pct=eff_gm,
         segments=tuple(seg_points),
         management_quotes=mgmt_quotes,
@@ -1076,6 +1082,7 @@ def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[Per
             parent_profit_ex_nonrecurring_cny=metrics.get("parent_profit_ex_nonrecurring"),
             operating_cash_flow_cny=metrics.get("operating_cash_flow"),
             capex_cny=metrics.get("cash_capex"),
+            shareholders_equity_cny=metrics.get("parent_equity") or metrics.get("total_equity"),
             gross_margin_pct=gm,
             segments=tuple(segments),
         ))

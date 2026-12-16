@@ -94,6 +94,8 @@ _HEADLINE_METRIC_TITLES: dict[str, str] = {
     "parent_profit_ex_nonrecurring": "扣非归母净利润",
     "operating_cash_flow": "经营活动产生的现金流量净额",
     "capex": "购建长期资产资本开支",
+    "parent_equity": "归属于上市公司股东的所有者权益",
+    "total_shares": "实收资本（或股本）",
 }
 
 
@@ -949,10 +951,11 @@ def _classify_statement_heading(text: str) -> str | None:
         return "parent_cashflow"
     if "合并现金流量表" in compact:
         return "consolidated_cashflow"
+    if "合并资产负债表" in compact:
+        return "consolidated_balance"
     if any(
         kw in compact
         for kw in (
-            "合并资产负债表",
             "母公司资产负债表",
             "合并所有者权益变动表",
             "母公司所有者权益变动表",
@@ -989,6 +992,21 @@ def _match_headline_metric_key(raw_label: str, section: str) -> tuple[str, int] 
         return ("operating_cash_flow", 3 if section == "summary" else 2)
     if "购建固定资产" in normalized and ("支付的现金" in normalized or "无形资产和其他长" in normalized) and section == "consolidated_cashflow":
         return ("capex", 3)
+    if (
+        "归属于上市公司股东的所有者权益" in normalized
+        or "归属于上市公司股东的净资产" in normalized
+        or "归属于母公司所有者权益合计" in normalized
+        or "归属于母公司股东权益合计" in normalized
+        or "归属于母公司所有者权益（或股东权益）合计" in normalized
+    ) and section in {"summary", "consolidated_balance"}:
+        return ("parent_equity", 3 if section == "summary" else 2)
+    if (
+        normalized in {"股本", "实收资本", "实收资本（或股本）", "实收资本(或股本)"}
+        and section == "consolidated_balance"
+    ):
+        return ("total_shares", 3)
+    if "公司总股本" in normalized and section == "summary":
+        return ("total_shares", 2)
     return None
 
 
@@ -997,6 +1015,7 @@ def _pick_current_period_cell(
     headers: Sequence[str],
     *,
     report_period: str = "",
+    is_stock: bool = False,
 ) -> tuple[int, str] | None:
     """Pick the current-period numeric cell, safely handling sparse/merged spacer columns & Q3 cumulative columns."""
     label_col = -1
@@ -1013,7 +1032,7 @@ def _pick_current_period_cell(
     period_cols = [
         i for i, h in enumerate(headers)
         if i > label_col and h and "附注" not in h and not any(k in h for k in ("增减", "变动", "同比", "比上年", "比例"))
-        and any(k in h for k in ("20", "本年", "本期", "本报告期", "年初至", "上期", "上年"))
+        and any(k in h for k in ("20", "本年", "本期", "本报告期", "期末", "年初至", "上期", "上年"))
     ]
 
     numeric_cells: list[tuple[int, str]] = []
@@ -1028,6 +1047,10 @@ def _pick_current_period_cell(
         numeric_cells.append((c_idx, val))
     if not numeric_cells:
         return None
+
+    # Balance-sheet stock items (equity, share capital) always sit in the first closing-balance column
+    if is_stock:
+        return numeric_cells[0]
 
     # For Q3 / dual-column summary tables, explicitly prefer cumulative '年初至报告期末' column
     if cum_col is not None and (report_period.endswith("Q3") or any("本报告期" in h for h in headers)):
@@ -1346,7 +1369,7 @@ def locate_headline_financial_metrics(
                 ):
                     effective_section = "summary"
 
-            if effective_section not in {"summary", "consolidated_income", "consolidated_cashflow"}:
+            if effective_section not in {"summary", "consolidated_income", "consolidated_cashflow", "consolidated_balance"}:
                 continue
 
             table_basis = inspect_accounting_basis(
@@ -1396,7 +1419,12 @@ def locate_headline_financial_metrics(
                 if metric_key in best_by_metric and best_by_metric[metric_key][0] >= priority:
                     continue
 
-                picked = _pick_current_period_cell(row, eff_headers, report_period=identity.report_period)
+                picked = _pick_current_period_cell(
+                    row,
+                    eff_headers,
+                    report_period=identity.report_period,
+                    is_stock=metric_key in {"parent_equity", "total_shares"},
+                )
                 if picked is None:
                     continue
                 c_idx, raw_val = picked
@@ -1477,6 +1505,8 @@ def locate_headline_financial_metrics(
         "parent_profit_ex_nonrecurring",
         "operating_cash_flow",
         "capex",
+        "parent_equity",
+        "total_shares",
     )
     anchors = [best_by_metric[k][1] for k in ordered_keys if k in best_by_metric]
     bases = [best_by_metric[k][2] for k in ordered_keys if k in best_by_metric]

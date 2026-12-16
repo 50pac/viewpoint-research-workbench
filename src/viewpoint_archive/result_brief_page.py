@@ -186,7 +186,7 @@ def _show_evidence_preview_panel(targets, snapshot, documents, key, *, archive=N
             st.image(
                 preview["image_bytes"],
                 caption=f"{label}（红框高亮原页坐标）",
-                use_container_width=True,
+                width="stretch",
             )
         else:
             note = "当前未找到本地 PDF 原件，已展示对应页码与核验原文。"
@@ -394,12 +394,12 @@ def _render_sensitivity_table(matrix):
                 row[c_lbl] = str(val)
         rows.append(row)
     st.markdown(f"**{matrix.title}**（单位：{matrix.value_unit}）")
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     if matrix.base_note:
         st.caption(matrix.base_note)
 
 
-def _show_valuation_context(snapshot, key, cache, *, archive=None):
+def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=None):
     from pathlib import Path
 
     from .valuation_context import (
@@ -422,7 +422,9 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
                 valuation = None
         if valuation is None:
             try:
-                valuation = build_valuation_context_from_snapshot(snapshot, fetch_online_market=False)
+                valuation = build_valuation_context_from_snapshot(
+                    snapshot, archive=archive, documents=documents, fetch_online_market=False
+                )
             except Exception:
                 valuation = None
         if valuation is not None and isinstance(cache, dict):
@@ -442,7 +444,12 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
                 if stat.current_percentile is not None
                 else stat.band_label
             )
-            col.metric(stat.metric_label, f"{stat.latest}x", delta=delta, delta_color="off")
+            col.metric(
+                stat.metric_label,
+                f"{stat.latest}x" if stat.latest is not None else "暂缺",
+                delta=delta,
+                delta_color="off",
+            )
 
     if valuation.history_series and valuation.multiple_stats:
         import altair as alt
@@ -494,7 +501,7 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
                     .encode(x="交易日:T", tooltip=["交易日:T", "事件:N"])
                 )
                 layers.append(rules)
-            st.altair_chart(alt.layer(*layers).properties(height=280), use_container_width=True)
+            st.altair_chart(alt.layer(*layers).properties(height=280), width="stretch")
             if valuation.filing_markers:
                 st.caption(
                     "虚线标注财报披露日："
@@ -545,7 +552,7 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
             "ROE": f"{pc.peer_median_roe_pct}%" if pc.peer_median_roe_pct is not None else "-",
             "毛利率": f"{pc.peer_median_gross_margin_pct}%" if pc.peer_median_gross_margin_pct is not None else "-",
         })
-        st.dataframe(pd.DataFrame(peer_rows), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(peer_rows), hide_index=True, width="stretch")
         for factor in pc.attribution_factors:
             st.caption("• " + factor)
 
@@ -573,7 +580,7 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
                     }
                     for sc in valuation.scenario_cases
                 ]
-                st.dataframe(pd.DataFrame(sc_rows), hide_index=True, use_container_width=True)
+                st.dataframe(pd.DataFrame(sc_rows), hide_index=True, width="stretch")
             if valuation.pe_sensitivity is not None:
                 _render_sensitivity_table(valuation.pe_sensitivity)
             if valuation.dcf_sensitivity is not None:
@@ -604,6 +611,8 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
             refreshed = build_valuation_context_from_snapshot(
                 snapshot,
                 peers=fetched_peers,
+                archive=archive,
+                documents=documents,
                 fetch_online_market=True,
                 cache_dir=val_cache_dir,
             )
@@ -620,6 +629,8 @@ def _show_valuation_context(snapshot, key, cache, *, archive=None):
                 snapshot,
                 market_points=pts,
                 peers=fetched_peers,
+                archive=archive,
+                documents=documents,
                 fetch_online_market=False,
                 cache_dir=val_cache_dir,
             )
@@ -693,7 +704,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
     if mode in {"financial", "comprehensive"}:
         _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
-        _show_valuation_context(snapshot, key, cache, archive=archive)
+        _show_valuation_context(snapshot, key, cache, documents=documents or {}, archive=archive)
     if mode in {"research", "comprehensive"}:
         _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
     disclosures = brief.get("financial_disclosures") or {}

@@ -446,10 +446,10 @@ def _valuation_context_flowables(valuation, styles, *, compact=False):
         s_rows = [
             [
                 _text(s.get("metric_label")),
-                f"{_text(s.get('latest'))}x",
+                f"{_text(s.get('latest'))}x" if s.get("latest") is not None else "-",
                 f"{_text(s.get('p25'))}x / {_text(s.get('median'))}x / {_text(s.get('p75'))}x",
                 f"{_text(s.get('min_val'))}x–{_text(s.get('max_val'))}x",
-                f"{_text(s.get('current_percentile'))}% · {_text(s.get('band_label'))}",
+                (f"{_text(s.get('current_percentile'))}% · " if s.get("current_percentile") is not None else "") + _text(s.get("band_label")),
             ]
             for s in stats
         ]

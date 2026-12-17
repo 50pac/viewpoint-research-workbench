@@ -1,10 +1,12 @@
 {
-  "commit": "77669fad4639834ce26fbac0e565ddb80a8cc60f",
+  "commit": "c645b40c495763bb3ab0a5627c7354b3c1ae1977",
+  "previous_baseline_commit": "77669fad4639834ce26fbac0e565ddb80a8cc60f",
   "run_id": "d4c1a633e4fa45e99026acb4232bd126",
   "start": "2024-12-10",
   "end": "2026-12-09",
   "before_added_period_local_preparation": {
-    "seconds": 39.0076,
+    "seconds": 24.0322,
+    "previous_seconds": 39.0076,
     "original_values": {
       "000988-2024FY": 78,
       "000988-2025Q1": 80,
@@ -16,7 +18,8 @@
     }
   },
   "with_added_period_local_preparation": {
-    "seconds": 2.1815,
+    "seconds": 2.8908,
+    "previous_seconds": 2.1815,
     "original_values": {
       "000988-2024FY": 78,
       "000988-2025Q1": 80,
@@ -29,16 +32,79 @@
     }
   },
   "added_filing": "000988-2026Q3",
-  "result_read_plus_editorial_cold_seconds": 1.2137,
-  "result_read_plus_editorial_warm_median_seconds": 0.0275,
+  "result_read_plus_editorial_cold_seconds": 1.225,
+  "result_read_plus_editorial_warm_median_seconds": 0.0277,
   "result_read_plus_editorial_warm_samples_seconds": [
-    0.0694,
-    0.031,
-    0.027,
-    0.0235,
-    0.0275
+    0.0312,
+    0.0301,
+    0.0273,
+    0.0269,
+    0.0277
   ],
   "new_model_attempts_in_this_replay": 0,
+  "step8_modern_layers_acceptance": {
+    "measured_at": "2026-12-17",
+    "script": "scripts/verify_step8_acceptance.py --fetch-online",
+    "companies": [
+      {
+        "company": "华工科技",
+        "stock_code": "000988",
+        "disclosures": 12,
+        "reports": 3,
+        "full_modern_layers_seconds": 4.6682,
+        "step3_anchors": 216,
+        "step5_depth": "full_three_layers",
+        "step5_primary_engines": [
+          "光电器件系列产品",
+          "激光加工装备及智能制造产线"
+        ],
+        "step6_pairs": 30,
+        "step6_consensus": 9,
+        "step6_risks": 8,
+        "step7_status": "complete",
+        "step7_days": 486,
+        "step7_markers": 8,
+        "exports_reading_seconds": 0.5461,
+        "reopen_warm_median_seconds": 0.0035,
+        "incremental_plus_one_quarter": {
+          "added_disclosure": "2026年三季度报告",
+          "elapsed_seconds": 4.5374,
+          "reused_doc_count": 11,
+          "new_doc_count": 1,
+          "calls_saved": 16
+        }
+      },
+      {
+        "company": "海尔智家",
+        "stock_code": "600690",
+        "disclosures": 4,
+        "reports": 2,
+        "full_modern_layers_seconds": 4.9008,
+        "step3_anchors": 104,
+        "step5_depth": "full_three_layers",
+        "step5_primary_engines": [
+          "电冰箱",
+          "洗衣机",
+          "空调"
+        ],
+        "step6_pairs": 19,
+        "step6_consensus": 0,
+        "step6_risks": 3,
+        "step7_status": "partial",
+        "step7_days": 486,
+        "step7_markers": 4,
+        "exports_reading_seconds": 0.1864,
+        "reopen_warm_median_seconds": 0.0025,
+        "incremental_plus_one_quarter": {
+          "added_disclosure": "2025年年度报告",
+          "elapsed_seconds": 3.254,
+          "reused_doc_count": 3,
+          "new_doc_count": 1,
+          "calls_saved": 4
+        }
+      }
+    ]
+  },
   "historical_run": {
     "status": "partial",
     "elapsed_seconds": 630.422,

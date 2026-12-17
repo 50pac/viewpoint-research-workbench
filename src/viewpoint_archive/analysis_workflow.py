@@ -1463,7 +1463,7 @@ def attach_modern_research_layers(
                 parent_review = None
         if parent_review is not None and parent_periods:
             review = review_gen.update_with_new_quarter(
-                run_id,
+                f"{run_id}:two_year_review",
                 company_name,
                 parent_periods,
                 merged_periods,
@@ -1516,7 +1516,7 @@ def attach_modern_research_layers(
                     parent_lookback = None
             if parent_lookback is not None and parent_periods:
                 lookback = tracker.update_with_new_disclosure(
-                    run_id,
+                    f"{run_id}:broker_lookback",
                     company_name,
                     parent_lookback,
                     list(dedup_claims.values()),

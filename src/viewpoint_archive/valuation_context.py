@@ -635,6 +635,12 @@ def decompose_valuation_return(
         ("ps_ttm", "PS (TTM)", "ttm_revenue_cny", "TTM营业收入"),
         ("pb", "PB (MRQ)", "equity_cny", "归母净资产"),
     ]
+    priced_with_fin = [
+        pt for pt in series
+        if pt.market_cap_cny is not None and pt.market_cap_cny > 0 and pt.visible_period
+    ]
+    min_pe_coverage = max(2, int(math.ceil(len(priced_with_fin) * 0.6))) if priced_with_fin else 2
+
     for metric_field, metric_label, fund_field, fund_label in candidates:
         valid = [
             pt for pt in series
@@ -646,6 +652,10 @@ def decompose_valuation_return(
             and getattr(pt, metric_field) > 0
         ]
         if len(valid) < 2:
+            continue
+        # For turnaround firms (loss-making in early window, profitable late), avoid silently
+        # truncating the 2-year window down to a short profitable tail; fall back to PS/PB.
+        if metric_field == "pe_ttm" and len(valid) < min_pe_coverage:
             continue
         start, end = valid[0], valid[-1]
         mc0, mc1 = start.market_cap_cny, end.market_cap_cny

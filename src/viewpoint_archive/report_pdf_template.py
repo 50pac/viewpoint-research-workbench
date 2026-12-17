@@ -13,6 +13,7 @@ import re
 import threading
 from pathlib import Path
 
+from reportlab.graphics.shapes import Drawing, Line, PolyLine, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
@@ -427,6 +428,269 @@ def _broker_lookback_flowables(lookback, styles, *, compact=False):
     return out
 
 
+def _safe_float(value) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+        return num if num == num and abs(num) < 1e15 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _valuation_history_chart_drawing(valuation: dict) -> Drawing | None:
+    """Render a crisp vector 2-year valuation history curve with P25-P75 band and filing markers."""
+    series = valuation.get("history_series") or []
+    stats = valuation.get("multiple_stats") or []
+    if not isinstance(series, list) or len(series) < 2:
+        return None
+
+    # Choose the richest valuation multiple metric (prefer pe_ttm -> pb -> ps_ttm -> close_price)
+    stat_by_metric = {s.get("metric"): s for s in stats if isinstance(s, dict) and s.get("metric")}
+    chosen_metric = None
+    chosen_label = "未复权收盘价（元）"
+    chosen_unit = "元"
+    for metric_key, fallback_label, unit in (
+        ("pe_ttm", "PE (TTM)", "x"),
+        ("pb", "PB (MRQ)", "x"),
+        ("ps_ttm", "PS (TTM)", "x"),
+        ("close_price", "未复权收盘价（元）", "元"),
+    ):
+        pts_test = [
+            (str(p.get("trade_date") or ""), _safe_float(p.get(metric_key)))
+            for p in series
+            if isinstance(p, dict)
+        ]
+        valid_test = [(d, v) for d, v in pts_test if d and v is not None]
+        if len(valid_test) >= 3:
+            chosen_metric = metric_key
+            chosen_label = _text((stat_by_metric.get(metric_key) or {}).get("metric_label")) or fallback_label
+            chosen_unit = unit
+            valid_pts = valid_test
+            break
+    if chosen_metric is None:
+        return None
+
+    # Downsample gracefully if extremely dense (> 260 points) while keeping endpoints & marker dates
+    markers = [m for m in (valuation.get("filing_markers") or []) if isinstance(m, dict) and m.get("matched_trade_date")]
+    marker_dates = {str(m["matched_trade_date"]): _text(m.get("label")) for m in markers}
+    if len(valid_pts) > 240:
+        step = max(1, len(valid_pts) // 200)
+        sampled = [
+            pt for idx, pt in enumerate(valid_pts)
+            if idx == 0 or idx == len(valid_pts) - 1 or idx % step == 0 or pt[0] in marker_dates
+        ]
+        valid_pts = sampled
+
+    font_reg, font_bold = _font_names()
+    width = float(_WIDTH)
+    height = 178.0
+    left, right, bottom, top = 40.0, 14.0, 28.0, 26.0
+    plot_w = width - left - right
+    plot_h = height - bottom - top
+
+    vals = [v for _, v in valid_pts]
+    y_min, y_max = min(vals), max(vals)
+    span = y_max - y_min
+    if span <= 1e-6:
+        span = max(abs(y_max) * 0.2, 1.0)
+    y_lo = y_min - span * 0.12
+    y_hi = y_max + span * 0.14
+    if y_min >= 0 and y_lo < 0:
+        y_lo = 0.0
+
+    def _x(idx: int) -> float:
+        if len(valid_pts) <= 1:
+            return left
+        return left + plot_w * (idx / (len(valid_pts) - 1))
+
+    def _y(val: float) -> float:
+        return bottom + plot_h * ((val - y_lo) / max(1e-9, y_hi - y_lo))
+
+    drawing = Drawing(width, height)
+    # Soft card background + plot frame
+    drawing.add(Rect(0, 0, width, height, fillColor=colors.HexColor("#FAFBFD"), strokeColor=_LINE, strokeWidth=0.6, rx=4, ry=4))
+    drawing.add(Rect(left, bottom, plot_w, plot_h, fillColor=colors.white, strokeColor=_LINE, strokeWidth=0.5))
+
+    # P25 - P75 shaded band + median line if available
+    stat = stat_by_metric.get(chosen_metric) or {}
+    p25 = _safe_float(stat.get("p25"))
+    p75 = _safe_float(stat.get("p75"))
+    median_val = _safe_float(stat.get("median"))
+    if p25 is not None and p75 is not None and p75 > p25:
+        y_p25 = max(bottom, min(bottom + plot_h, _y(p25)))
+        y_p75 = max(bottom, min(bottom + plot_h, _y(p75)))
+        if y_p75 > y_p25:
+            drawing.add(
+                Rect(
+                    left,
+                    y_p25,
+                    plot_w,
+                    y_p75 - y_p25,
+                    fillColor=colors.HexColor("#E6F4F3"),
+                    strokeColor=None,
+                    strokeWidth=0,
+                )
+            )
+    if median_val is not None and y_lo <= median_val <= y_hi:
+        ym = _y(median_val)
+        drawing.add(Line(left, ym, left + plot_w, ym, strokeColor=_GRAY, strokeWidth=0.7, strokeDashArray=[3, 2]))
+
+    # Horizontal Y grid + ticks (4 levels)
+    for step_i in range(4):
+        frac = step_i / 3.0
+        yv = y_lo + (y_hi - y_lo) * frac
+        yp = bottom + plot_h * frac
+        if step_i > 0:
+            drawing.add(Line(left, yp, left + plot_w, yp, strokeColor=colors.HexColor("#EDF2F7"), strokeWidth=0.45))
+        lbl = f"{yv:.1f}{chosen_unit}" if chosen_unit == "x" else f"{yv:.1f}"
+        drawing.add(String(left - 4, yp - 2.5, lbl, fontName=font_reg, fontSize=6.8, fillColor=_GRAY, textAnchor="end"))
+
+    # Filing disclosure vertical dashed markers
+    date_to_idx = {d: i for i, (d, _) in enumerate(valid_pts)}
+    last_label_x = -999.0
+    for m_date, m_label in sorted(marker_dates.items()):
+        idx = date_to_idx.get(m_date)
+        if idx is None:
+            # Find nearest trading date
+            for i, (d, _) in enumerate(valid_pts):
+                if d >= m_date:
+                    idx = i
+                    break
+        if idx is None:
+            continue
+        xm = _x(idx)
+        drawing.add(Line(xm, bottom, xm, bottom + plot_h, strokeColor=colors.HexColor("#D97706"), strokeWidth=0.7, strokeDashArray=[2.5, 2.5]))
+        if xm - last_label_x >= 34:
+            short_lbl = m_label[:8]
+            drawing.add(String(xm + 1.5, bottom + plot_h - 8.5, short_lbl, fontName=font_reg, fontSize=6.0, fillColor=_AMBER))
+            last_label_x = xm
+
+    # Main valuation curve polyline
+    poly_coords: list[float] = []
+    for i, (_, v) in enumerate(valid_pts):
+        poly_coords.extend([_x(i), _y(v)])
+    drawing.add(PolyLine(poly_coords, strokeColor=_TEAL, strokeWidth=1.55))
+
+    # X-axis dates (start, 1/3, 2/3, end)
+    x_indices = sorted({0, len(valid_pts) // 3, (2 * len(valid_pts)) // 3, len(valid_pts) - 1})
+    for idx in x_indices:
+        anchor = "start" if idx == 0 else ("end" if idx == len(valid_pts) - 1 else "middle")
+        drawing.add(
+            String(
+                _x(idx),
+                bottom - 11,
+                valid_pts[idx][0],
+                fontName=font_reg,
+                fontSize=6.8,
+                fillColor=_GRAY,
+                textAnchor=anchor,
+            )
+        )
+
+    # Header title + compact legend
+    latest_v = valid_pts[-1][1]
+    title_str = f"近两年 {chosen_label} 历史曲线（最新 {latest_v:.2f}{chosen_unit}"
+    if median_val is not None:
+        title_str += f" · 中位数 {median_val:.2f}{chosen_unit}"
+    title_str += "）"
+    drawing.add(String(left, height - 15, title_str, fontName=font_bold, fontSize=8.0, fillColor=_NAVY))
+    legend_right = left + plot_w
+    drawing.add(
+        String(
+            legend_right,
+            height - 15,
+            "浅绿带=P25–P75  虚线=财报披露日",
+            fontName=font_reg,
+            fontSize=6.6,
+            fillColor=_GRAY,
+            textAnchor="end",
+        )
+    )
+    return drawing
+
+
+def _return_decomp_bar_drawing(decomp: dict) -> Drawing | None:
+    """Render a compact horizontal bar chart decomposing total market-cap change into earnings vs multiple."""
+    mc = _safe_float(decomp.get("market_cap_change_pct"))
+    fn = _safe_float(decomp.get("fundamental_change_pct"))
+    ml = _safe_float(decomp.get("multiple_change_pct"))
+    if mc is None or fn is None or ml is None:
+        return None
+    font_reg, font_bold = _font_names()
+    width = float(_WIDTH)
+    height = 84.0
+    drawing = Drawing(width, height)
+    drawing.add(Rect(0, 0, width, height, fillColor=colors.HexColor("#FAFBFD"), strokeColor=_LINE, strokeWidth=0.6, rx=4, ry=4))
+    drawing.add(String(12, height - 14, "区间总市值变动拆解（%）", fontName=font_bold, fontSize=7.8, fillColor=_NAVY))
+
+    items = [
+        ("总市值变动", mc, _NAVY),
+        (f"{_text(decomp.get('fundamental_label')) or '盈利'}贡献", fn, _TEAL),
+        (f"{_text(decomp.get('metric_label')) or '估值'}倍数贡献", ml, _AMBER),
+    ]
+    max_abs = max(max(abs(v) for _, v, _ in items), 10.0)
+    bar_left = 108.0
+    bar_right = width - 58.0
+    zero_x = bar_left + (bar_right - bar_left) * 0.35 if any(v < 0 for _, v, _ in items) else bar_left
+    pos_span = bar_right - zero_x
+    neg_span = max(20.0, zero_x - bar_left)
+
+    drawing.add(Line(zero_x, 12, zero_x, height - 22, strokeColor=_GRAY, strokeWidth=0.6))
+    for idx, (label, val, col) in enumerate(items):
+        y_row = height - 34 - idx * 19
+        drawing.add(String(12, y_row + 2, label[:12], fontName=font_reg, fontSize=7.2, fillColor=_NAVY))
+        if val >= 0:
+            bw = (val / max_abs) * pos_span
+            drawing.add(Rect(zero_x, y_row, max(1.5, bw), 10.5, fillColor=col, strokeColor=None, strokeWidth=0))
+            drawing.add(String(zero_x + max(1.5, bw) + 4, y_row + 2, f"+{val:.1f}%", fontName=font_bold, fontSize=7.0, fillColor=col))
+        else:
+            bw = (abs(val) / max_abs) * neg_span
+            drawing.add(Rect(zero_x - max(1.5, bw), y_row, max(1.5, bw), 10.5, fillColor=col, strokeColor=None, strokeWidth=0))
+            drawing.add(String(zero_x + 4, y_row + 2, f"{val:.1f}%", fontName=font_bold, fontSize=7.0, fillColor=col))
+    return drawing
+
+
+def _executive_synthesis_flowables(model: dict, styles) -> list:
+    """Render a unified Deep Research executive summary box combining operational, broker, and valuation conclusions."""
+    two_year = model.get("two_year_financial_review")
+    lookback = model.get("broker_thesis_lookback")
+    valuation = model.get("valuation_context")
+    pillars: list[tuple[str, str]] = []
+    if isinstance(two_year, dict) and two_year.get("headline"):
+        how = (two_year.get("how_it_makes_money") or {}).get("summary") or ""
+        text = _text(two_year["headline"])
+        if how and how not in text:
+            text += f"\n盈利主线：{_text(how)}"
+        pillars.append(("经营与财务主线", text))
+    if isinstance(valuation, dict) and (valuation.get("headline") or valuation.get("peer_comparison")):
+        v_parts = []
+        if valuation.get("headline"):
+            v_parts.append(_text(valuation["headline"]))
+        peer_sum = (valuation.get("peer_comparison") or {}).get("summary")
+        if peer_sum and _text(peer_sum) not in " ".join(v_parts):
+            v_parts.append("同行溢折价归因：" + _text(peer_sum))
+        if v_parts:
+            pillars.append(("估值水位与同行对标", "\n".join(v_parts)))
+    if isinstance(lookback, dict) and lookback.get("headline"):
+        pillars.append(("机构观点验证与分歧", _text(lookback["headline"])))
+    if not pillars:
+        return []
+    out = [_p("深度研究总研判 · 执行摘要", styles, "h2")]
+    out.append(
+        _table(
+            ["研究维度", "核心结论提要"],
+            [[label, body] for label, body in pillars],
+            [.22, .78],
+            styles,
+            style="small",
+            padding=5,
+        )
+    )
+    out.append(Spacer(1, 3 * mm))
+    return out
+
+
 def _valuation_context_flowables(valuation, styles, *, compact=False):
     if not isinstance(valuation, dict):
         return []
@@ -437,10 +701,13 @@ def _valuation_context_flowables(valuation, styles, *, compact=False):
         return []
     out = []
     if valuation.get("headline"):
-        out.append(_p(valuation["headline"], styles))
+        out.append(_note(valuation["headline"], styles))
     win = " 至 ".join(filter(None, (_text(valuation.get("window_start")), _text(valuation.get("window_end")))))
     if win:
         out.append(_p(f"历史估值区间：{win}  |  时点合规：仅使用各交易日已公开财报，无未来信息", styles, "small"))
+    chart_drawing = _valuation_history_chart_drawing(valuation)
+    if chart_drawing is not None:
+        out.extend([Spacer(1, 2 * mm), chart_drawing, Spacer(1, 3 * mm)])
     if stats:
         out.append(_p("两年历史估值倍数与分位分布", styles, "h2"))
         s_rows = [
@@ -460,6 +727,9 @@ def _valuation_context_flowables(valuation, styles, *, compact=False):
     if isinstance(decomp, dict) and decomp.get("summary"):
         out.append(_p("盈利变化与估值倍数变化拆解", styles, "h2"))
         out.append(_p(decomp["summary"], styles, "small"))
+        bar_drawing = _return_decomp_bar_drawing(decomp)
+        if bar_drawing is not None:
+            out.extend([Spacer(1, 1.5 * mm), bar_drawing, Spacer(1, 2 * mm)])
         out.append(_table(
             ["拆解区间", "总市值变动", f"{_text(decomp.get('fundamental_label'))}变动", f"{_text(decomp.get('metric_label'))}倍数变动", "交叉项"],
             [[
@@ -575,10 +845,10 @@ def _build_story(model, styles):
             # entire multi-page table to its heading and losing current space.
             story.append(Spacer(1, .1))
 
-    story.extend([Spacer(1, 7 * mm), _p("EVIDENCE-BASED RESEARCH", styles, "small"), Spacer(1, 3 * mm)])
+    story.extend([Spacer(1, 7 * mm), _p("DEEP CHECK · 深度研究报告", styles, "small"), Spacer(1, 3 * mm)])
     heading = _p(model.get("company") or "投研分析", styles, "cover")
     heading.section_key = "report-summary"
-    story.extend([heading, _p(model.get("title") or "分析结果报告", styles, "subtitle")])
+    story.extend([heading, _p((model.get("title") or "深度研究报告") + " · 完整深度研究报告", styles, "subtitle")])
     if model.get("subtitle"):
         story.append(_p(model["subtitle"], styles, "body"))
     story.append(_p("任务状态：" + _text(model.get("status_label") or "未记录"), styles, "small"))
@@ -586,6 +856,7 @@ def _build_story(model, styles):
         story.append(_note("本次为阶段结果。已完成结论与未完成范围同时保留，请结合附录中的缺口和失败说明阅读。",
                            styles, amber=True))
     story.append(Spacer(1, 4 * mm))
+    story.extend(_executive_synthesis_flowables(model, styles))
     if model.get("materials"):
         story.extend(_materials(model["materials"], styles))
     if model.get("counts"):
@@ -624,9 +895,11 @@ def _build_story(model, styles):
     story.append(_p("正文按原记录分类呈现，证据使用短编号，完整位置及适用范围集中于附录。来源为表格、Word或文本时，沿用工作表、单元格、段落或行号定位；PDF页码以物理页为准。", styles, "small"))
     story.append(_p("计划、拟议、区间与预测的限定词保留。历史数据核对成立、研报表述变化和未来判断获支持是不同层次，须结合每项的期间与证据范围阅读。", styles, "small"))
 
+    chapter_no = 0
     two_year = model.get("two_year_financial_review")
     if isinstance(two_year, dict) and two_year.get("headline"):
-        section("两年经营复盘 · 这家公司两年里发生了什么变化", "report-two-year-review",
+        chapter_no += 1
+        section(f"第 {chapter_no} 章  两年经营复盘（财务与主营深度复盘）", "report-two-year-review",
                 "严格区分披露事实、管理层解释与 AI 推论三层证据，每条结论附对应财报页码与表位。",
                 new_page=True, reserve=75 * mm)
         story.extend(_two_year_review_flowables(two_year, styles, compact=False))
@@ -637,8 +910,9 @@ def _build_story(model, styles):
         or valuation.get("return_decomposition")
         or valuation.get("peer_comparison")
     ):
-        section("两年历史估值拆解与同行对标", "report-valuation-context",
-                "任一历史估值点均严格绑定交易日当日已公开财报，不引入未来信息；情景假设与敏感性仅供辅助参考。",
+        chapter_no += 1
+        section(f"第 {chapter_no} 章  两年历史估值拆解与同行对标（含情景敏感性）", "report-valuation-context",
+                "任一历史估值点均严格绑定交易日当日已公开财报，不引入未来信息；结合经营复盘做同行溢折价归因，情景假设与敏感性矩阵仅供辅助参考。",
                 new_page=True, reserve=75 * mm)
         story.extend(_valuation_context_flowables(valuation, styles, compact=False))
 
@@ -648,7 +922,8 @@ def _build_story(model, styles):
         or lookback.get("consensus_estimates")
         or lookback.get("shared_risk_factors")
     ):
-        section("机构判断回看 · 当时怎么判断，后来哪部分得到验证", "report-broker-lookback",
+        chapter_no += 1
+        section(f"第 {chapter_no} 章  多机构观点追踪与后续公开披露验证", "report-broker-lookback",
                 "严格遵守时点合规（披露日 > 研报日），左右对照当时研报原话与后续公开披露验证；机构分歧不视作实际经营变化。",
                 new_page=True, reserve=75 * mm)
         story.extend(_broker_lookback_flowables(lookback, styles, compact=False))

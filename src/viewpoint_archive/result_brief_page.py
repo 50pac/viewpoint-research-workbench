@@ -638,6 +638,8 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
                 st.session_state[live_key] = refreshed
                 st.rerun()
 
+    if st.session_state.get(live_key) is not None:
+        st.success("已加载实时估值与同行数据；点击上方「一键生成完整深度研究报告 PDF」即可同步写入完整报告。")
     if valuation.limitations:
         st.caption("估值口径提示：" + "；".join(valuation.limitations[:3]))
 
@@ -659,9 +661,31 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
         if cache is not None:
             cache["brief"] = (cache_token, brief, binding)
     key = key_prefix or str(snapshot.get("id") or "result")
+    mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
     st.subheader("本次分析要点")
     if binding["notice"]:
         st.warning(binding["notice"])
+
+    # Unified Deep Research Executive Summary card (combining Operational + Valuation + Broker conclusions)
+    summary_pillars: list[tuple[str, str]] = []
+    two_year_raw = snapshot.get("two_year_financial_review")
+    if isinstance(two_year_raw, dict) and two_year_raw.get("headline"):
+        summary_pillars.append(("经营与财务主线", str(two_year_raw["headline"])))
+    live_val = st.session_state.get(f"{key}-valuation-live")
+    val_raw = live_val.model_dump(mode="json") if hasattr(live_val, "model_dump") else snapshot.get("valuation_context")
+    if isinstance(val_raw, dict) and val_raw.get("headline"):
+        peer_sum = (val_raw.get("peer_comparison") or {}).get("summary") or ""
+        v_text = str(val_raw["headline"]) + (f" {peer_sum}" if peer_sum and peer_sum not in str(val_raw["headline"]) else "")
+        summary_pillars.append(("历史估值与同行对标", v_text))
+    lookback_raw = snapshot.get("broker_thesis_lookback")
+    if isinstance(lookback_raw, dict) and lookback_raw.get("headline"):
+        summary_pillars.append(("机构观点验证与分歧", str(lookback_raw["headline"])))
+    if summary_pillars:
+        with st.container(border=True):
+            st.markdown("**深度研究总研判 · 执行摘要**")
+            for title_lbl, body_txt in summary_pillars:
+                st.write(f"- **{title_lbl}**：{body_txt}")
+
     counts = brief["finding_counts"]
     overview = brief.get("status_overview")
     if overview:
@@ -674,20 +698,29 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
         st.caption(brief["research_scope"])
     else:
         columns = st.columns(4)
-        financial = ((snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")) == "financial"
+        financial = mode == "financial"
         for column, label, field in zip(columns,
                 ("独立当期核心发现", "当期已核实事实", "派生财务关系" if financial else "研报预测／评级修订", "历史对照"),
                 ("core_total", "current_actual", "derived" if financial else "current_forecast", "historical"), strict=True):
             column.metric(label, counts[field])
-    if not brief.get("research_overview"):
-        st.caption("核心发现统计期间：" + format_period(counts["target_period"]) + "。" + counts["scope"])
-    st.caption(f"另列：派生关系 {counts['derived']} 项、同事实重复记录 {counts['duplicate_corroborations']} 项、"
-               f"勾稽对照 {counts.get('reconciliation', 0)} 项、研报原文披露 {counts.get('reported_disclosure', 0)} 项、"
-               f"待核 {counts['unresolved']} 项。完整底稿保留所有来源。")
-    _show_review_triage(brief, key)
     records = brief.get("record_counts") or {}
-    st.caption(f"资料底稿另含附注记录 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条；"
-               "空缺与同文重复不计作独立核心发现或同事实重复记录。")
+    with st.expander("底稿统计与核验覆盖口径", expanded=False, key=key + "-stats-detail"):
+        if not brief.get("research_overview"):
+            st.caption("核心发现统计期间：" + format_period(counts["target_period"]) + "。" + counts["scope"])
+        st.caption(f"另列：派生关系 {counts['derived']} 项、同事实重复记录 {counts['duplicate_corroborations']} 项、"
+                   f"勾稽对照 {counts.get('reconciliation', 0)} 项、研报原文披露 {counts.get('reported_disclosure', 0)} 项、"
+                   f"待核 {counts['unresolved']} 项。完整底稿保留所有来源。")
+        st.caption(f"资料底稿另含附注记录 {records.get('note_rows', 0)} 条、财务原格取证缺口 {records.get('evidence_gaps', 0)} 条；"
+                   "空缺与同文重复不计作独立核心发现或同事实重复记录。")
+    _show_review_triage(brief, key)
+
+    # Numbered Deep Research Report Chapters
+    if mode in {"financial", "comprehensive"}:
+        _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
+        _show_valuation_context(snapshot, key, cache, documents=documents or {}, archive=archive)
+    if mode in {"research", "comprehensive"}:
+        _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
+
     core = [item for item in brief["core_findings"]
             if item.get("target_scope") in {"current_actual", "current_forecast"}]
     if core:
@@ -697,16 +730,11 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
                 for index, item in enumerate(core):
                     _show_item(item, key=f"{key}-core-{index}")
     if brief["highlights"]:
+        st.subheader("核心研究结论与原文证据")
         for index, item in enumerate(brief["highlights"]):
             _show_item(item, key=f"{key}-highlight-{index}")
     else:
         st.info("本次尚未形成可提炼的完整结论。已识别的资料和待核范围保留在下方，补充依据后可重新分析。")
-    mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
-    if mode in {"financial", "comprehensive"}:
-        _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
-        _show_valuation_context(snapshot, key, cache, documents=documents or {}, archive=archive)
-    if mode in {"research", "comprehensive"}:
-        _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
     disclosures = brief.get("financial_disclosures") or {}
     if disclosures.get("items"):
         st.subheader("经营解释与股东回报（原文披露）")

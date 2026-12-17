@@ -887,6 +887,64 @@ def _show_material_coverage(mode, rows, *, start_date=None, end_date=None):
         st.caption("当前日期范围内目录已命中的资料均已入库。")
 
 
+def _parse_peer_codes_input(raw: str) -> tuple[list[str], list[str]]:
+    """Split comma/space-separated 6-digit A-share peer codes into (valid_codes, invalid_tokens)."""
+    import re
+
+    tokens = [tok.strip() for tok in re.split(r"[,，;；\s]+", raw or "") if tok.strip()]
+    valid: list[str] = []
+    invalid: list[str] = []
+    for tok in tokens:
+        digits = re.sub(r"\.(?:SH|SZ|BJ)$", "", tok, flags=re.I)
+        if re.fullmatch(r"\d{6}", digits):
+            if digits not in valid:
+                valid.append(digits)
+        else:
+            invalid.append(tok)
+    return valid[:12], invalid
+
+
+def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
+    """Render collapsed optional valuation/peer/AI switches and return (spec_extras, has_invalid_input)."""
+    draft = store.read(key)
+    extras: dict = {}
+    has_invalid = False
+    with st.expander("高级选项（历史估值联网、可比同行与 AI 润色）", expanded=False, key=key + "-modern-options"):
+        if mode in {"financial", "comprehensive"}:
+            fetch_val = st.checkbox(
+                "分析时自动联网获取两年未复权日行情（生成历史估值曲线与收益拆解）",
+                value=bool(draft.get("fetch_valuation_market", False)),
+                key=key + "-fetch-valuation",
+            )
+            peer_raw = st.text_input(
+                "可选：可比同行 6 位 A 股代码（逗号分隔，最多 12 家）",
+                value=str(draft.get("valuation_peer_codes_text") or ""),
+                placeholder="例如：300308, 300502, 300394",
+                key=key + "-valuation-peers",
+            )
+            valid_peers, invalid_peers = _parse_peer_codes_input(peer_raw)
+            if invalid_peers:
+                st.warning("以下可比同行代码格式无效（需 6 位数字）：" + "、".join(invalid_peers))
+                has_invalid = True
+            store.save(key, fetch_valuation_market=fetch_val, valuation_peer_codes_text=peer_raw)
+            if fetch_val:
+                extras["fetch_valuation_market"] = True
+            if valid_peers:
+                extras["valuation_peer_codes"] = valid_peers
+                # Providing peers implies fetching valuation market & peer snapshots unless disabled
+                if not fetch_val:
+                    st.caption("提示：已填写可比同行代码，勾选上方「自动联网获取两年未复权日行情」可在分析时自动拉取同行估值。")
+        use_ai_modern = st.checkbox(
+            "启用两年复盘／机构回看／估值层 AI 综合润色（命中 SQLite 缓存时 0 新增模型调用）",
+            value=bool(draft.get("use_ai_modern_layers", False)),
+            key=key + "-use-ai-modern",
+        )
+        store.save(key, use_ai_modern_layers=use_ai_modern)
+        if use_ai_modern:
+            extras["use_ai_modern_layers"] = True
+    return extras, has_invalid
+
+
 def _select_documents(archive, company, mode, store, key, cutoff=None):
     from .material_availability import source_available_dates
     from .material_selection import declared_period, recommend_document_ids
@@ -1052,6 +1110,8 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         st.info("所选范围内暂无资料。请先搜索公开原文、上传资料，或调整日期范围。")
     if mode == "comprehensive" and report_ids:
         _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, financial_widget)
+    modern_extras, modern_invalid = _modern_layer_options(mode, store, key)
+    ready = ready and not modern_invalid
     if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
         store.save(key, recovery_notice=None)
         selected_candidates = {kind: [by_id[identifier]["candidate"] for identifier in identifiers if by_id[identifier]["online"]]
@@ -1059,7 +1119,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         spec = {"mode": mode, "company": company, "cutoff": cutoff.isoformat(),
             "financial_document_ids": [identifier for identifier in financial_ids if not by_id[identifier]["online"]],
             "report_document_ids": [identifier for identifier in report_ids if not by_id[identifier]["online"]],
-            "supporting_document_ids": extra, **_material_preferences(draft)}
+            "supporting_document_ids": extra, **_material_preferences(draft), **modern_extras}
         if mode == "comprehensive":
             from .evidence_gap import confirmations_for
             confirmed = confirmations_for(draft.get("evidence_gap_decisions"), financial_ids)

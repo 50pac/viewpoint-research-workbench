@@ -829,3 +829,50 @@ def test_workflow_page_wind_catalog_import_entry(tmp_path: Path):
         archive.close()
 
 
+def test_workflow_page_valuation_peer_options_and_online_spec_passthrough(tmp_path: Path):
+    """New-analysis advanced options parse peer codes cleanly and online_analysis._normalize forwards them."""
+    from viewpoint_archive.online_analysis import _normalize as normalize_online_spec
+    from viewpoint_archive.workflow_page import _parse_peer_codes_input
+
+    valid, invalid = _parse_peer_codes_input("300308.SZ, 300502，300394 300308 badcode")
+    assert valid == ["300308", "300502", "300394"]
+    assert invalid == ["badcode"]
+
+    norm = normalize_online_spec({
+        "request_id": "req-val-opt-1",
+        "mode": "comprehensive",
+        "company": {"name": "华工科技产业股份有限公司", "short_name": "华工科技", "code": "000988", "exchange": "深交所"},
+        "cutoff": "2026-12-09",
+        "fetch_valuation_market": True,
+        "valuation_peer_codes": ["300308", "300502"],
+        "use_ai_modern_layers": True,
+    })
+    assert norm["fetch_valuation_market"] is True
+    assert norm["valuation_peer_codes"] == ["300308", "300502"]
+    assert norm["use_ai_modern_layers"] is True
+
+    def _app():
+        from viewpoint_archive.workflow_page import _modern_layer_options
+
+        class _MemStore:
+            def __init__(self):
+                self._data = {}
+
+            def read(self, k):
+                return dict(self._data.get(k, {}))
+
+            def save(self, k, **kwargs):
+                self._data.setdefault(k, {}).update(kwargs)
+
+        store = _MemStore()
+        extras, invalid_flag = _modern_layer_options("comprehensive", store, "comprehensive:000988")
+        assert not invalid_flag
+        assert extras == {}
+
+    at = AppTest.from_function(_app).run(timeout=20)
+    assert not at.exception
+    expander_labels = [exp.label for exp in at.expander]
+    assert any("历史估值联网" in lbl for lbl in expander_labels)
+
+
+

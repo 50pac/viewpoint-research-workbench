@@ -9,7 +9,10 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import os
 import re
+import subprocess
+import tempfile
 import time
 import unicodedata
 from contextlib import nullcontext
@@ -803,13 +806,14 @@ def _publisher_verification(texts: list[str], institution: str, *, cover_publish
                                   r"[（(]以下简称[“\"]?本公司[”\"]?[）)].*", line)
         if disclaimer:
             strong.append(disclaimer[1])
-        if re.match(r"^(?:资料来源|数据来源|图表来源)[:：]", line):
+        if re.match(r"^(?:资料来源|数据来源|图表来源|来源)[:：]", line):
             final_credit = re.split(r"[，,、：:;；]", line)[-1]
             if re.fullmatch(r"[\u4e00-\u9fff]{2,12}证券(?:经济研究所|研究所|研究院|研究中心|研究部)(?:整理)?", final_credit):
                 credits.append(final_credit)
     publisher_name = (r"([\u4e00-\u9fff]{2,12}证券(?:股份有限公司|有限责任公司|有限公司)?|"
                       r"中金公司|申万宏源研究)")
     strong.extend(re.findall(r"本报告由" + publisher_name + r"(?:在|向|提供|发布|出具|编制|制作)", plain))
+    strong.extend(re.findall(r"本(?:研究)?报告版权归[“\"]?" + publisher_name + r"[”\"]?", plain))
     # A legal preparation footer is a publisher declaration even when the
     # cover's short brand omits “证券”. Keep this new form line-anchored so a
     # quoted third-party declaration does not establish report ownership.
@@ -833,6 +837,127 @@ def _publisher_verification(texts: list[str], institution: str, *, cover_publish
     return {"matched": False, "basis": "缺少可归属于所选机构的发布署名，普通引用不能作为发布依据"}
 
 
+_MARKET_DATA_CUE = re.compile(
+    r"市场数据|行情数据?|收盘价?|基础数据|数据日期|交易日期|股价日期|价格日期|基准日|股价基准|估值日期|"
+    r"相关研[究报]|历史研[究报]|截至|期末|期初|资产负债表|as\s+of",
+    re.I,
+)
+_EXPLICIT_REPORT_DATE_LABEL = re.compile(r"^(?:报告日期|发布日期|发布时间|出刊日期|研究日期)\s*[:：]?\s*")
+_INLINE_EXPLICIT_REPORT_DATE = re.compile(
+    r"(?:报告日期|发布日期|发布时间|出刊日期|研究日期)\s*[:：]?\s*" + _DATE.pattern
+)
+
+
+def _normalize_ocr_cover_text(text: str) -> str:
+    """Collapse inter-character CJK/punctuation spaces emitted by OCR while preserving lines."""
+    cleaned_lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # Normalize fullwidth decimal dot inside tickers like "000988 ． SZ"
+        line = line.replace("．", ".")
+        # Remove spaces between CJK characters, digits, and brackets/dots
+        line = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", line)
+        line = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\d（(])", "", line)
+        line = re.sub(r"(?<=[\d）)])\s+(?=[\u4e00-\u9fff])", "", line)
+        line = re.sub(r"(?<=[（(])\s+|\s+(?=[）)])", "", line)
+        line = re.sub(r"(?<=\d)\s*\.\s*(?=[A-Za-z]{2}\b)", ".", line)
+        line = re.sub(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", r"\1年\2月\3日", line)
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
+
+
+def _ocr_cover_banner(path: Path) -> str:
+    """Run bounded local OCR on the top 34% cover banner of page 1 when native text lacks code/date.
+
+    Uses Windows built-in WinRT OcrEngine on Windows (zero extra dependencies, offline),
+    or optional rapidocr/pytesseract when installed. Always degrades safely to ``""``.
+    """
+    try:
+        import pypdfium2 as pdfium
+    except Exception:
+        return ""
+
+    with tempfile.TemporaryDirectory(prefix="cover-ocr-") as tmp_dir:
+        png_path = Path(tmp_dir) / "cover_banner.png"
+        pdf = pdfium.PdfDocument(str(path))
+        try:
+            if len(pdf) == 0:
+                return ""
+            page = pdf[0]
+            try:
+                bitmap = page.render(scale=2.5)
+                try:
+                    img = bitmap.to_pil()
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+        finally:
+            pdf.close()
+
+        width, height = img.size
+        crop = img.crop((0, 0, width, max(1, int(height * 0.34))))
+        crop.save(png_path, format="PNG")
+
+        if os.name == "nt":
+            ps_script = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+                "$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]; "
+                "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]; "
+                "$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]; "
+                "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+                "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 "
+                "-and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+                "function Await($op, $t) { $tk = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $tk.Wait(); $tk.Result }; "
+                "$f = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:COVER_OCR_PNG)) ([Windows.Storage.StorageFile]); "
+                "$s = Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); "
+                "try { "
+                "$d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]); "
+                "$b = Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); "
+                "$e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "
+                "if ($e) { $r = Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]); "
+                "foreach ($l in $r.Lines) { Write-Output $l.Text } } "
+                "} finally { $s.Dispose() }"
+            )
+            try:
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    env={**os.environ, "COVER_OCR_PNG": str(png_path)},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=12,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    return _normalize_ocr_cover_text(proc.stdout)
+            except Exception:
+                pass
+
+        # Optional cross-platform fallback if rapidocr_onnxruntime or pytesseract is installed
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+
+            res, _ = RapidOCR()(str(png_path))
+            if res:
+                return _normalize_ocr_cover_text("\n".join(str(item[1]) for item in res if len(item) >= 2))
+        except Exception:
+            pass
+        try:
+            import pytesseract  # type: ignore[import-not-found]
+
+            txt = pytesseract.image_to_string(crop, lang="chi_sim+eng")
+            if txt.strip():
+                return _normalize_ocr_cover_text(txt)
+        except Exception:
+            pass
+    return ""
+
+
 def _isolated_cover_dates(page):
     """Read native isolated sidebar dates when full-width text interleaves columns.
 
@@ -842,7 +967,6 @@ def _isolated_cover_dates(page):
     """
     words = page.extract_words()
     result = []
-    excluded = r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|期末|期初|资产负债表|as\s+of"
     for word in words:
         if (word["top"] > page.height * .40 or word["x0"] < page.width * .50
                 or not _DATE.fullmatch(word["text"].strip())):
@@ -859,33 +983,72 @@ def _isolated_cover_dates(page):
         metadata_text = pdfplumber.utils.extract_text(metadata) or ""
         lines = [line.strip() for line in metadata_text.splitlines() if line.strip()]
         contact = lines[-1] if lines else ""
-        if (not re.search(excluded, preceding, re.I)
+        if (not _MARKET_DATA_CUE.search(preceding)
                 and re.search(r"分析师|研究员", metadata_text)
                 and re.search(r"@|\+?\(?\d[\d ()（）+-]{6,}\d", contact)):
             result.append((word["top"], word["text"].strip()))
     return result
 
 
+def _parse_dates_unique(texts: list[str]) -> list[date]:
+    found: list[date] = []
+    for match in _DATE.finditer("\n".join(texts)):
+        try:
+            value = date(*(int(part) for part in match.groups()))
+            if value not in found:
+                found.append(value)
+        except ValueError:
+            continue
+    return found
+
+
 def _verify_pdf(path: Path, candidate: Candidate) -> dict:
+    has_cover_images = False
     with pdfplumber.open(path) as pdf:
         if len(pdf.pages) > MAX_PDF_PAGES:
             raise SourceLookupError(f"原文共 {len(pdf.pages)} 页，超过 {MAX_PDF_PAGES} 页上限；没有截取前部代替全文")
+        has_cover_images = bool(pdf.pages and getattr(pdf.pages[0], "images", None))
         first_texts = [(_cover_without_template_tags(page) if index == 0 else page.extract_text() or "")
                        for index, page in enumerate(pdf.pages[:3])]
+        # Back-page legal disclaimer text (used ONLY for explicit publisher copyright check, never company/ticker)
+        back_page_text = (pdf.pages[-1].extract_text() or "") if len(pdf.pages) > 3 and candidate.kind == "report" else ""
         cover_publishers = _vertical_cover_publishers(pdf.pages[0]) if pdf.pages and candidate.kind == "report" else []
         header = "\n".join(first_texts)
         cover = first_texts[0] if first_texts else ""
+
         # Header dates may be drawn twice with different font layers. Preserve both
         # printed values instead of reading dates from the related-research list.
-        def publication_lines(text):
-            result = []
+        # Distinguish explicit report dates from market-data/closing-price dates.
+        market_date_texts: list[str] = []
+
+        def publication_lines(text: str) -> tuple[list[str], list[str]]:
+            explicit_out: list[str] = []
+            general_out: list[str] = []
             previous = ""
-            for line in text.splitlines()[:16]:
+            for line in text.splitlines()[:18]:
                 cleaned = line.strip()
-                # Real reports often append their category to the printed date,
-                # e.g. "2026年8月21日 公司研究/公司快报". Market-data and
-                # balance-sheet as-of dates are never publication dates.
-                labelled = re.match(r"^(?:报告日期|发布日期|发布时间|出刊日期|研究日期)\s*[:：]?\s*", cleaned)
+                if not cleaned:
+                    continue
+                # Record market-data dates separately so dual-date covers stay transparent
+                market_hit = _MARKET_DATA_CUE.search(cleaned)
+                if market_hit:
+                    tail = cleaned[market_hit.start():]
+                    if _DATE.search(tail):
+                        market_date_texts.append(tail)
+                    # Check if an explicit report-date label appears BEFORE the market-data cue on the same line
+                    prefix_before_market = cleaned[:market_hit.start()].strip()
+                    inline_rep = _INLINE_EXPLICIT_REPORT_DATE.search(prefix_before_market)
+                    if inline_rep:
+                        explicit_out.append(inline_rep.group(0))
+                    else:
+                        leading_date = _DATE.match(prefix_before_market)
+                        if leading_date and not _MARKET_DATA_CUE.search(previous):
+                            general_out.append(leading_date.group(0))
+                    previous = cleaned
+                    continue
+
+                labelled = _EXPLICIT_REPORT_DATE_LABEL.match(cleaned)
+                inline_labelled = _INLINE_EXPLICIT_REPORT_DATE.search(cleaned) if not labelled else None
                 dated_prefix = _DATE.match(cleaned, labelled.end() if labelled else 0)
                 suffix = cleaned[dated_prefix.end():].strip() if dated_prefix else ""
                 category_suffix = bool(re.fullmatch(
@@ -893,14 +1056,24 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                     r"首次覆盖|动态点评|研究报告|行业研究|行业报告|事件点评|投资研究|"
                     # A cover date line may end with the rating action, e.g. "2026年11月02日（维持）".
                     r"[（(](?:维持|首次|首次覆盖|上调|下调|调高|调低)(?:评级)?[）)])[\s/／|｜·—-]*)+", suffix))
-                negative_context = re.search(r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|as\s+of", previous, re.I)
-                if ((_DATE.fullmatch(cleaned) and not negative_context)
-                        or ("证券研究报告" in cleaned and _DATE.search(cleaned))
-                        or dated_prefix and (labelled or category_suffix)):
-                    result.append(cleaned)
+                negative_context = bool(_MARKET_DATA_CUE.search(previous))
+                if negative_context and _DATE.fullmatch(cleaned):
+                    market_date_texts.append(cleaned)
+                elif labelled and dated_prefix:
+                    explicit_out.append(dated_prefix.group(0))
+                elif inline_labelled:
+                    explicit_out.append(inline_labelled.group(0))
+                elif "证券研究报告" in cleaned and _DATE.search(cleaned):
+                    explicit_out.append(cleaned)
+                elif dated_prefix and category_suffix and not negative_context:
+                    explicit_out.append(dated_prefix.group(0))
+                elif _DATE.fullmatch(cleaned) and not negative_context:
+                    general_out.append(cleaned)
                 previous = cleaned
-            return result
-        date_texts = publication_lines(cover)
+            return explicit_out, general_out
+
+        explicit_date_texts, general_date_texts = publication_lines(cover)
+        date_texts = [*explicit_date_texts, *general_date_texts]
         layers: dict[tuple, list] = {}
         for char in pdf.pages[0].chars if pdf.pages else []:
             if char.get("top", 1e6) <= pdf.pages[0].height * .30:
@@ -911,20 +1084,47 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             line_band = "".join(char["text"] for char in sorted(
                 (char for char in pdf.pages[0].chars if abs(float(char["top"]) - top) <= 3),
                 key=lambda char: char["x0"]))
-            if re.search(r"市场数据|行情|收盘|基础数据|相关研[究报]|历史研[究报]|截至|as\s+of", line_band, re.I):
+            if _MARKET_DATA_CUE.search(line_band) and not _INLINE_EXPLICIT_REPORT_DATE.search(line_band):
                 continue
-            found = publication_lines("".join(char["text"] for char in sorted(chars, key=lambda char: char["x0"])))
-            positioned_dates.extend((top, text) for text in found)
+            exp_found, gen_found = publication_lines(
+                "".join(char["text"] for char in sorted(chars, key=lambda char: char["x0"]))
+            )
+            positioned_dates.extend((top, text) for text in (*exp_found, *gen_found))
         if positioned_dates:
             first_date_top = min(top for top, _text in positioned_dates)
-            date_texts.extend(text for top, text in positioned_dates if abs(top - first_date_top) <= 3)
+            top_band_texts = [text for top, text in positioned_dates if abs(top - first_date_top) <= 3]
+            date_texts.extend(top_band_texts)
+            if len(_parse_dates_unique(top_band_texts)) > 1:
+                # Overlapping different dates at the exact same header y-band always remain a conflict
+                explicit_date_texts.extend(top_band_texts)
         if not date_texts and pdf.pages and candidate.kind == "report":
-            date_texts.extend(text for _top, text in _isolated_cover_dates(pdf.pages[0]))
+            isolated = [text for _top, text in _isolated_cover_dates(pdf.pages[0])]
+            date_texts.extend(isolated)
+            general_date_texts.extend(isolated)
+
     identity_text = cover[:700] if candidate.kind == "report" else cover
     cover_normalized = re.sub(r"\s+", "", identity_text)
     names = [candidate.short_name, candidate.company_name]
     name_match = any(name and re.sub(r"\s+", "", name) in cover_normalized for name in names)
     code_match = bool(re.search(rf"(?<!\d){re.escape(candidate.code)}(?!\d)", identity_text))
+
+    # Bounded image-cover OCR fallback for reports whose ticker/date is rendered inside a banner image
+    cover_ocr_used = False
+    cover_ocr_text = ""
+    if candidate.kind == "report" and has_cover_images and (not code_match or not date_texts):
+        cover_ocr_text = _ocr_cover_banner(path)
+        if cover_ocr_text:
+            cover_ocr_used = True
+            identity_text = cover_ocr_text + "\n" + identity_text
+            cover_normalized = re.sub(r"\s+", "", identity_text)
+            name_match = name_match or any(name and re.sub(r"\s+", "", name) in cover_normalized for name in names)
+            code_match = code_match or bool(re.search(rf"(?<!\d){re.escape(candidate.code)}(?!\d)", identity_text))
+            if not date_texts:
+                ocr_exp, ocr_gen = publication_lines(cover_ocr_text)
+                explicit_date_texts.extend(ocr_exp)
+                general_date_texts.extend(ocr_gen)
+                date_texts.extend((*ocr_exp, *ocr_gen))
+
     if candidate.kind == "report":
         # A/H listings can share the issuer name. A mismatching ticker attached
         # to that name is stronger evidence than a later peer/related-stock mention.
@@ -942,26 +1142,37 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             raise SourceLookupError("下载原文首页未能确认目标 A 股股票代码；同名公司或仅有港股代码的研报不能自动匹配")
     if not name_match and not code_match:
         raise SourceLookupError("下载原文首页未核实目标公司名称或股票代码（可能为扫描件或错配文件），请补充核验")
-    publisher = (_publisher_verification(first_texts, candidate.institution, cover_publishers=cover_publishers)
+    publisher_texts = [cover_ocr_text + "\n" + first_texts[0], *first_texts[1:]] if (cover_ocr_used and first_texts) else list(first_texts)
+    publisher = (_publisher_verification(publisher_texts, candidate.institution, cover_publishers=cover_publishers)
                  if candidate.kind == "report" else
                  {"matched": name_match or code_match, "basis": "财报首页公司名称或股票代码匹配"})
+    if candidate.kind == "report" and not publisher["matched"] and back_page_text:
+        fallback_pub = _publisher_verification([*publisher_texts, back_page_text], candidate.institution, cover_publishers=cover_publishers)
+        if fallback_pub["matched"]:
+            publisher = fallback_pub
     institution_match = publisher["matched"]
     if candidate.kind == "report" and not institution_match:
         raise SourceLookupError("原文前 3 页未能核实所选券商，不能按转载平台标签认定发布机构，请核对原件")
-    dates = []
-    for match in _DATE.finditer("\n".join(date_texts)):
-        try:
-            value = date(*(int(part) for part in match.groups()))
-            if value not in dates:
-                dates.append(value)
-        except ValueError:
-            continue
+
+    explicit_dates = _parse_dates_unique(explicit_date_texts)
+    all_dates = _parse_dates_unique(date_texts)
+    market_dates = _parse_dates_unique(market_date_texts)
+    # When cover has one unambiguous explicitly labelled report date, do not let secondary
+    # unlabelled/market-data dates trigger a false date conflict (keep market_data_dates separately).
+    if len(explicit_dates) == 1:
+        dates = explicit_dates
+    else:
+        dates = all_dates
+    market_dates = [d for d in market_dates if d not in dates]
+
     proposed = _date(candidate.published_at)
     # For research the printed report date and platform date are independently recorded.
     # A filing's board-signoff date need not equal the official disclosure timestamp.
     date_match = proposed in dates
     conflict = candidate.kind == "report" and len(dates) != 1
     warnings = []
+    if cover_ocr_used:
+        warnings.append("封面顶部图像经本地 OCR 补充识别（已核对公司代码与报告日期）")
     if candidate.kind == "report" and not institution_match:
         warnings.append("原文前 3 页未自动确认券商名称，机构仍待核验")
     if candidate.kind == "report" and conflict:
@@ -969,7 +1180,9 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                         ("原文日期与平台日期不一致" if dates else "原文日期未能自动定位，日期待核验"))
     elif candidate.kind == "report" and not date_match:
         warnings.append(f"平台日期 {proposed} 与原文日期 {dates[0]} 不一致；采用原文明确标示日期")
-    if not header.strip():
+    if market_dates and len(dates) == 1:
+        warnings.append(f"封面另含市场数据基准日 {'、'.join(str(d) for d in market_dates)}，已与报告日期 {dates[0]} 区分")
+    if not header.strip() and not cover_ocr_text.strip():
         warnings.append("扫描页尚无可检索文本；本次不执行 OCR")
     return {"company_matched": name_match or code_match, "code_matched": code_match,
             "institution_matched": institution_match, "date_matched": date_match,
@@ -978,6 +1191,8 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
             "effective_published_at": str(dates[0]) if candidate.kind == "report" and len(dates) == 1 else str(proposed),
             "platform_date_differs": candidate.kind == "report" and bool(dates) and not date_match,
             "checked_pages": min(3, len(first_texts)), "warnings": warnings,
+            **({"market_data_dates": [str(d) for d in market_dates]} if market_dates else {}),
+            **({"cover_ocr_used": True, "cover_ocr_basis": "封面顶部图像本地OCR补充核验"} if cover_ocr_used else {}),
             **({"institution_witnesses": cover_publishers} if cover_publishers else {}),
             "scope": "仅校验来源元数据，不代表全文内容和图表已核实"}
 

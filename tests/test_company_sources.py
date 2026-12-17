@@ -347,3 +347,88 @@ def test_related_company_in_later_pages_does_not_validate_wrong_cover(tmp_path):
     with client(lambda request: httpx.Response(200, content=output.getvalue())) as live:
         with pytest.raises(SourceLookupError, match="首页"):
             download_candidate(candidate(download_url="https://pdf.dfcfw.com/a.pdf"), tmp_path, client=live)
+
+
+def test_dual_date_cover_separates_report_date_and_market_data_date(tmp_path):
+    """Report date + market data date on the same line or adjacent lines must not cause false date_conflict."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+    if "STSong-Light" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    output = io.BytesIO()
+    canvas = Canvas(output)
+    canvas.setFont("STSong-Light", 11)
+    canvas.drawString(40, 770, "开源证券 证券研究报告")
+    canvas.drawString(40, 750, "报告日期：2026年03月30日   市场数据：2026年03月27日")
+    canvas.drawString(40, 725, "示例科技（000333.SZ）2025年报点评")
+    canvas.drawString(40, 700, "数据日期：2026-03-27")
+    canvas.save()
+    cand = replace(candidate(download_url="https://pdf.dfcfw.com/dual.pdf"),
+                   institution="开源证券", published_at="2026-03-30")
+    with client(lambda request: httpx.Response(200, content=output.getvalue())) as live:
+        result = download_candidate(cand, tmp_path, client=live)
+    ver = result.provenance["verification"]
+    assert not result.metadata.date_conflict
+    assert result.metadata.published_at == date(2026, 3, 30)
+    assert ver["printed_dates"] == ["2026-03-30"]
+    assert ver.get("market_data_dates") == ["2026-03-27"]
+
+
+def test_image_cover_ocr_fallback_and_hk_ticker_guard(tmp_path, monkeypatch):
+    """When cover ticker/date live in a raster banner image, bounded OCR resolves identity while keeping A/H guard."""
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+    if "STSong-Light" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+
+    def _pdf_with_cover_image(body_text: str, back_text: str) -> bytes:
+        img_buf = io.BytesIO()
+        Image.new("RGB", (200, 60), color=(240, 240, 240)).save(img_buf, format="PNG")
+        img_buf.seek(0)
+        out = io.BytesIO()
+        cv = Canvas(out)
+        cv.drawImage(ImageReader(img_buf), 40, 740, width=200, height=60)
+        cv.setFont("STSong-Light", 10)
+        cv.drawString(40, 680, body_text)
+        for _ in range(3):
+            cv.showPage()
+        cv.setFont("STSong-Light", 10)
+        cv.drawString(40, 740, back_text)
+        cv.save()
+        return out.getvalue()
+
+    payload = _pdf_with_cover_image(
+        "业绩简评：2026年4月27日公司发布一季报，营收快速增长。来源：公司年报、国金证券研究所",
+        "本报告版权归“国金证券股份有限公司”所有",
+    )
+    cand = replace(candidate(download_url="https://pdf.dfcfw.com/imgcover.pdf"),
+                   institution="国金证券", published_at="2026-05-05")
+
+    # 1. Valid A-share OCR cover passes & resolves printed report date
+    monkeypatch.setattr(
+        sources,
+        "_ocr_cover_banner",
+        lambda _p: "国金证券\nExample Technology（000333.SZ）\n2026年04月30日\n公司点评\n证券研究报告",
+    )
+    with client(lambda request: httpx.Response(200, content=payload)) as live:
+        result = download_candidate(cand, tmp_path / "ok", client=live)
+    ver = result.provenance["verification"]
+    assert ver["cover_ocr_used"] is True
+    assert not result.metadata.date_conflict
+    assert result.metadata.published_at == date(2026, 4, 30)
+    assert ver["printed_dates"] == ["2026-04-30"]
+
+    # 2. Hong Kong ticker in OCR cover must still be rejected strictly
+    monkeypatch.setattr(
+        sources,
+        "_ocr_cover_banner",
+        lambda _p: "国金证券\nExample Technology（06690.HK）\n2026年04月30日\n证券研究报告",
+    )
+    with client(lambda request: httpx.Response(200, content=payload)) as live:
+        with pytest.raises(SourceLookupError, match="其他证券代码"):
+            download_candidate(cand, tmp_path / "hk", client=live)
+

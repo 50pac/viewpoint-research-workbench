@@ -186,6 +186,23 @@ def _normalize(supplied):
     if "evidence_gap_confirmations" in spec:
         from .evidence_gap import normalize_confirmations
         normalized["evidence_gap_confirmations"] = normalize_confirmations(spec["evidence_gap_confirmations"])
+    if "use_ai_modern_layers" in spec:
+        if type(spec["use_ai_modern_layers"]) is not bool:
+            raise ValueError("现代复盘层模型开关须为布尔值")
+        normalized["use_ai_modern_layers"] = spec["use_ai_modern_layers"]
+    if "fetch_valuation_market" in spec:
+        if type(spec["fetch_valuation_market"]) is not bool:
+            raise ValueError("估值行情联网开关须为布尔值")
+        normalized["fetch_valuation_market"] = spec["fetch_valuation_market"]
+    if "valuation_peer_codes" in spec:
+        codes = spec["valuation_peer_codes"]
+        if (
+            not isinstance(codes, list)
+            or len(codes) > 12
+            or any(not isinstance(c, str) or not re.fullmatch(r"\d{6}", c.strip()) for c in codes)
+        ):
+            raise ValueError("可比同行证券代码须为最多12个六位数字代码")
+        normalized["valuation_peer_codes"] = list(dict.fromkeys(c.strip() for c in codes))
     if "parent_online_job_id" in spec or "date_confirmation" in spec:
         parent, confirmations = spec.get("parent_online_job_id"), spec.get("date_confirmation")
         required = {"candidate_id", "title", "listing_date", "verified_date", "basis"}
@@ -1098,7 +1115,8 @@ class OnlineAnalysisManager:
                     "financial_document_ids": financial, "report_document_ids": reports,
                     "supporting_document_ids": supporting,
                     **{key: spec[key] for key in ("material_start", "material_end", "financial_comparison_type", "research_selection",
-                                                  "evidence_gap_confirmations") if key in spec},
+                                                  "evidence_gap_confirmations", "use_ai_modern_layers",
+                                                  "fetch_valuation_market", "valuation_peer_codes") if key in spec},
                     "online_acquisition": {"job_id": identifier,
                         "requested_financial_count": requested_financial,
                         "requested_report_count": requested_reports,

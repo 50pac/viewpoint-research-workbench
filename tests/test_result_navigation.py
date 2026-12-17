@@ -84,8 +84,14 @@ def results(archive, monkeypatch):
     return {"archive": archive, "stored": stored, "trial": trial_snapshot}
 
 
+def _enter_app():
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["workflow-entered"] = True
+    return at.run()
+
+
 def _open_query():
-    at = AppTest.from_file(str(APP), default_timeout=30).run()
+    at = _enter_app()
     at.button(key="workflow-go-查询结果").click().run()
     assert not at.exception and not at.error
     return at
@@ -113,7 +119,7 @@ def test_selected_history_and_global_view_restore_in_new_session(results):
     at = _open_query()
     at.selectbox(key="result-query-selected").set_value("production:a-financial").run()
     at.button(key="workflow-go-报告下载与打印").click().run()
-    fresh = AppTest.from_file(str(APP), default_timeout=30).run()
+    fresh = _enter_app()
     assert not fresh.exception and not fresh.error
     assert fresh.session_state["workflow-view"] == "报告下载与打印"
     assert fresh.selectbox(key="result-query-selected").value == "production:a-financial"
@@ -163,7 +169,7 @@ def test_detail_view_restore_after_refresh_and_result_switch(results):
     at.selectbox(key="result-query-selected").set_value("production:a-financial").run()
     at.selectbox(key="result-query-selected").set_value("production:b-research").run()
     assert at.radio(key="b-research-result-view").value == "分析流程"
-    fresh = AppTest.from_file(str(APP), default_timeout=30).run()
+    fresh = _enter_app()
     assert not fresh.exception and not fresh.error
     assert fresh.selectbox(key="result-query-selected").value == "production:b-research"
     assert fresh.radio(key="b-research-result-view").value == "分析流程"

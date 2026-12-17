@@ -580,8 +580,28 @@ hr, [data-testid="stDivider"] { border-color: var(--wb-line); }
 .dc-stage {
   position: relative;
   width: 100%;
-  height: clamp(190px, 23vw, 280px);
+  height: clamp(170px, 21vw, 250px);
   display: block;
+}
+.dc-tagline {
+  margin: clamp(10px, 1.4vw, 18px) 0 0;
+  text-align: center;
+  color: var(--wb-bone);
+  font-size: clamp(16px, 1.8vw, 22px);
+  font-weight: 600;
+  letter-spacing: .28em;
+  text-indent: .28em;
+  line-height: 1.4;
+}
+.st-key-wb-landing-search {
+  max-width: 720px;
+  margin: clamp(18px, 3vh, 36px) auto 0;
+  padding: clamp(20px, 2.4vw, 30px) clamp(22px, 2.8vw, 34px);
+  background: linear-gradient(180deg, rgba(22, 22, 28, .72), rgba(12, 12, 16, .84));
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border-radius: 22px;
+  box-shadow: var(--wb-shadow-glass);
 }
 .dc-svg {
   position: absolute;
@@ -1251,45 +1271,12 @@ def _hero_markup(
     view: str | None = None,
     mode: str | None = None,
 ) -> str:
-    active_view = str(view if view is not None else (st.session_state.get("workflow-view") or "新建分析"))
-    active_mode = str(mode if mode is not None else (st.session_state.get("workflow-mode") or "financial"))
-    mode_label = _MODE_LABELS.get(active_mode, "财报分析 · FINANCIAL")
-
-    if company:
-        company_name = str(company.get("short_name") or company.get("name") or "目标公司")
-        company_details = " · ".join(str(company[k]) for k in ("code", "exchange") if company.get(k))
-    else:
-        company_name = "观点变迁 · 投研工作台"
-        company_details = "从原始资料到研究结论，让每一次判断有据可查"
-
+    del company, view, mode
     wordmark = _wordmark_svg_markup("Deep Check")
     return (
         '<section class="wb-hero dc-root dc-on" id="dc-wordmark-root" aria-label="Deep Check 投研工作台">'
         f'<div class="dc-stage">{wordmark}</div>'
-        '<div class="dc-cols">'
-        '<div class="dc-rise" style="--i:0">'
-        '<p class="dc-h">Research Target</p>'
-        f'<p class="dc-val">{escape(company_name)}</p>'
-        + (f'<p class="dc-sub">{escape(company_details)}</p>' if company_details else "")
-        + "</div>"
-        '<div class="dc-rise" style="--i:1">'
-        '<p class="dc-h">Active Scope</p>'
-        '<ul class="dc-list">'
-        f'<li><span class="dc-link-item">{escape(active_view)}</span></li>'
-        f'<li><span class="dc-link-item">{escape(mode_label)}</span></li>'
-        "</ul></div>"
-        '<div class="dc-rise" style="--i:2">'
-        '<p class="dc-h">Discipline</p>'
-        '<ul class="dc-list">'
-        '<li><span class="dc-link-item">原格核对 · 留档可溯</span></li>'
-        '<li><span class="dc-link-item">未再提及不等于撤回</span></li>'
-        "</ul></div>"
-        '<div class="dc-rise" style="--i:3">'
-        '<p class="dc-h">Workbench Status</p>'
-        '<p class="dc-time" data-dc-clock>LOCAL ARCHIVE</p>'
-        '<p class="dc-avail"><span class="dc-dot" aria-hidden="true"></span><span>Source-backed ready</span></p>'
-        "</div>"
-        "</div>"
+        '<p class="dc-tagline">投研工作台</p>'
         "</section>"
     )
 

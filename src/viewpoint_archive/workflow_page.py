@@ -1831,6 +1831,120 @@ def _query_results(archive, store, callbacks, reports_only=False):
                     [item for candidate, item in entries if candidate is owner], store=store, derived=derived)
 
 
+def _landing_company_search(archive, store):
+    """Initial minimal entry screen: only Deep Check hero + target company search box."""
+    from .company_sources import CompanyDirectory
+
+    def _local_matches(query_text: str) -> list[dict]:
+        needle = query_text.strip().lower()
+        if not needle:
+            return []
+        matched: list[dict] = []
+        seen: set[str] = set()
+        for document in _document_choices(archive):
+            name = str(document.meta.company or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            if needle in name.lower():
+                seen.add(name.lower())
+                matched.append({
+                    "name": name,
+                    "short_name": name,
+                    "code": "",
+                    "exchange": "",
+                    "verified": False,
+                })
+        return matched
+
+    with st.container(key="wb-landing-search"):
+        with st.form("company-search", border=False):
+            query = st.text_input(
+                "搜索目标公司",
+                placeholder="输入 A 股公司全称、简称或股票代码",
+                value=st.session_state.get("landing-query", ""),
+            )
+            search = st.form_submit_button("搜索公司", type="primary")
+        if search:
+            cleaned = query.strip()
+            st.session_state["landing-query"] = cleaned
+            if not cleaned:
+                st.info("请输入目标公司名称、简称或股票代码。")
+                return
+            found: list[dict] = []
+            warnings: list[str] = []
+            with st.spinner("正在查询公司名称与交易所…"):
+                try:
+                    result = CompanyDirectory(archive.root / "online-cache").search(cleaned)
+                    found = [_dict(c) for c in result.companies]
+                    warnings = list(result.warnings)
+                except Exception as exc:
+                    warnings.append(f"公司目录暂时不可用：{exc}。")
+            for warning in warnings:
+                st.warning(warning)
+            if not found:
+                found = _local_matches(cleaned)
+            if len(found) == 1:
+                chosen = found[0]
+                store.save(
+                    "global",
+                    query=cleaned,
+                    company_candidates=found,
+                    company=chosen,
+                    company_confirmation_required=False,
+                    company_search_unresolved=False,
+                    confirmed_company_key=company_key(chosen),
+                    view="新建分析",
+                )
+                st.session_state["workflow-view"] = "新建分析"
+                st.session_state["workflow-entered"] = True
+                st.session_state.pop("workflow-company", None)
+                st.session_state.pop("landing-candidates", None)
+                st.rerun()
+            elif len(found) > 1:
+                store.save(
+                    "global",
+                    query=cleaned,
+                    company_candidates=found,
+                    company=found[0],
+                    company_confirmation_required=True,
+                    company_search_unresolved=False,
+                    confirmed_company_key=None,
+                )
+                st.session_state["landing-candidates"] = found
+            else:
+                store.save("global", query=cleaned, company_search_unresolved=True)
+                st.session_state.pop("landing-candidates", None)
+                st.info("没有找到匹配的 A 股公司，请检查公司名称或股票代码后重试。")
+
+        candidates = st.session_state.get("landing-candidates") or []
+        if candidates:
+            choices = {}
+            for row in candidates:
+                choices.setdefault(company_key(row), row)
+            options = list(choices)
+            selected = st.selectbox(
+                "目标公司（名称与交易所）",
+                options,
+                format_func=lambda key: _company_label(choices[key]),
+                key="landing-company-select",
+            )
+            if st.button("进入工作台", type="primary", key="landing-enter-company"):
+                chosen = choices[selected]
+                store.save(
+                    "global",
+                    company=chosen,
+                    company_confirmation_required=False,
+                    company_search_unresolved=False,
+                    confirmed_company_key=selected,
+                    view="新建分析",
+                )
+                st.session_state["workflow-view"] = "新建分析"
+                st.session_state["workflow-entered"] = True
+                st.session_state.pop("workflow-company", None)
+                st.session_state.pop("landing-candidates", None)
+                st.rerun()
+
+
 def workflow_page(archive, callbacks):
     store = DraftStore(archive)
     next_mode = st.session_state.pop("workflow-next-mode", None)
@@ -1838,6 +1952,7 @@ def workflow_page(archive, callbacks):
         st.session_state["workflow-mode"] = next_mode
     pending = st.session_state.pop("workflow-next-run", None)
     if pending:
+        st.session_state["workflow-entered"] = True
         snapshot = _progress_snapshot(archive, pending)
         company = snapshot.get("company")
         if not isinstance(company, dict):
@@ -1858,6 +1973,9 @@ def workflow_page(archive, callbacks):
             store.save(key, selected_run=pending, panel="结果与复核")
         for suffix in ("-panel", "-selected-run"):
             st.session_state.pop(key + suffix, None)
+    if not st.session_state.get("workflow-entered"):
+        _landing_company_search(archive, store)
+        return
     global_draft = store.read("global")
     views = ("新建分析", "查询结果", "报告下载与打印")
     if st.session_state.get("workflow-view") not in views:

@@ -35,13 +35,19 @@ def archive(tmp_path, monkeypatch):
     owner.close()
 
 
+def _open_app():
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["workflow-entered"] = True
+    return at.run()
+
+
 def test_gap_step_suggests_point_in_time_filing_and_adds_only_on_confirm(archive):
     ids = archive.test_ids
     store = DraftStore(archive)
     key = scope_key("comprehensive", COMPANY)
     store.save("global", company=COMPANY, mode="comprehensive")
     store.save(key, financial_ids=[ids["fy24"]], report_ids=[ids["report"]], material_end="2026-10-21")
-    at = AppTest.from_file(APP, default_timeout=30).run()
+    at = _open_app()
     assert not at.exception, at.exception
     assert any("补齐建议" in item.value for item in at.markdown)
     gap = at.checkbox(key=f"{key}-gap-gap-2025Q3")
@@ -97,7 +103,7 @@ def test_per_item_confirmation_and_untouched_selection_when_skipped(archive):
     key = scope_key("comprehensive", COMPANY)
     store.save("global", company=COMPANY, mode="comprehensive")
     store.save(key, financial_ids=[ids["fy24"]], report_ids=[ids["report"]], material_end="2026-10-21")
-    at = AppTest.from_file(APP, default_timeout=30).run()
+    at = _open_app()
     assert at.button(key=key + "-gap-some").disabled
     at.run()
     assert list(at.session_state[key + "-financial_ids"]) == [ids["fy24"]]
@@ -128,7 +134,7 @@ def test_confirmation_record_reaches_the_new_task_specification(archive):
     key = scope_key("comprehensive", COMPANY)
     store.save("global", company=COMPANY, mode="comprehensive", company_confirmed=True)
     store.save(key, financial_ids=[ids["fy24"]], report_ids=[ids["report"]], material_end="2026-10-21")
-    at = AppTest.from_file(APP, default_timeout=30).run()
+    at = _open_app()
     at.button(key=key + "-gap-all").click().run()
     start = at.button(key=key + "-start")
     assert not start.disabled

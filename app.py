@@ -647,7 +647,8 @@ def main() -> None:
                                 "show_chart_observation": show_chart_observation})
     except Exception as exc:
         st.error(f"档案服务暂时无法打开：{exc}")
-    st.caption("变化是否成立与解释是否有证据是两个独立判断。未再提及不等于撤回，证据不足不等于观点错误。")
+    if st.session_state.get("workflow-entered"):
+        st.caption("变化是否成立与解释是否有证据是两个独立判断。未再提及不等于撤回，证据不足不等于观点错误。")
 
 
 if __name__ == "__main__":

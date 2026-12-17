@@ -25,9 +25,42 @@ def archive(tmp_path, monkeypatch):
     owner.close()
 
 
-def test_three_entries_and_drafts_survive_mode_company_switch_and_fresh_session(archive):
+def _enter_app(app_path):
+    at = AppTest.from_file(str(app_path), default_timeout=30)
+    at.session_state["workflow-entered"] = True
+    return at.run()
+
+
+def test_initial_landing_shows_only_hero_and_company_search(archive, monkeypatch):
+    from viewpoint_archive.company_sources import Company, CompanySearchResult
+
+    def search(directory, query):
+        return CompanySearchResult(
+            [Company("600123", "搜索示例股份有限公司", "搜索示例", "SSE")], []
+        )
+
+    monkeypatch.setattr("viewpoint_archive.company_sources.CompanyDirectory.search", search)
     app = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app), default_timeout=30).run()
+    assert not at.exception and not at.error
+    # Landing page shows only Deep Check + 投研工作台 hero and company search box.
+    assert [item.label for item in at.text_input] == ["搜索目标公司"]
+    assert [item.label for item in at.button] == ["搜索公司"]
+    assert len(at.radio) == 0
+    assert len(at.selectbox) == 0
+    assert not at.get("file_uploader")
+    # Searching a unique company enters the full workbench directly.
+    at.text_input[0].set_value("600123")
+    at.button[0].click().run()
+    assert not at.exception and not at.error
+    assert at.session_state["workflow-entered"] is True
+    assert at.radio(key="workflow-mode").options == ["财报分析", "研报分析", "综合分析"]
+    assert at.selectbox(key="workflow-company").value == "600123"
+
+
+def test_three_entries_and_drafts_survive_mode_company_switch_and_fresh_session(archive):
+    app = Path(__file__).resolve().parents[1] / "app.py"
+    at = _enter_app(app)
     assert not at.exception and not at.error
     assert at.radio(key="workflow-mode").options == ["财报分析", "研报分析", "综合分析"]
     company = at.selectbox(key="workflow-company").value
@@ -42,7 +75,7 @@ def test_three_entries_and_drafts_survive_mode_company_switch_and_fresh_session(
     at.radio(key="workflow-mode").set_value("financial").run()
     at.selectbox(key="workflow-company").set_value(company).run()
     assert selected_materials(at, key) == financial
-    fresh = AppTest.from_file(str(app), default_timeout=30).run()
+    fresh = _enter_app(app)
     assert not fresh.exception and not fresh.error
     assert selected_materials(fresh, key) == financial
 
@@ -58,7 +91,7 @@ def test_single_result_labels_and_exports_do_not_pretend_comparison(archive):
     store = DraftStore(archive)
     store.save("global", company=company, mode="research")
     store.save(scope_key("research", company), panel="结果与复核", selected_run=run_id)
-    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+    at = _enter_app(Path(__file__).resolve().parents[1] / "app.py")
     assert not at.exception
     assert any(item.value == "本次分析要点" for item in at.subheader)
     at.checkbox(key=run_id + "-full-workpaper").check().run()
@@ -80,7 +113,7 @@ def test_company_search_and_upload_remain_without_offline_setup(archive, monkeyp
             [Company("600123", "搜索示例股份有限公司", "搜索示例", "SSE")], [])
 
     monkeypatch.setattr("viewpoint_archive.company_sources.CompanyDirectory.search", search)
-    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+    at = _enter_app(Path(__file__).resolve().parents[1] / "app.py")
     assert not any("离线准备" in item.label for item in at.expander)
     assert not any(str(item.key or "").startswith("offline-company") for item in at.text_input)
     assert at.get("file_uploader")
@@ -105,7 +138,7 @@ def test_native_financial_partial_result_still_displays_evidence_and_exports(arc
     store = DraftStore(archive)
     store.save("global", company=company, mode="financial")
     store.save(scope_key("financial", company), panel="结果与复核", selected_run=run_id)
-    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+    at = _enter_app(Path(__file__).resolve().parents[1] / "app.py")
     assert not at.exception
     assert not any("档案服务暂时无法打开" in item.value or "导出前的来源核验未通过" in item.value for item in at.error)
     next(button for button in at.button if button.label == "生成下载文件").click().run()

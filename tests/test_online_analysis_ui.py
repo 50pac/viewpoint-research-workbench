@@ -21,6 +21,7 @@ COMPANY = {"name": "示例股份有限公司", "short_name": "示例", "code": "
 OTHER = {"name": "另一示例股份有限公司", "short_name": "另一示例", "code": "600124", "exchange": "上交所", "verified": True}
 SOURCE = (
     "import streamlit as st\n"
+    "st.session_state.setdefault('workflow-entered', True)\n"
     "from viewpoint_archive.workflow_page import workflow_page\n"
     "workflow_page(st.session_state.owner, {'pair_results': lambda *a, **k: None, "
     "'show_quote': lambda *a, **k: None, 'show_chart_observation': lambda *a, **k: None})\n"

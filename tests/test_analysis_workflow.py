@@ -319,6 +319,7 @@ def test_real_financial_pipeline_and_legacy_index_never_include_internal_receipt
             "workflow_page(st.session_state.owner, {'pair_results':app.results_page,'show_quote':app.show_quote,'show_chart_observation':app.show_chart_observation})",
             default_timeout=60)
         full.session_state["owner"] = archive
+        full.session_state["workflow-entered"] = True
         full.run()
         assert not full.exception
         assert all("财务原格取证部分完成" in item.value for item in full.error)

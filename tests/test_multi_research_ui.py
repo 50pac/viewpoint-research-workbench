@@ -36,6 +36,7 @@ def test_three_institution_brief_review_switch_pdf_and_local_correction(tmp_path
         )
         ui = AppTest.from_string(source, default_timeout=60)
         ui.session_state["owner"] = archive
+        ui.session_state["workflow-entered"] = True
         ui.run()
         _assert_clean(ui)
         assert any(element.value == "本次分析要点" for element in ui.subheader)

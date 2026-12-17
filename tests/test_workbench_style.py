@@ -28,7 +28,9 @@ def test_visual_layer_preserves_controls_and_escapes_company_text():
     assert not at.exception
     assert at.radio(key="workflow-mode").options == ["财报分析", "研报分析", "综合分析"]
     hero = next(value.value for value in at.markdown if 'class="wb-hero' in value.value)
-    assert "<script>" not in hero and "&lt;script&gt;" in hero
+    assert 'aria-label="Deep Check"' in hero
+    assert "投研工作台" in hero
+    assert "<script>" not in hero
     assert at.get("download_button")[0].label == "下载报告"
     assert at.warning[0].value == "原件存在未识别内容"
     at.radio(key="workflow-mode").set_value("综合分析").run()
@@ -57,9 +59,10 @@ def test_deep_check_marker_wordmark_renders_safely():
     hero = next(value.value for value in at.markdown if 'class="wb-hero' in value.value)
     assert 'id="dc-wordmark-svg"' in hero
     assert 'aria-label="Deep Check"' in hero
-    assert 'class="dc-cols"' in hero
-    assert "综合分析 · SYNTHESIS" in hero
-    assert "<b>" not in hero and "&lt;b&gt;" in hero
+    assert 'class="dc-tagline"' in hero
+    assert "投研工作台" in hero
+    assert 'class="dc-cols"' not in hero
+    assert "<b>" not in hero
     assert any("dc-wordmark-root" in item.proto.body and "dc-mosaic-sky" in item.proto.body for item in at.get("html"))
     at.button(key="workflow-go-新建分析").click().run()
     assert not at.exception

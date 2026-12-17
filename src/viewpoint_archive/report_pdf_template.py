@@ -198,7 +198,7 @@ class _Report(BaseDocTemplate):
             canvas.line(self.leftMargin, A4[1] - 14.5 * mm, A4[0] - self.rightMargin, A4[1] - 14.5 * mm)
             canvas.setFont(normal, 7.2)
             canvas.setFillColor(_GRAY)
-            canvas.drawString(self.leftMargin, A4[1] - 12 * mm, "观点变迁 · 投研工作台")
+            canvas.drawString(self.leftMargin, A4[1] - 12 * mm, "Deep Check · 投研工作台")
             canvas.drawRightString(A4[0] - self.rightMargin, A4[1] - 12 * mm,
                                   _text(self.model.get("status_label") or "分析记录"))
         canvas.setStrokeColor(_LINE)
@@ -546,13 +546,13 @@ def _valuation_history_chart_drawing(valuation: dict) -> Drawing | None:
         lbl = f"{yv:.1f}{chosen_unit}" if chosen_unit == "x" else f"{yv:.1f}"
         drawing.add(String(left - 4, yp - 2.5, lbl, fontName=font_reg, fontSize=6.8, fillColor=_GRAY, textAnchor="end"))
 
-    # Filing disclosure vertical dashed markers
+    # Filing disclosure vertical dashed markers (staggered & right-edge clamped so labels never collide)
     date_to_idx = {d: i for i, (d, _) in enumerate(valid_pts)}
     last_label_x = -999.0
+    stagger_row = 0
     for m_date, m_label in sorted(marker_dates.items()):
         idx = date_to_idx.get(m_date)
         if idx is None:
-            # Find nearest trading date
             for i, (d, _) in enumerate(valid_pts):
                 if d >= m_date:
                     idx = i
@@ -561,10 +561,17 @@ def _valuation_history_chart_drawing(valuation: dict) -> Drawing | None:
             continue
         xm = _x(idx)
         drawing.add(Line(xm, bottom, xm, bottom + plot_h, strokeColor=colors.HexColor("#D97706"), strokeWidth=0.7, strokeDashArray=[2.5, 2.5]))
-        if xm - last_label_x >= 34:
-            short_lbl = m_label[:8]
-            drawing.add(String(xm + 1.5, bottom + plot_h - 8.5, short_lbl, fontName=font_reg, fontSize=6.0, fillColor=_AMBER))
-            last_label_x = xm
+        short_lbl = m_label.replace("披露", "")[:7]
+        if xm - last_label_x < 46:
+            stagger_row = 1 - stagger_row
+        else:
+            stagger_row = 0
+        y_lbl = bottom + plot_h - 8.5 - stagger_row * 9.0
+        if xm > left + plot_w - 42:
+            drawing.add(String(xm - 2.0, y_lbl, short_lbl, fontName=font_reg, fontSize=5.8, fillColor=_AMBER, textAnchor="end"))
+        else:
+            drawing.add(String(xm + 2.0, y_lbl, short_lbl, fontName=font_reg, fontSize=5.8, fillColor=_AMBER))
+        last_label_x = xm
 
     # Main valuation curve polyline
     poly_coords: list[float] = []
@@ -856,28 +863,30 @@ def _build_story(model, styles):
         story.append(_note("本次为阶段结果。已完成结论与未完成范围同时保留，请结合附录中的缺口和失败说明阅读。",
                            styles, amber=True))
     story.append(Spacer(1, 4 * mm))
-    story.extend(_executive_synthesis_flowables(model, styles))
+    exec_synth = _executive_synthesis_flowables(model, styles)
+    story.extend(exec_synth)
     if model.get("materials"):
         story.extend(_materials(model["materials"], styles))
     if model.get("counts"):
         story.extend(_metrics(model["counts"], styles))
         story.append(_p("分类条目可能描述同一变化；不同期间、财务事实与研报预测修订应分别阅读。数量不代表独立投资机会。",
                         styles, "small"))
-    subheading("研究摘要")
     summary = model.get("summary") or []
-    if summary:
-        for index, item in enumerate(summary, 1):
-            title = _text(item.get("title")) or "摘要结论"
-            reference = _text(item.get("ref"))
-            heading_text = f"{index:02d}  {title}" + (f"  [{reference}]" if reference else "")
-            if model.get("materials") and item.get("category"):
-                heading_text += "  |  " + _text(item["category"])
-            story.append(_p(heading_text, styles, "h2"))
-            if not model.get("materials") and item.get("category"):
-                story.append(_p(item["category"], styles, "small"))
-            story.append(_p(item.get("text") or "本记录未登记摘要正文。", styles))
-    else:
-        story.append(_p("当前记录尚无可展示的结论摘要；已保留资料范围、任务状态和现有证据。", styles))
+    if summary or not exec_synth:
+        subheading("研究摘要")
+        if summary:
+            for index, item in enumerate(summary, 1):
+                title = _text(item.get("title")) or "摘要结论"
+                reference = _text(item.get("ref"))
+                heading_text = f"{index:02d}  {title}" + (f"  [{reference}]" if reference else "")
+                if model.get("materials") and item.get("category"):
+                    heading_text += "  |  " + _text(item["category"])
+                story.append(_p(heading_text, styles, "h2"))
+                if not model.get("materials") and item.get("category"):
+                    story.append(_p(item["category"], styles, "small"))
+                story.append(_p(item.get("text") or "本记录未登记摘要正文。", styles))
+        else:
+            story.append(_p("当前记录尚无可展示的结论摘要；已保留资料范围、任务状态和现有证据。", styles))
 
     section("阅读导航与分析口径", "report-navigation")
     toc = TableOfContents()

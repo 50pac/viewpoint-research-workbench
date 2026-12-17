@@ -273,6 +273,301 @@ def _failure_message(events):
     return "Codex 调用失败，详见该次调用的 stderr.txt 和 events.jsonl"
 
 
+def resolve_antigravity_executable() -> str | None:
+    """Find the installed Antigravity CLI (`agy`) across standard & T3 Code locations."""
+    configured = os.environ.get("VIEWPOINT_AGY_EXECUTABLE")
+    if configured:
+        path = Path(configured).expanduser()
+        return str(path.resolve()) if path.is_file() else None
+    for name in ("agy", "agy.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    home = Path.home()
+    candidates: list[Path] = []
+    for direct in (home / ".gemini" / "bin" / "agy.exe", home / ".gemini" / "bin" / "agy"):
+        if direct.is_file():
+            candidates.append(direct)
+    t3_versions = home / ".t3" / "tools" / "antigravity-acp"
+    if t3_versions.is_dir():
+        for pattern in ("*/versions/*/agy.exe", "*/versions/*/agy"):
+            candidates.extend(path for path in t3_versions.glob(pattern) if path.is_file())
+    if candidates:
+        return str(max(candidates, key=lambda path: path.stat().st_mtime).resolve())
+    return None
+
+
+def _agy_failure_message(events: list[dict], stderr_text: str) -> str:
+    """Extract a concise Chinese diagnostic from Antigravity CLI stream-json events or stderr."""
+    raw = ""
+    for event in reversed(events):
+        if event.get("event") == "result":
+            res = event.get("result") or {}
+            if isinstance(res, dict) and res.get("error"):
+                raw = str(res["error"])
+                break
+        if event.get("error"):
+            err = event["error"]
+            raw = str(err.get("message", err) if isinstance(err, dict) else err)
+            break
+    if not raw:
+        raw = (stderr_text or "").strip()
+    lower = raw.lower()
+    if "not signed in" in lower or "authentication required" in lower or "please sign in" in lower:
+        return "Antigravity CLI 尚未登录，请先在终端运行 `agy login` 完成登录后重试。"
+    if raw:
+        return f"Antigravity CLI 调用失败：{raw[:600]}"
+    return "Antigravity CLI 调用失败，详见该次调用的 stderr.txt 和 events.jsonl"
+
+
+class AntigravityProvider:
+    """Bounded structured-output provider backed by Google Antigravity CLI (`agy`)."""
+
+    def __init__(
+        self,
+        model: str | None = None,
+        executable: str | None = None,
+        *,
+        call_timeout: float = 90,
+        reasoning_effort: str | None = None,
+        chart_timeout: float = 180,
+    ):
+        self.model = (
+            model
+            if model is not None
+            else (os.environ.get("VIEWPOINT_AGY_MODEL") or os.environ.get("VIEWPOINT_MODEL") or "gemini-4-neon")
+        )
+        self.executable = executable or resolve_antigravity_executable()
+        self.call_timeout = float(os.environ.get("VIEWPOINT_CALL_TIMEOUT", call_timeout))
+        self.chart_timeout = float(os.environ.get("VIEWPOINT_CHART_TIMEOUT", chart_timeout))
+        self.reasoning_effort = (
+            reasoning_effort
+            or os.environ.get("VIEWPOINT_AGY_EFFORT")
+            or os.environ.get("VIEWPOINT_REASONING_EFFORT")
+            or "high"
+        )
+        if not 0 < self.call_timeout <= 300:
+            raise ValueError("单次模型时限须在0至300秒之间")
+        if not 0 < self.chart_timeout <= 300:
+            raise ValueError("图表模型时限须在0至300秒之间")
+        if self.reasoning_effort not in {"none", "low", "medium", "high", "xhigh", "max"}:
+            raise ValueError("项目推理强度须为none、low、medium、high、xhigh或max")
+
+    def cached_extraction(self, payload: dict, schema: dict, calls_dir: Path) -> tuple[dict, str] | None:
+        return self.cached_response("extract", payload, schema, calls_dir)
+
+    def cached_response(
+        self,
+        task: str,
+        payload: dict,
+        schema: dict,
+        calls_dir: Path,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> tuple[dict, str] | None:
+        effective_effort = reasoning_effort or self.reasoning_effort
+        if effective_effort not in {"none", "low", "medium", "high", "xhigh", "max"}:
+            raise ValueError("项目推理强度须为none、low、medium、high、xhigh或max")
+        _validated_images(task, payload, Path(calls_dir).resolve().parent)
+        schema = _strict_schema(schema)
+        prompt = make_prompt(task, payload)
+        for folder in sorted(calls_dir.glob("*"), reverse=True):
+            if not folder.is_dir():
+                continue
+            try:
+                status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+                if (
+                    status.get("status") != "received"
+                    or status.get("model") != self.model
+                    or status.get("task") != task
+                    or status.get("reasoning_effort", "low") != effective_effort
+                ):
+                    continue
+                if (folder / "input.txt").read_text(encoding="utf-8") != prompt:
+                    continue
+                if _strict_schema(json.loads((folder / "schema.json").read_text(encoding="utf-8"))) != schema:
+                    continue
+                return json.loads((folder / "result.json").read_text(encoding="utf-8")), folder.name
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def propose(
+        self,
+        task: str,
+        payload: dict,
+        schema: dict,
+        output_dir: Path,
+        deadline: float,
+        cancelled: Callable[[], bool],
+        *,
+        reasoning_effort: str | None = None,
+    ) -> dict:
+        effective_effort = reasoning_effort or self.reasoning_effort
+        if effective_effort not in {"none", "low", "medium", "high", "xhigh", "max"}:
+            raise ValueError("项目推理强度须为none、low、medium、high、xhigh或max")
+        if not self.executable:
+            raise ModelFailure("unavailable", "未找到 Antigravity CLI (`agy`)")
+        if task not in TASKS:
+            raise ValueError("未知模型任务")
+        if cancelled():
+            raise ModelFailure("cancelled", "已取消模型调用")
+        if time.monotonic() >= deadline:
+            raise ModelFailure("timeout", "任务在发起调用前已到达截止时间")
+        schema = _strict_schema(schema)
+        started = time.monotonic()
+        effective_timeout = self.chart_timeout if task == "chart" else self.call_timeout
+        deadline = min(deadline, started + effective_timeout)
+        images = _validated_images(task, payload, Path(output_dir).resolve().parents[1])
+        output_dir.mkdir(parents=True, exist_ok=False)
+        context = output_dir / "context"
+        context.mkdir()
+        prompt = make_prompt(task, payload)
+        schema_path = output_dir / "schema.json"
+        schema_path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+        (output_dir / "input.txt").write_text(prompt, encoding="utf-8")
+
+        wire_prompt = prompt
+        if images:
+            img_lines = "\n".join(f"- {img}" for img in images)
+            wire_prompt = f"{prompt}\n\n已校验图表本地路径（仅按顺序读取）：\n{img_lines}"
+        ndjson_in = output_dir / "stdin.jsonl"
+        ndjson_in.write_text(
+            json.dumps({"event": "user", "message": {"content": wire_prompt}}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        result_path = output_dir / "result.json"
+        timeout_secs = max(5, int(deadline - time.monotonic()))
+        command = [
+            self.executable,
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--disable-slash-commands",
+            "--json-schema", str(schema_path.resolve()),
+            "--print-timeout", f"{timeout_secs}s",
+            "--effort", effective_effort,
+        ]
+        if self.model:
+            command.extend(["--model", self.model])
+        if images:
+            command.extend(["--add-dir", str(images[0].parent.resolve())])
+
+        status = "provider_error"
+        events: list[dict] = []
+        usage: dict | None = None
+        try:
+            if cancelled():
+                raise ModelFailure("cancelled", "已取消模型调用")
+            if time.monotonic() >= deadline:
+                raise ModelFailure("timeout", "准备输入时已到达分步时限，未启动模型")
+            with (
+                ndjson_in.open("r", encoding="utf-8") as stdin,
+                (output_dir / "stdout.tmp").open("w", encoding="utf-8") as stdout,
+                (output_dir / "stderr.txt").open("w", encoding="utf-8") as stderr,
+            ):
+                options = (
+                    {"creationflags": subprocess.CREATE_NO_WINDOW}
+                    if os.name == "nt"
+                    else {"start_new_session": True}
+                )
+                process = subprocess.Popen(
+                    command,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    cwd=str(context.resolve()),
+                    text=True,
+                    encoding="utf-8",
+                    env=os.environ.copy(),
+                    **options,
+                )
+                try:
+                    while process.poll() is None:
+                        if cancelled():
+                            _stop_process(process)
+                            raise ModelFailure("cancelled", "已取消模型调用")
+                        if time.monotonic() >= deadline:
+                            _stop_process(process)
+                            raise ModelFailure("timeout", f"本次{task}调用已达分步时限，保留已完成结果")
+                        time.sleep(0.15)
+                finally:
+                    if process.poll() is None:
+                        _stop_process(process)
+
+            unexpected_tool = False
+            terminal_result: dict | None = None
+            for line in (output_dir / "stdout.tmp").read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                events.append(event)
+                if event.get("event") == "step_update":
+                    su = event.get("step_update") or {}
+                    if su.get("step_type") == "tool" and not images:
+                        unexpected_tool = True
+                elif event.get("event") == "result":
+                    res = event.get("result")
+                    if isinstance(res, dict):
+                        terminal_result = res
+
+            if unexpected_tool:
+                raise ModelFailure("unexpected_tool", "模型尝试了未授权工具，结果拒绝接收")
+            stderr_text = (output_dir / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+            if process.returncode != 0 or not terminal_result or terminal_result.get("status") != "SUCCESS":
+                raise ModelFailure("provider_error", _agy_failure_message(events, stderr_text))
+
+            usage = terminal_result.get("usage") if isinstance(terminal_result.get("usage"), dict) else None
+            structured = terminal_result.get("structured_output")
+            if isinstance(structured, dict):
+                result = structured
+            else:
+                response_text = str(terminal_result.get("response") or "").strip()
+                try:
+                    result = json.loads(response_text)
+                except (json.JSONDecodeError, TypeError) as error:
+                    raise ModelFailure("invalid_output", "模型未返回有效 JSON") from error
+            if not isinstance(result, dict):
+                raise ModelFailure("invalid_output", "模型返回的结构化结果不是 JSON 对象")
+            result_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            status = "received"
+            return result
+        except ModelFailure as error:
+            status = error.status
+            raise
+        except OSError as error:
+            raise ModelFailure("provider_error", f"无法运行 Antigravity CLI 进程：{error}") from error
+        finally:
+            (output_dir / "events.jsonl").write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in events), encoding="utf-8"
+            )
+            cleanup_warning = None
+            for temp_file in (output_dir / "stdout.tmp", ndjson_in):
+                try:
+                    temp_file.unlink(missing_ok=True)
+                except OSError:
+                    cleanup_warning = "临时输出文件暂被占用，已保留；调用原状态不变。"
+            payload_status = {
+                "status": status,
+                "provider": "antigravity",
+                "model": self.model,
+                "task": task,
+                "prompt_version": "chart-reading-v2" if task == "chart" else "research-4.0",
+                "cleanup_warning": cleanup_warning,
+                "reasoning_effort": effective_effort,
+                "call_timeout_seconds": effective_timeout,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+            }
+            if usage:
+                payload_status["usage"] = usage
+            (output_dir / "status.json").write_text(
+                json.dumps(payload_status, ensure_ascii=False), encoding="utf-8"
+            )
+
+
 def resolve_codex_executable() -> str | None:
     """Find the installed CLI even when Task Scheduler has a minimal PATH."""
     configured = os.environ.get("VIEWPOINT_CODEX_EXECUTABLE")
@@ -445,3 +740,38 @@ class CodexProvider:
                 "cleanup_warning": cleanup_warning,
                 "reasoning_effort": effective_effort, "call_timeout_seconds": effective_timeout,
                 "elapsed_seconds": round(time.monotonic() - started, 3)}, ensure_ascii=False), encoding="utf-8")
+
+
+CLI_PROVIDERS = (AntigravityProvider, CodexProvider)
+PROVIDER_CHOICES = ("antigravity", "codex")
+
+
+def build_provider(
+    backend: str | None = None,
+    *,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+    call_timeout: float | None = None,
+) -> ModelProvider:
+    """Instantiate a CLI model provider (`antigravity` default: Gemini 4 Neon High; or local `codex`)."""
+    selected = (backend or os.environ.get("VIEWPOINT_PROVIDER", "antigravity")).strip().lower()
+    kwargs: dict[str, object] = {}
+    if model is not None:
+        kwargs["model"] = model
+    if reasoning_effort is not None:
+        kwargs["reasoning_effort"] = reasoning_effort
+    if call_timeout is not None:
+        kwargs["call_timeout"] = call_timeout
+    if selected == "codex":
+        return CodexProvider(**kwargs)
+    return AntigravityProvider(**kwargs)
+
+
+def default_provider(
+    *,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+    call_timeout: float | None = None,
+) -> ModelProvider:
+    """Resolve the default CLI model provider (`antigravity` by default; `codex` via VIEWPOINT_PROVIDER=codex)."""
+    return build_provider(None, model=model, reasoning_effort=reasoning_effort, call_timeout=call_timeout)

@@ -1564,6 +1564,7 @@ class ValuationContextGenerator:
         window_end: str = "",
         extra_limitations: Sequence[str] = (),
         use_ai: bool = False,
+        operational_review_summary: dict[str, Any] | None = None,
         output_dir: Path | None = None,
         reasoning_effort: ReasoningEffort | None = None,
         high_intensity: bool = False,
@@ -1603,12 +1604,24 @@ class ValuationContextGenerator:
                     "summary": base.peer_comparison.summary,
                     "attribution_factors": list(base.peer_comparison.attribution_factors),
                     "pe_premium_discount_pct": str(base.peer_comparison.pe_premium_discount_pct),
+                    "pb_premium_discount_pct": str(base.peer_comparison.pb_premium_discount_pct),
+                    "target_metrics": base.peer_comparison.target.model_dump(mode="json"),
+                    "peer_medians": {
+                        "pe_ttm": str(base.peer_comparison.peer_median_pe_ttm),
+                        "pb": str(base.peer_comparison.peer_median_pb),
+                        "revenue_growth_pct": str(base.peer_comparison.peer_median_revenue_growth_pct),
+                        "roe_pct": str(base.peer_comparison.peer_median_roe_pct),
+                        "gross_margin_pct": str(base.peer_comparison.peer_median_gross_margin_pct),
+                    },
                 }
                 if base.peer_comparison is not None else None
             ),
+            "operational_review": operational_review_summary,
             "rules": (
-                "仅总结已核验的历史估值倍数、收益拆解与同行溢折价数据；"
-                "严禁编造目标价、投资评级或买卖建议，严禁引入未来信息。"
+                "仅总结已核验的历史估值倍数、收益拆解、同行溢折价与两年经营复盘摘要；"
+                "撰写 peer_note（相对同行溢价/折价归因短评）时，结合 operational_review 中的主营驱动、"
+                "毛利率与增速拐点及 peer_comparison 指标差异给出有洞察的归因；"
+                "严禁编造未披露数字、目标价、投资评级或买卖建议，严禁引入未来信息。"
             ),
         }
         target_dir = output_dir or (self.cache.db_path.parent / "valuation-context-calls")

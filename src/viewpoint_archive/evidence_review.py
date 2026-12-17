@@ -34,7 +34,7 @@ from .clickable_evidence import (
 )
 from .domain import Document, Record
 from .pdf_reading import ReadingReceipt
-from .provider import CodexProvider, ModelFailure, ModelProvider, _strict_schema
+from .provider import ModelFailure, ModelProvider, _strict_schema, default_provider
 
 _NUMBER_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _GOODWILL_GUARD_RE = re.compile(r"可收回金额|减值金额|折现率|商誉")
@@ -477,8 +477,8 @@ class PdfReviewSubagent:
             return None
         if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("VIEWPOINT_ENABLE_LIVE_SUBAGENT_IN_TEST"):
             return None
-        candidate = CodexProvider(reasoning_effort=self._reasoning_effort, call_timeout=min(self._timeout, 300.0))
-        return candidate if candidate.executable else None
+        candidate = default_provider(reasoning_effort=self._reasoning_effort, call_timeout=min(self._timeout, 300.0))
+        return candidate if getattr(candidate, "executable", None) else None
 
     def review(
         self,

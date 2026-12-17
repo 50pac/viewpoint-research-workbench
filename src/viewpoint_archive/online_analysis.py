@@ -186,6 +186,11 @@ def _normalize(supplied):
     if "evidence_gap_confirmations" in spec:
         from .evidence_gap import normalize_confirmations
         normalized["evidence_gap_confirmations"] = normalize_confirmations(spec["evidence_gap_confirmations"])
+    if "model_provider" in spec:
+        mp = str(spec["model_provider"] or "").strip().lower()
+        if mp not in {"antigravity", "codex"}:
+            raise ValueError("分析模型后端须为 antigravity 或 codex")
+        normalized["model_provider"] = mp
     if "use_ai_modern_layers" in spec:
         if type(spec["use_ai_modern_layers"]) is not bool:
             raise ValueError("现代复盘层模型开关须为布尔值")
@@ -1115,7 +1120,7 @@ class OnlineAnalysisManager:
                     "financial_document_ids": financial, "report_document_ids": reports,
                     "supporting_document_ids": supporting,
                     **{key: spec[key] for key in ("material_start", "material_end", "financial_comparison_type", "research_selection",
-                                                  "evidence_gap_confirmations", "use_ai_modern_layers",
+                                                  "evidence_gap_confirmations", "model_provider", "use_ai_modern_layers",
                                                   "fetch_valuation_market", "valuation_peer_codes") if key in spec},
                     "online_acquisition": {"job_id": identifier,
                         "requested_financial_count": requested_financial,

@@ -843,10 +843,12 @@ def test_workflow_page_valuation_peer_options_and_online_spec_passthrough(tmp_pa
         "mode": "comprehensive",
         "company": {"name": "华工科技产业股份有限公司", "short_name": "华工科技", "code": "000988", "exchange": "深交所"},
         "cutoff": "2026-12-09",
+        "model_provider": "codex",
         "fetch_valuation_market": True,
         "valuation_peer_codes": ["300308", "300502"],
         "use_ai_modern_layers": True,
     })
+    assert norm["model_provider"] == "codex"
     assert norm["fetch_valuation_market"] is True
     assert norm["valuation_peer_codes"] == ["300308", "300502"]
     assert norm["use_ai_modern_layers"] is True
@@ -867,7 +869,9 @@ def test_workflow_page_valuation_peer_options_and_online_spec_passthrough(tmp_pa
         store = _MemStore()
         extras, invalid_flag = _modern_layer_options("comprehensive", store, "comprehensive:000988")
         assert not invalid_flag
-        assert extras == {}
+        assert extras["model_provider"] == "antigravity"
+        assert extras["fetch_valuation_market"] is True
+        assert extras["use_ai_modern_layers"] is True
 
     at = AppTest.from_function(_app).run(timeout=20)
     assert not at.exception

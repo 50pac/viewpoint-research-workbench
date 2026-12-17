@@ -54,7 +54,15 @@ from .domain import (
     verify_quote,
 )
 from .pairing import check_alignment
-from .provider import CodexProvider, ModelFailure, ModelProvider, _strict_schema
+from .provider import (
+    CLI_PROVIDERS,
+    CodexProvider,
+    ModelFailure,
+    ModelProvider,
+    _strict_schema,
+    build_provider,
+    default_provider,
+)
 from .research_review import (
     analysis_revision,
     bind_forecast_finding,
@@ -161,9 +169,9 @@ class RunArchive:
                  financial_config: Path | None = None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.provider = provider or CodexProvider()
+        self.provider = provider or default_provider()
         self.alignment_strategy = os.environ.get("VIEWPOINT_ALIGNMENT") or (
-            "exact" if isinstance(self.provider, CodexProvider) else "model")
+            "exact" if isinstance(self.provider, CLI_PROVIDERS) else "model")
         if self.alignment_strategy not in {"exact", "model"}:
             raise ValueError("配对方式须为exact或model")
         self.timeout = timeout
@@ -691,12 +699,26 @@ class RunArchive:
             return explicit
         if snapshot.get("high_intensity_review") or (isinstance(spec, dict) and spec.get("high_intensity_review")):
             return "high"
-        provider_effort = getattr(self.provider, "reasoning_effort", "low")
-        if provider_effort == "high":
-            return "high"
+        active_provider = self._provider_for_snapshot(snapshot)
+        provider_effort = getattr(active_provider, "reasoning_effort", "low")
+        if provider_effort in {"high", "xhigh", "max"}:
+            return provider_effort
         if task in STRONG_TASKS:
             return "medium" if provider_effort == "low" else provider_effort
         return provider_effort
+
+    def _provider_for_snapshot(self, snapshot: dict) -> ModelProvider:
+        if not isinstance(self.provider, CLI_PROVIDERS):
+            return self.provider
+        spec = snapshot.get("analysis_spec") if isinstance(snapshot, dict) else None
+        requested = str(spec.get("model_provider") or "").strip().lower() if isinstance(spec, dict) else ""
+        if not requested:
+            return self.provider
+        if requested == "codex" and not isinstance(self.provider, CodexProvider):
+            return build_provider("codex")
+        if requested == "antigravity" and isinstance(self.provider, CodexProvider):
+            return build_provider("antigravity")
+        return self.provider
 
     def _call(self, snapshot: dict, task: str, payload: dict, schema_type, deadline: float):
         import inspect
@@ -708,12 +730,13 @@ class RunArchive:
         schema = schema_type.model_json_schema()
         effective_effort = self._resolve_call_effort(snapshot, task)
         exact_key = None
-        if isinstance(self.provider, CodexProvider):
+        active_provider = self._provider_for_snapshot(snapshot)
+        if isinstance(active_provider, CLI_PROVIDERS):
             schema = _strict_schema(schema)
             image_paths = _validated_images(task, payload, self.root)
             image_digests = [hashlib.sha256(path.read_bytes()).hexdigest() for path in image_paths]
             exact_key = build_exact_cache_key(
-                model=self.provider.model,
+                model=active_provider.model,
                 reasoning_effort=effective_effort,
                 task=task,
                 prompt_version=task_prompt_version(task),
@@ -735,7 +758,7 @@ class RunArchive:
                     snapshot["model_cache_hits"] = snapshot.get("model_cache_hits", 0) + 1
                     snapshot.setdefault("model_cache_tasks", []).append(task)
                     return result
-            cached = self.provider.cached_response(
+            cached = active_provider.cached_response(
                 task, payload, schema, self.root / "calls", reasoning_effort=effective_effort
             )
             if cached:
@@ -782,12 +805,12 @@ class RunArchive:
         call_deadline = min(deadline, started + timeouts.get(task, 75))
         propose_kwargs = (
             {"reasoning_effort": effective_effort}
-            if "reasoning_effort" in inspect.signature(self.provider.propose).parameters else {}
+            if "reasoning_effort" in inspect.signature(active_provider.propose).parameters else {}
         )
         try:
-            response = self.provider.propose(task, payload, schema, output,
-                                             call_deadline, lambda: self._cancelled(snapshot["id"]),
-                                             **propose_kwargs)
+            response = active_provider.propose(task, payload, schema, output,
+                                               call_deadline, lambda: self._cancelled(snapshot["id"]),
+                                               **propose_kwargs)
             result = schema_type.model_validate(response)
             self._checkpoint(snapshot, deadline)
             if exact_key is not None:
@@ -828,7 +851,7 @@ class RunArchive:
                                        "group_limits": MODEL_LIMITS, "truncated_pages": truncated,
                                        "pages_not_sent": [p.number for p in doc.pages if p.number not in {s['page'] for s in sent}],
                                        "note": "保留开头及经营、财务、风险线索页；最多8页、合计20000字符，单页8000字符；最多18条核心原子，不保证穷尽"}
-        if isinstance(self.provider, CodexProvider):
+        if isinstance(self._provider_for_snapshot(snapshot), CLI_PROVIDERS):
             candidates = source_candidates(sent)
             contexts = report_period_context(sent)
             snapshot["coverage"][doc.id]["period_context"] = contexts
@@ -1014,7 +1037,7 @@ class RunArchive:
 
             errors_before = len(snapshot["errors"])
             self._assess(selected, old, new, docs, snapshot, deadline)
-            if not spec.get("parent") and isinstance(self.provider, CodexProvider):
+            if not spec.get("parent") and isinstance(self._provider_for_snapshot(snapshot), CLI_PROVIDERS):
                 self._review_charts(old, new, snapshot, deadline, docs)
             elif spec.get("parent"):
                 snapshot["chart_review"] = parent.get("chart_review", {})

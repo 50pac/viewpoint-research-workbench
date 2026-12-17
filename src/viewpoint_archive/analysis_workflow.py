@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -16,7 +17,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .provider import CodexProvider, ModelFailure
+from .provider import CLI_PROVIDERS, PROVIDER_CHOICES, CodexProvider, ModelFailure, build_provider
 
 MODES = {"financial", "research", "comprehensive"}
 MAX_RESEARCH_REPORTS = 6
@@ -230,6 +231,11 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
+    if "model_provider" in spec:
+        mp = str(spec["model_provider"] or "").strip().lower()
+        if mp not in PROVIDER_CHOICES:
+            raise ValueError("分析模型后端须为 antigravity 或 codex")
+        normalized["model_provider"] = mp
     if "use_ai_modern_layers" in spec:
         if type(spec["use_ai_modern_layers"]) is not bool:
             raise ValueError("现代复盘层模型开关须为布尔值")
@@ -270,7 +276,7 @@ def normalize_spec(archive, supplied):
             migrated=policy == "range_analysis")
     elif COMPATIBILITY_KEY in spec:
         raise ValueError("本次选材不需要旧任务兼容例外，不能自行保留兼容标记")
-    if isinstance(getattr(archive, "provider", None), CodexProvider) and reports:
+    if isinstance(getattr(archive, "provider", None), CLI_PROVIDERS) and reports:
         policy = "chart-batches-v1"
         if parent and spec.get("finding_id"):
             with archive._db() as db:
@@ -901,7 +907,7 @@ def single_research(archive, snapshot, spec, docs, deadline):
             "explanation": point["statement"], "verification": "quoted", "review_status": "unreviewed"})
     archive._save(snapshot)
     archive._assess(snapshot["findings"], document, document, docs, snapshot, deadline)
-    if isinstance(archive.provider, CodexProvider):
+    if isinstance(archive.provider, CLI_PROVIDERS):
         archive._review_charts(document, document, snapshot, deadline, docs)
     attach_fact_checks(snapshot, docs)
     attach_shared_evidence(snapshot, docs)
@@ -1037,7 +1043,7 @@ def collection_research(archive, snapshot, spec, docs, deadline):
     # Round-robin claims so an early report cannot consume every assessment slot.
     groups = [[finding for finding in snapshot["findings"] if finding["origin_document_id"] == document.id] for document in reports]
     assessment_order = [group[index] for index in range(max(map(len, groups), default=0)) for group in groups if len(group) > index]
-    if isinstance(archive.provider, CodexProvider):
+    if isinstance(archive.provider, CLI_PROVIDERS):
         ordered = sorted(reports, key=lambda document: document.meta.published_at, reverse=True)
         archive._review_charts(ordered[0], ordered[0], snapshot, deadline, docs, report_documents=ordered)
     archive._assess(assessment_order, reports[0], reports[0], docs, snapshot, deadline,
@@ -1307,7 +1313,21 @@ def attach_modern_research_layers(
 
     spec = snapshot.get("analysis_spec") or {}
     mode = spec.get("mode") or snapshot.get("mode") or ""
-    effective_use_ai = bool(spec.get("use_ai_modern_layers", False)) if use_ai is None else bool(use_ai)
+    raw_provider = getattr(archive, "provider", None) if archive is not None else None
+    if isinstance(raw_provider, CLI_PROVIDERS) and spec.get("model_provider"):
+        req_backend = str(spec["model_provider"]).strip().lower()
+        if req_backend == "codex" and not isinstance(raw_provider, CodexProvider):
+            raw_provider = build_provider("codex")
+        elif req_backend == "antigravity" and isinstance(raw_provider, CodexProvider):
+            raw_provider = build_provider("antigravity")
+    if use_ai is not None:
+        effective_use_ai = bool(use_ai)
+    elif "use_ai_modern_layers" in spec:
+        effective_use_ai = bool(spec["use_ai_modern_layers"])
+    else:
+        effective_use_ai = isinstance(raw_provider, CLI_PROVIDERS) and not bool(
+            os.environ.get("PYTEST_CURRENT_TEST")
+        )
     company_info = spec.get("company") or snapshot.get("company") or {}
     company_name = (
         company_info.get("name") or company_info.get("short_name")
@@ -1322,7 +1342,7 @@ def attach_modern_research_layers(
             cache = archive._model_cache()
         except Exception:
             cache = None
-    provider = getattr(archive, "provider", None) if (archive is not None and effective_use_ai) else None
+    provider = raw_provider if effective_use_ai else None
     calls_dir = (
         Path(archive.root) / "modern-review-calls"
         if archive is not None and hasattr(archive, "root")
@@ -1461,24 +1481,35 @@ def attach_modern_research_layers(
                 parent_review = TwoYearFinancialReview.model_validate(parent_snapshot["two_year_financial_review"])
             except Exception:
                 parent_review = None
-        if parent_review is not None and parent_periods:
-            review = review_gen.update_with_new_quarter(
-                f"{run_id}:two_year_review",
+
+        def _run_two_year(ai_flag: bool):
+            if parent_review is not None and parent_periods:
+                return review_gen.update_with_new_quarter(
+                    f"{run_id}:two_year_review",
+                    company_name,
+                    parent_periods,
+                    merged_periods,
+                    parent_review,
+                    stock_code=stock_code,
+                    use_ai=ai_flag,
+                    output_dir=calls_dir,
+                )
+            return review_gen.generate(
                 company_name,
-                parent_periods,
                 merged_periods,
-                parent_review,
                 stock_code=stock_code,
-                use_ai=effective_use_ai,
+                use_ai=ai_flag,
                 output_dir=calls_dir,
             )
-        else:
-            review = review_gen.generate(
-                company_name,
-                merged_periods,
-                stock_code=stock_code,
-                use_ai=effective_use_ai,
-                output_dir=calls_dir,
+
+        try:
+            review = _run_two_year(effective_use_ai)
+        except Exception as exc:
+            if not effective_use_ai:
+                raise
+            review = _run_two_year(False)
+            review = review.model_copy(
+                update={"uncertainties": (*review.uncertainties, f"AI 经营复盘润色已回退为确定性基线：{exc}")}
             )
         snapshot["two_year_financial_review"] = review.model_dump(mode="json")
 
@@ -1514,30 +1545,40 @@ def attach_modern_research_layers(
                     )
                 except Exception:
                     parent_lookback = None
-            if parent_lookback is not None and parent_periods:
-                lookback = tracker.update_with_new_disclosure(
-                    f"{run_id}:broker_lookback",
+            def _run_lookback(ai_flag: bool):
+                if parent_lookback is not None and parent_periods:
+                    return tracker.update_with_new_disclosure(
+                        f"{run_id}:broker_lookback",
+                        company_name,
+                        parent_lookback,
+                        list(dedup_claims.values()),
+                        parent_periods,
+                        merged_periods,
+                        broker_risks=all_risks,
+                        stock_code=stock_code,
+                        cutoff=cutoff,
+                        use_ai=ai_flag,
+                        output_dir=calls_dir,
+                    )
+                return tracker.generate(
                     company_name,
-                    parent_lookback,
                     list(dedup_claims.values()),
-                    parent_periods,
                     merged_periods,
-                    broker_risks=all_risks,
                     stock_code=stock_code,
                     cutoff=cutoff,
-                    use_ai=effective_use_ai,
+                    broker_risks=all_risks,
+                    use_ai=ai_flag,
                     output_dir=calls_dir,
                 )
-            else:
-                lookback = tracker.generate(
-                    company_name,
-                    list(dedup_claims.values()),
-                    merged_periods,
-                    stock_code=stock_code,
-                    cutoff=cutoff,
-                    broker_risks=all_risks,
-                    use_ai=effective_use_ai,
-                    output_dir=calls_dir,
+
+            try:
+                lookback = _run_lookback(effective_use_ai)
+            except Exception as exc:
+                if not effective_use_ai:
+                    raise
+                lookback = _run_lookback(False)
+                lookback = lookback.model_copy(
+                    update={"limitations": (*lookback.limitations, f"AI 机构回看综合润色已回退为确定性基线：{exc}")}
                 )
             snapshot["broker_thesis_lookback"] = lookback.model_dump(mode="json")
 
@@ -1594,21 +1635,58 @@ def attach_modern_research_layers(
 
         if pit_fin or market_points:
             cons_profit, cons_label = _extract_consensus_profit_from_snapshot(snapshot)
+            op_review_raw = snapshot.get("two_year_financial_review")
+            op_review_summary = None
+            if isinstance(op_review_raw, dict):
+                op_review_summary = {
+                    "headline": op_review_raw.get("headline", ""),
+                    "how_it_makes_money": (op_review_raw.get("how_it_makes_money") or {}).get("summary", ""),
+                    "periods_covered": op_review_raw.get("periods_covered") or [],
+                    "disclosed_facts": [
+                        {"topic": f.get("topic", ""), "statement": f.get("statement", "")}
+                        for f in (op_review_raw.get("disclosed_facts") or [])[:6]
+                        if isinstance(f, dict)
+                    ],
+                    "what_changed": [
+                        {"title": w.get("title", ""), "summary": w.get("summary", "")}
+                        for w in (op_review_raw.get("what_changed") or [])[:6]
+                        if isinstance(w, dict)
+                    ],
+                }
             val_gen = ValuationContextGenerator(cache=cache, provider=provider)
-            valuation = val_gen.generate(
-                company_name,
-                pit_fin,
-                market_points,
-                stock_code=stock_code,
-                peers=peer_snaps,
-                consensus_profit_cny=cons_profit,
-                consensus_label=cons_label,
-                window_start=start_d.isoformat(),
-                window_end=end_d.isoformat(),
-                extra_limitations=val_warnings,
-                use_ai=effective_use_ai,
-                output_dir=calls_dir,
-            )
+            try:
+                valuation = val_gen.generate(
+                    company_name,
+                    pit_fin,
+                    market_points,
+                    stock_code=stock_code,
+                    peers=peer_snaps,
+                    consensus_profit_cny=cons_profit,
+                    consensus_label=cons_label,
+                    window_start=start_d.isoformat(),
+                    window_end=end_d.isoformat(),
+                    extra_limitations=val_warnings,
+                    use_ai=effective_use_ai,
+                    operational_review_summary=op_review_summary,
+                    output_dir=calls_dir,
+                )
+            except Exception as exc:
+                if not effective_use_ai:
+                    raise
+                valuation = val_gen.generate(
+                    company_name,
+                    pit_fin,
+                    market_points,
+                    stock_code=stock_code,
+                    peers=peer_snaps,
+                    consensus_profit_cny=cons_profit,
+                    consensus_label=cons_label,
+                    window_start=start_d.isoformat(),
+                    window_end=end_d.isoformat(),
+                    extra_limitations=[*val_warnings, f"AI 估值溢折价归因短评已回退为确定性基线：{exc}"],
+                    use_ai=False,
+                    output_dir=calls_dir,
+                )
             snapshot["valuation_context"] = valuation.model_dump(mode="json")
 
 

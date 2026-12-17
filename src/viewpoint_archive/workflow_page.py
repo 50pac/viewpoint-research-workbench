@@ -909,11 +909,27 @@ def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
     draft = store.read(key)
     extras: dict = {}
     has_invalid = False
-    with st.expander("高级选项（历史估值联网、可比同行与 AI 润色）", expanded=False, key=key + "-modern-options"):
+    provider_labels = {
+        "antigravity": "Antigravity CLI（默认 · Gemini 4 Neon High）",
+        "codex": "本地 Codex CLI（gpt-6-astra）",
+    }
+    with st.expander("高级选项（模型后端、历史估值联网、可比同行与 AI 润色）", expanded=False, key=key + "-modern-options"):
+        default_backend = str(draft.get("model_provider") or "antigravity")
+        if default_backend not in provider_labels:
+            default_backend = "antigravity"
+        selected_backend = st.selectbox(
+            "分析模型后端",
+            list(provider_labels),
+            index=list(provider_labels).index(default_backend),
+            format_func=provider_labels.get,
+            key=key + "-model-provider",
+        )
+        store.save(key, model_provider=selected_backend)
+        extras["model_provider"] = selected_backend
         if mode in {"financial", "comprehensive"}:
             fetch_val = st.checkbox(
                 "分析时自动联网获取两年未复权日行情（生成历史估值曲线与收益拆解）",
-                value=bool(draft.get("fetch_valuation_market", False)),
+                value=bool(draft.get("fetch_valuation_market", True)),
                 key=key + "-fetch-valuation",
             )
             peer_raw = st.text_input(
@@ -931,17 +947,15 @@ def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
                 extras["fetch_valuation_market"] = True
             if valid_peers:
                 extras["valuation_peer_codes"] = valid_peers
-                # Providing peers implies fetching valuation market & peer snapshots unless disabled
                 if not fetch_val:
                     st.caption("提示：已填写可比同行代码，勾选上方「自动联网获取两年未复权日行情」可在分析时自动拉取同行估值。")
         use_ai_modern = st.checkbox(
-            "启用两年复盘／机构回看／估值层 AI 综合润色（命中 SQLite 缓存时 0 新增模型调用）",
-            value=bool(draft.get("use_ai_modern_layers", False)),
+            "启用两年经营复盘、机构观点回看与估值溢折价归因 AI 综合撰写（默认开启，命中 SQLite 缓存 0 新增调用）",
+            value=bool(draft.get("use_ai_modern_layers", True)),
             key=key + "-use-ai-modern",
         )
         store.save(key, use_ai_modern_layers=use_ai_modern)
-        if use_ai_modern:
-            extras["use_ai_modern_layers"] = True
+        extras["use_ai_modern_layers"] = use_ai_modern
     return extras, has_invalid
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 
-from viewpoint_archive.company_sources import Company, MaterialDiscovery
+from viewpoint_archive.company_sources import Candidate, Company, MaterialDiscovery
 from viewpoint_archive.online_analysis import _normalize as normalize_online_spec
 
 
@@ -105,3 +105,64 @@ def test_cninfo_ir_records_and_eastmoney_industry_reports_discovery_and_spec(tmp
         },
     })
     assert len(norm["selected_candidates"]["supporting"]) == 2
+
+
+def test_verify_local_material_maps_supporting_kind_to_valid_document_meta(tmp_path: Path):
+    """Supporting candidates must map to valid DocumentMeta.kind ('disclosure' or 'report')."""
+    from reportlab.pdfgen import canvas
+
+    from viewpoint_archive.company_sources import hash_file, verify_local_material
+
+    ir_pdf = tmp_path / "ir.pdf"
+    c = canvas.Canvas(str(ir_pdf))
+    c.drawString(72, 750, "002407 Investor Relations Q&A 2026-06-25")
+    c.save()
+
+    ir_cand = Candidate(
+        id="cninfo-ir:1225390675",
+        kind="supporting",
+        company_id="深交所:002407",
+        company_name="多氟多新材料股份有限公司",
+        short_name="多氟多",
+        exchange="深交所",
+        code="002407",
+        title="2026年6月25日投资者关系活动记录表",
+        institution="多氟多新材料股份有限公司",
+        published_at="2026-06-26",
+        period="机构调研纪要",
+        source_name="巨潮资讯 · 投资者关系活动记录表",
+        source_url="https://static.cninfo.com.cn/finalpage/2026-06-26/1225390675.PDF",
+        download_url="https://static.cninfo.com.cn/finalpage/2026-06-26/1225390675.PDF",
+        date_basis="巨潮官方披露日期",
+        verification="官方巨潮机构调研原件",
+        fulltext_available=True,
+    )
+    ir_mat = verify_local_material(ir_cand, ir_pdf, expected_sha256=hash_file(ir_pdf))
+    assert ir_mat.metadata.kind == "disclosure"
+
+    ind_pdf = tmp_path / "ind.pdf"
+    c2 = canvas.Canvas(str(ind_pdf))
+    c2.drawString(72, 750, "Basic Chemical Industry Weekly Report 2026-09-01")
+    c2.save()
+
+    ind_cand = Candidate(
+        id="eastmoney-ind:AP20260901001",
+        kind="supporting",
+        company_id="深交所:002407",
+        company_name="多氟多新材料股份有限公司",
+        short_name="多氟多",
+        exchange="深交所",
+        code="002407",
+        title="〔行业研报〕基础化工行业周报",
+        institution="华泰证券",
+        published_at="2026-09-01",
+        period="行业研报",
+        source_name="东方财富 · 行业研报",
+        source_url="https://data.eastmoney.com/report/zw_industry.jshtml?encodeUrl=abc",
+        download_url="https://pdf.dfcfw.com/pdf/H3_AP20260901001_1.pdf",
+        date_basis="东方财富行业研报发布日期",
+        verification="东方财富行业研报 PDF 原件",
+        fulltext_available=True,
+    )
+    ind_mat = verify_local_material(ind_cand, ind_pdf, expected_sha256=hash_file(ind_pdf))
+    assert ind_mat.metadata.kind == "report"

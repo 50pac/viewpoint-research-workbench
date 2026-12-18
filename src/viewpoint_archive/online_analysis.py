@@ -879,8 +879,9 @@ class OnlineAnalysisManager:
             job.setdefault("explicit_selection_progress", {})[kind] = {"selected": count, "ready": len(selected)}
             self._save(job)
             if len(selected) != count:
-                raise ValueError(f"勾选的{count}份{'财报' if kind == 'disclosure' else '研报'}中仅{len(selected)}份原件就绪；所选清单未完整，尚未转入分析。成功原件与失败原因已保留，可重试；不会改取未勾选资料。")
-        label = "完整财报" if kind == "disclosure" else "研报全文"
+                kind_label = "财报" if kind == "disclosure" else ("参考资料" if kind == "supporting" else "研报")
+                raise ValueError(f"勾选的{count}份{kind_label}中仅{len(selected)}份原件就绪；所选清单未完整，尚未转入分析。成功原件与失败原因已保留，可重试；不会改取未勾选资料。")
+        label = "完整财报" if kind == "disclosure" else ("参考资料" if kind == "supporting" else "研报全文")
         if kind == "disclosure" and comparison == "range_analysis":
             unchecked = [asdict(candidate) for candidate in candidates if candidate.id not in checked_ids]
             if unchecked:
@@ -919,7 +920,10 @@ class OnlineAnalysisManager:
                                    else "当前仅有一份财报，本次不进行两份财报之间的跨期比较。")
         selected_candidates = [{**row["candidate"], "published_at": (row.get("metadata") or {}).get("published_at")
                                 or row["candidate"]["published_at"]} for row in selected_materials]
-        plan = recommend_materials(selected_candidates, comparison, len(selected), kind=kind)
+        if kind == "supporting":
+            plan = {"comparison_type": comparison, "selected": selected_candidates, "gaps": [], "reasons": {}}
+        else:
+            plan = recommend_materials(selected_candidates, comparison, len(selected), kind=kind)
         # Keep actual document identity beside the source recommendation; gaps
         # describe the requested count rather than claiming a partial pair works.
         plan["document_ids"] = list(selected)

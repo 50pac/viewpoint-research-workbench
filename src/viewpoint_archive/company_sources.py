@@ -1439,8 +1439,13 @@ def verify_local_material(candidate: Candidate | dict, path: Path, *, expected_s
         raise SourceLookupError("本地原件与记录的 SHA-256 指纹不一致")
     verification = _verify_pdf(path, candidate)
     note = candidate.date_basis + "；" + "；".join(verification["warnings"])
+    meta_kind = (
+        ("report" if candidate.id.startswith("eastmoney-ind:") else "disclosure")
+        if candidate.kind == "supporting"
+        else candidate.kind
+    )
     metadata = DocumentMeta(company=candidate.short_name or candidate.company_name,
-                            institution=candidate.institution, title=candidate.title, kind=candidate.kind,
+                            institution=candidate.institution, title=candidate.title, kind=meta_kind,
                             published_at=_date(verification["effective_published_at"]), source_url=candidate.source_url,
                             date_conflict=verification["date_conflict"], date_note=note.rstrip("；"))
     return DownloadedMaterial(path, metadata, {

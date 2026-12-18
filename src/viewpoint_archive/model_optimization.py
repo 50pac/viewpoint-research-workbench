@@ -356,7 +356,8 @@ class TieredModelRouter:
                 result=hit,
             )
 
-        effective_deadline = deadline if deadline is not None else time.monotonic() + 75.0
+        default_budget = float(getattr(provider, "call_timeout", 180.0) or 180.0)
+        effective_deadline = deadline if deadline is not None else time.monotonic() + max(default_budget, 150.0)
         check_cancel = cancelled or (lambda: False)
         call_kwargs: dict[str, Any] = {}
         # Pass reasoning_effort when the provider accepts it (upgraded CodexProvider or compatible)

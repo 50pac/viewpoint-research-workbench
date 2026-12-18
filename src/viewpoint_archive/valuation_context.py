@@ -1288,6 +1288,67 @@ def fetch_eastmoney_peer_snapshots(
     return results, warnings
 
 
+def fetch_eastmoney_auto_peers(
+    stock_code: str,
+    *,
+    limit: int = 5,
+    cache_dir: Path | None = None,
+    timeout: float = 10.0,
+) -> tuple[list[PeerValuationSnapshot], list[str]]:
+    """Auto-discover same-industry A-share leaders via Eastmoney F10 IndustryAnalysis and fetch snapshots."""
+    code6 = re.sub(r"\D", "", stock_code or "")[-6:]
+    if len(code6) != 6:
+        return [], []
+    prefix = "SH" if code6.startswith(("6", "9")) else ("BJ" if code6.startswith(("4", "8")) else "SZ")
+    today_str = date.today().isoformat()
+    cache_file = (
+        Path(cache_dir) / f"auto_peers_{code6}_{today_str}.json"
+        if cache_dir is not None
+        else None
+    )
+    peer_codes: list[str] = []
+    if cache_file is not None and cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, list):
+                peer_codes = [str(c) for c in cached if str(c).strip()]
+        except Exception:
+            peer_codes = []
+    if not peer_codes:
+        try:
+            import httpx
+
+            resp = httpx.get(
+                "https://emweb.securities.eastmoney.com/PC_HSF10/IndustryAnalysis/PageAjax",
+                params={"code": f"{prefix}{code6}"},
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://emweb.securities.eastmoney.com/"},
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                seen: set[str] = {code6}
+                for key in ("gsgm_zsz", "gzbj"):
+                    for row in payload.get(key) or []:
+                        if not isinstance(row, dict):
+                            continue
+                        c = re.sub(r"\D", "", str(row.get("CORRE_SECURITY_CODE") or ""))
+                        if len(c) == 6 and c not in seen and c.startswith(("0", "3", "6")):
+                            seen.add(c)
+                            peer_codes.append(c)
+                            if len(peer_codes) >= limit:
+                                break
+                    if len(peer_codes) >= limit:
+                        break
+                if cache_file is not None and peer_codes:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    cache_file.write_text(json.dumps(peer_codes, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            return [], [f"东方财富同行业可比公司自动发现失败（{type(exc).__name__}）。"]
+    if not peer_codes:
+        return [], []
+    return fetch_eastmoney_peer_snapshots(peer_codes[:limit], cache_dir=cache_dir, timeout=timeout)
+
+
 # --- Adapters: Snapshot & PeriodFinancialSnapshot -> PointInTimeFinancialRecord ---
 
 

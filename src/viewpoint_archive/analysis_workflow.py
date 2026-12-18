@@ -781,14 +781,28 @@ def _financial_range_comparisons(archive, result, spec, docs, checkpoint):
             result["issues"].append("期间对照未完成：" + issue)
 
 
+def _is_non_financial_supporting(doc) -> bool:
+    """Distinguish industry reports & IR Q&A logs from financial statements."""
+    title = (getattr(getattr(doc, "meta", None), "title", "") or "").strip()
+    return (
+        title.startswith("〔行业研报〕")
+        or "投资者关系活动记录" in title
+        or "调研活动信息" in title
+        or "业绩说明会" in title
+    )
+
+
 def financial_analysis(archive, snapshot, spec, docs, checkpoint):
     result = snapshot.setdefault("financial_result", {"schema_version": "workflow-financial-v1", "reports": [],
         "conclusions": [], "comparison": {}, "issues": []})
     range_mode = spec.get("financial_comparison_type") == "range_analysis"
     operating = range_mode or spec.get("financial_comparison_type") == "annual_interim"
     primary = spec["financial_document_ids"]
-    auxiliary = [identifier for identifier in spec.get("supporting_document_ids", [])
-                 if operating and docs[identifier].meta.kind == "disclosure"]
+    auxiliary = [
+        identifier for identifier in spec.get("supporting_document_ids", [])
+        if operating and docs[identifier].meta.kind == "disclosure"
+        and not _is_non_financial_supporting(docs[identifier])
+    ]
     if operating:
         result["supporting_reports"] = []
     execution_order = primary + auxiliary
@@ -1408,6 +1422,7 @@ def attach_modern_research_layers(
     bundle_claims = []
     bundle_risks: list[tuple[str, str]] = []
 
+    report_id_set = set(spec.get("report_document_ids") or [])
     if archive is not None and reading_dir is not None and reading_dir.is_dir():
         for doc_id in doc_ids:
             doc = docs_map.get(doc_id)
@@ -1456,11 +1471,11 @@ def attach_modern_research_layers(
                     "start": anchor.text_span.start if anchor.text_span is not None else None,
                     "end": anchor.text_span.end if anchor.text_span is not None else None,
                 }
-            if doc.meta.kind == "disclosure":
+            if doc.meta.kind == "disclosure" and not _is_non_financial_supporting(doc):
                 psnap = period_snapshot_from_evidence_bundle(bundle)
                 if psnap.period and psnap.period != "未知期":
                     bundle_periods[psnap.period] = psnap
-            elif doc.meta.kind == "report":
+            elif doc.meta.kind == "report" and doc_id in report_id_set and not _is_non_financial_supporting(doc):
                 inst = doc.meta.institution or ""
                 bundle_claims.extend(broker_claims_from_evidence_bundle(bundle, institution=inst))
                 bundle_risks.extend(extract_broker_risks_from_document(doc, institution=inst))
@@ -1622,6 +1637,7 @@ def attach_modern_research_layers(
             PeerValuationSnapshot,
             ValuationContextGenerator,
             _extract_consensus_profit_from_snapshot,
+            fetch_eastmoney_auto_peers,
             fetch_eastmoney_market_history,
             fetch_eastmoney_peer_snapshots,
             pit_financials_from_periods,
@@ -1648,24 +1664,26 @@ def attach_modern_research_layers(
         )
         fetch_market = bool(spec.get("fetch_valuation_market", False))
         end_d = date.fromisoformat(cutoff) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cutoff) else date.today()
-        start_raw = str(spec.get("material_start") or "")
-        start_d = (
-            date.fromisoformat(start_raw)
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_raw)
-            else end_d.replace(
-                year=end_d.year - 2,
-                day=28 if (end_d.month, end_d.day) == (2, 29) else end_d.day,
-            )
+        two_years_ago = end_d.replace(
+            year=end_d.year - 2,
+            day=28 if (end_d.month, end_d.day) == (2, 29) else end_d.day,
         )
+        start_raw = str(spec.get("material_start") or "")
+        mat_start = date.fromisoformat(start_raw) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_raw) else two_years_ago
+        start_d = min(two_years_ago, mat_start)
         if not market_points and fetch_market and stock_code:
             market_points, w = fetch_eastmoney_market_history(
                 stock_code, start_d, end_d, cache_dir=val_cache_dir
             )
             val_warnings.extend(w)
         peer_codes = spec.get("valuation_peer_codes") or []
-        if not peer_snaps and fetch_market and peer_codes:
-            peer_snaps, pw = fetch_eastmoney_peer_snapshots(peer_codes, cache_dir=val_cache_dir)
-            val_warnings.extend(pw)
+        if not peer_snaps and fetch_market:
+            if peer_codes:
+                peer_snaps, pw = fetch_eastmoney_peer_snapshots(peer_codes, cache_dir=val_cache_dir)
+                val_warnings.extend(pw)
+            elif stock_code:
+                peer_snaps, pw = fetch_eastmoney_auto_peers(stock_code, cache_dir=val_cache_dir)
+                val_warnings.extend(pw)
 
         if pit_fin or market_points:
             cons_profit, cons_label = _extract_consensus_profit_from_snapshot(snapshot)

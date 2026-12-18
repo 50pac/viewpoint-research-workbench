@@ -831,6 +831,8 @@ def _valuation_context_flowables(valuation, styles, *, compact=False):
 
 
 def _build_story(model, styles):
+    if model.get("report_profile") == "deep":
+        return _deep_research_story(model, styles)
     if model.get("reading_brief"):
         return _reading_story(model, styles)
     story = []
@@ -1202,6 +1204,161 @@ def _reading_story(model, styles):
     # Larger catalogues can still split naturally, with the closing note whole.
     story.extend([KeepTogether(closing + finish)] if len(brief.get("sources") or []) <= 8
                  else [*closing, KeepTogether(finish)])
+    return story
+
+
+def _deep_research_story(model, styles):
+    """Focused buy-side deep research PDF (10-20 pages): synthesis, 2Y operations, valuation/peers, broker validation, risks & source catalogue."""
+    story = []
+
+    def section(title, key, intro="", *, new_page=True, reserve=None):
+        if new_page:
+            story.append(CondPageBreak(reserve) if reserve is not None else PageBreak())
+        else:
+            story.append(Spacer(1, 4 * mm))
+        heading = _p(title, styles, "h1" if new_page else "h2")
+        heading.section_key = key
+        story.append(heading)
+        if intro:
+            story.append(_p(intro, styles, "small"))
+
+    def subheading(title, *, table_follows=False):
+        if table_follows:
+            story.append(CondPageBreak(29 * mm))
+        story.append(_p(title, styles, "h2"))
+        if table_follows:
+            story.append(Spacer(1, 0.1))
+
+    # --- Cover & Executive Synthesis ---
+    story.extend([Spacer(1, 6 * mm), _p("DEEP CHECK · 买方深度研究报告", styles, "small"), Spacer(1, 2 * mm)])
+    heading = _p(model.get("company") or "投研分析", styles, "cover")
+    heading.section_key = "report-summary"
+    story.extend([heading, _p((model.get("title") or "深度研究报告") + " · 精炼买方深研版", styles, "subtitle")])
+    meta_bits = []
+    for line in model.get("metadata", []):
+        txt = _text(line)
+        if "历史截止日" in txt or "任务创建时间" in txt:
+            meta_bits.append(re.sub(r"分析任务：[^·]+·\s*", "", txt))
+    if meta_bits:
+        story.append(_p("  |  ".join(meta_bits), styles, "small"))
+    story.append(Spacer(1, 4 * mm))
+    exec_synth = _executive_synthesis_flowables(model, styles)
+    if exec_synth:
+        story.extend(exec_synth)
+    if model.get("materials"):
+        story.extend(_materials(model["materials"], styles))
+
+    # --- Chapter 1: Two-Year Operational & Financial Review ---
+    chapter_no = 0
+    two_year = model.get("two_year_financial_review")
+    if isinstance(two_year, dict) and two_year.get("headline"):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  经营与财务深度复盘",
+            "report-two-year-review",
+            "严格区分披露事实、管理层解释与 AI 推论三层证据，每条核心数据附对应官方财报出处。",
+            new_page=True,
+            reserve=75 * mm,
+        )
+        story.extend(_two_year_review_flowables(two_year, styles, compact=False))
+
+    # --- Chapter 2: Valuation History, Return Decomposition & Peer Comparison ---
+    valuation = model.get("valuation_context")
+    if isinstance(valuation, dict) and (
+        valuation.get("multiple_stats")
+        or valuation.get("return_decomposition")
+        or valuation.get("peer_comparison")
+    ):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  两年历史估值拆解与同行对标",
+            "report-valuation-context",
+            "历史估值点位严格绑定交易日当日已公开财报（零未来信息），结合经营复盘做同行溢折价归因。",
+            new_page=True,
+            reserve=75 * mm,
+        )
+        story.extend(_valuation_context_flowables(valuation, styles, compact=False))
+
+    # --- Chapter 3: Broker Thesis Tracking & Verification ---
+    lookback = model.get("broker_thesis_lookback")
+    if isinstance(lookback, dict) and (
+        lookback.get("verification_pairs")
+        or lookback.get("consensus_estimates")
+        or lookback.get("shared_risk_factors")
+    ):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  个股机构观点追踪与后续披露验证",
+            "report-broker-lookback",
+            "仅纳入本公司个股研报（已隔离行业周报避免跨公司串台），严格按时点合规对照研报预测与后续披露。",
+            new_page=True,
+            reserve=75 * mm,
+        )
+        story.extend(_broker_lookback_flowables(lookback, styles, compact=False))
+
+    # --- Chapter 4: Key Risks, Open Questions & Limitations ---
+    risk_rows: list[list[str]] = []
+    seen_risks: set[str] = set()
+    if isinstance(lookback, dict):
+        for rf in lookback.get("shared_risk_factors") or []:
+            txt = _text(rf.get("factor") if isinstance(rf, dict) else rf)
+            if txt and txt not in seen_risks:
+                seen_risks.add(txt)
+                risk_rows.append(["机构共识风险", txt])
+    if isinstance(two_year, dict):
+        for u in two_year.get("uncertainties") or []:
+            txt = _text(u)
+            if txt and txt not in seen_risks:
+                seen_risks.add(txt)
+                risk_rows.append(["经营复盘口径与缺口", txt])
+    if isinstance(valuation, dict):
+        for u in valuation.get("limitations") or []:
+            txt = _text(u)
+            if txt and txt not in seen_risks:
+                seen_risks.add(txt)
+                risk_rows.append(["估值口径说明", txt])
+    if risk_rows:
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  关键风险与研究边界",
+            "report-risks",
+            "汇总本次分析识别的核心风险提示与数据口径边界；完整底稿与原始附注可在工作台“完整审计底稿版”导出。",
+            new_page=True,
+            reserve=65 * mm,
+        )
+        story.append(_table(["类别", "核心说明"], risk_rows[:14], [.22, .78], styles, style="small", padding=5))
+
+    # --- Compact Appendix: Source Catalogue ---
+    sources = model.get("sources") or []
+    if sources:
+        section(
+            "附录  本次引用原件目录",
+            "report-sources",
+            "以下列出本次深度研究引用的全部官方财报、个股研报、机构调研纪要与行业参考资料；全量附注底稿请另选“完整审计底稿版”。",
+            new_page=True,
+            reserve=60 * mm,
+        )
+        src_rows = [
+            [
+                _text(s.get("ref")),
+                _text(s.get("title")) or "未标注标题",
+                _text(s.get("institution")) or "—",
+                _text(s.get("published_at")) or "—",
+            ]
+            for s in sources
+        ]
+        story.append(_table(["编号", "原件标题", "发布机构", "公开日期"], src_rows, [.10, .48, .26, .16], styles, style="small", padding=4))
+
+    story.extend([
+        Spacer(1, 5 * mm),
+        _p(
+            "任务：" + _text(model.get("run_id"))
+            + "  |  版本：" + _text(model.get("version"))
+            + "  |  模式：买方精炼深研版（全量审计底稿可在工作台切换导出）",
+            styles,
+            "tiny",
+        ),
+    ])
     return story
 
 

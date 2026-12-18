@@ -68,9 +68,9 @@ def render_report_center(archive, snapshot, *, key_prefix):
     base_identity = f"{key_prefix}-{snapshot['id']}-v{snapshot.get('result_version', 1)}-{REPORT_TEMPLATE_VERSION}"
     cache = st.session_state.get(_CACHE_KEY, {})
 
-    # Primary one-click Complete Deep Research PDF bar (always full profile, includes live valuation overlay)
+    # Primary one-click Buy-Side Deep Research PDF bar (concise 10-20 page format, includes live valuation overlay)
     deep_pdf_requested = st.button(
-        "一键生成完整深度研究报告 PDF（含经营复盘、机构验证、估值图表与附录）",
+        "一键生成完整深度研究报告 PDF（买方精炼版 · 含经营复盘、估值图表与机构验证）",
         key=base_identity + "-deep-pdf-generate",
         type="primary",
         width="stretch",
@@ -81,11 +81,18 @@ def render_report_center(archive, snapshot, *, key_prefix):
         label = st.selectbox("选择报告格式", list(FORMATS), key=base_identity + "-format")
         profile_label = st.selectbox(
             "报告篇幅",
-            ["阅读版（核心结论与重要缺口）", "完整附录版（全部结论与原文）"],
+            [
+                "深度研究版（买方精炼 · 推荐）",
+                "阅读版（核心结论与重要缺口）",
+                "完整审计底稿版（全部附注与长原文）",
+            ],
             key=base_identity + "-profile",
-            help="上方一键按钮固定输出完整深度研究报告 PDF；此处可按需导出精简阅读版或 Word / Excel / CSV / HTML / JSON。",
+            help="上方一键按钮固定输出 10-20 页买方精炼深度研究 PDF；如需查看全量 400+ 项附注和完整原文附录，可切换至“完整审计底稿版”。",
         )
-    profile = "reading" if profile_label.startswith("阅读版") else "full"
+    profile = (
+        "deep" if profile_label.startswith("深度研究版")
+        else ("reading" if profile_label.startswith("阅读版") else "full")
+    )
     controls = base_identity + "-" + profile
     extension, mime = FORMATS[label]
     with generate:
@@ -123,8 +130,8 @@ def render_report_center(archive, snapshot, *, key_prefix):
                     return
                 if deep_pdf_requested:
                     deep_pdf_prepared = {
-                        "data": export_report(verified, "pdf", profile="full"),
-                        "filename": report_filename(verified, "pdf", profile="full"),
+                        "data": export_report(verified, "pdf", profile="deep"),
+                        "filename": report_filename(verified, "pdf", profile="deep"),
                         "digest": content_digest(verified),
                     }
                     if not _remember(cache, deep_pdf_key, deep_pdf_prepared):

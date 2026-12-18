@@ -14,6 +14,7 @@ from viewpoint_archive.provider import (
     AntigravityProvider,
     CodexProvider,
     ModelFailure,
+    _clean_antigravity_env,
     build_provider,
     default_provider,
 )
@@ -247,3 +248,27 @@ def test_valuation_ai_peer_attribution_receives_operational_review(tmp_path: Pat
     assert seen_payloads and seen_payloads[0]["operational_review"] == op_review
     assert report.peer_comparison is not None
     assert "联接业务高增" in report.peer_comparison.summary
+
+
+def test_clean_antigravity_env_strips_t3_isolation_vars():
+    polluted = {
+        "PATH": "C:\\Windows\\System32",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+        "AGY_ACP_FORCE_FILE_STORAGE": "1",
+        "ANTIGRAVITY_AGENT": "1",
+        "ANTIGRAVITY_APP_DATA_DIR": "C:/Users/demo/.t3/userdata/providers/antigravity/abc",
+        "GEMINI_HOME": "C:\\Users\\demo\\.t3\\userdata\\providers\\antigravity\\abc",
+        "SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0",
+        "T3CODE_THREAD_ID": "thread-1",
+    }
+    cleaned = _clean_antigravity_env(polluted)
+    assert cleaned["PATH"] == "C:\\Windows\\System32"
+    for key in (
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "GEMINI_HOME",
+        "SSH_CONNECTION",
+    ):
+        assert key not in cleaned

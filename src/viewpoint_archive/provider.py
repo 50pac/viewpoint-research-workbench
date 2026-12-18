@@ -273,8 +273,41 @@ def _failure_message(events):
     return "Codex 调用失败，详见该次调用的 stderr.txt 和 events.jsonl"
 
 
+def _clean_antigravity_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Strip host-injected isolation vars so `agy` reads the user's native keyring/session."""
+    env = dict(os.environ if base_env is None else base_env)
+    in_t3_host = bool(
+        env.get("T3CODE_THREAD_ID")
+        or env.get("T3CODE_DESKTOP_HOST_SCOPE")
+        or env.get("ANTIGRAVITY_AGENT")
+    )
+    for key in (
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_LS_ADDRESS",
+        "ANTIGRAVITY_CSRF_TOKEN",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "ANTIGRAVITY_SOURCE_METADATA",
+        "ANTIGRAVITY_AGENTAPI_EXE",
+        "ANTIGRAVITY_LS_VERSION",
+    ):
+        env.pop(key, None)
+    gemini_home = env.get("GEMINI_HOME", "")
+    if gemini_home and (".t3" in gemini_home.lower() or in_t3_host):
+        env.pop("GEMINI_HOME", None)
+    ssh_conn = (env.get("SSH_CONNECTION") or "").strip()
+    if in_t3_host or ssh_conn.startswith("127.0.0.1 0 "):
+        for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+            env.pop(key, None)
+    return env
+
+
 def resolve_antigravity_executable() -> str | None:
-    """Find the installed Antigravity CLI (`agy`) across standard & T3 Code locations."""
+    """Find the installed Antigravity CLI (`agy`), preferring native PC installs over T3 bundles."""
     configured = os.environ.get("VIEWPOINT_AGY_EXECUTABLE")
     if configured:
         path = Path(configured).expanduser()
@@ -284,10 +317,23 @@ def resolve_antigravity_executable() -> str | None:
         if found:
             return found
     home = Path.home()
-    candidates: list[Path] = []
-    for direct in (home / ".gemini" / "bin" / "agy.exe", home / ".gemini" / "bin" / "agy"):
+    local_app = Path(os.environ["LOCALAPPDATA"]) if os.environ.get("LOCALAPPDATA") else None
+    native_candidates: list[Path] = [
+        home / ".gemini" / "bin" / "agy.exe",
+        home / ".gemini" / "bin" / "agy",
+    ]
+    if local_app:
+        native_candidates.extend(
+            [
+                local_app / "Programs" / "Antigravity" / "bin" / "agy.exe",
+                local_app / "Programs" / "Antigravity" / "resources" / "app" / "bin" / "agy.exe",
+                local_app / "Antigravity" / "bin" / "agy.exe",
+            ]
+        )
+    for direct in native_candidates:
         if direct.is_file():
-            candidates.append(direct)
+            return str(direct.resolve())
+    candidates: list[Path] = []
     t3_versions = home / ".t3" / "tools" / "antigravity-acp"
     if t3_versions.is_dir():
         for pattern in ("*/versions/*/agy.exe", "*/versions/*/agy"):
@@ -406,6 +452,7 @@ class AntigravityProvider:
                 encoding="utf-8",
                 errors="replace",
                 timeout=5,
+                env=_clean_antigravity_env(),
                 **options,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -505,7 +552,7 @@ class AntigravityProvider:
                     cwd=str(context.resolve()),
                     text=True,
                     encoding="utf-8",
-                    env=os.environ.copy(),
+                    env=_clean_antigravity_env(),
                     **options,
                 )
                 try:

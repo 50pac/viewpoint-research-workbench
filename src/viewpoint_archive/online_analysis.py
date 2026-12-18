@@ -111,13 +111,17 @@ def _normalize(supplied):
     explicit = None
     if "selected_candidates" in spec:
         manifest = spec["selected_candidates"]
-        if not isinstance(manifest, dict) or set(manifest) - {"disclosure", "report"}:
-            raise ValueError("请提交用户勾选的财报与研报资料清单")
+        if not isinstance(manifest, dict) or set(manifest) - {"disclosure", "report", "supporting"}:
+            raise ValueError("请提交用户勾选的财报、研报与参考资料清单")
         explicit, candidate_ids = {"disclosure": [], "report": []}, set()
-        for kind in explicit:
+        kinds_to_check = ("disclosure", "report", "supporting") if "supporting" in manifest else ("disclosure", "report")
+        for kind in kinds_to_check:
             chosen = manifest.get(kind, [])
-            if not isinstance(chosen, list) or len(chosen) > (financial_maximum if kind == "disclosure" else 6):
-                raise ValueError("勾选资料须为有界列表，财报最多14份、研报最多6份")
+            max_allowed = financial_maximum if kind == "disclosure" else (12 if kind == "supporting" else 6)
+            if not isinstance(chosen, list) or len(chosen) > max_allowed:
+                raise ValueError("勾选资料须为有界列表，财报最多14份、研报最多6份、参考资料最多12份")
+            if kind == "supporting" and chosen:
+                explicit["supporting"] = []
             for raw in chosen:
                 try:
                     candidate = Candidate(**_mapping(raw))
@@ -793,7 +797,8 @@ class OnlineAnalysisManager:
                       else self._search(job, kind, deadline))
         if explicit:
             job["candidates"][kind] = [asdict(candidate) for candidate in candidates]
-            self._event(job, "获取已勾选资料", f"仅获取用户已确认的{count}份{'财报' if kind == 'disclosure' else '研报'}，不扩展其他候选。")
+            kind_label = "财报" if kind == "disclosure" else ("参考资料" if kind == "supporting" else "研报")
+            self._event(job, "获取已勾选资料", f"仅获取用户已确认的{count}份{kind_label}，不扩展其他候选。")
         comparison = job["spec"].get("financial_comparison_type", "auto")
         if kind == "disclosure":
             by_id = {candidate.id: candidate for candidate in candidates}
@@ -1073,7 +1078,11 @@ class OnlineAnalysisManager:
                 count = len(spec["selected_candidates"]["report"]) if explicit else spec["report_count"]
                 reports = self._collect(job, "report", count, deadline) if count else []
                 reports = list(dict.fromkeys(local.get("report_document_ids", []) + reports))
-            supporting = local.get("supporting_document_ids", [])
+            supporting = list(local.get("supporting_document_ids", []))
+            if explicit and spec["selected_candidates"].get("supporting"):
+                sup_count = len(spec["selected_candidates"]["supporting"])
+                remote_sup = self._collect(job, "supporting", sup_count, deadline) if sup_count else []
+                supporting = list(dict.fromkeys(supporting + remote_sup))[:12]
             if not explicit and spec.get("financial_comparison_type") == "annual_interim" and len(financial) == 2:
                 supporting = self._operating_evidence(job, financial, deadline)
             if reports and not explicit:

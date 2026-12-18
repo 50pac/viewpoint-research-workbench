@@ -538,17 +538,39 @@ def _automatic_materials(archive, company, mode, store, key, cutoff):
         ready = identity_ready and not _material_range_issues(draft, cutoff)
         if not identity_ready:
             st.info("先搜索并选定带股票代码和交易所的公司；匹配多家公司时，请先确认准确目标。")
+        c_ir, c_ind = st.columns(2)
+        include_ir = c_ir.checkbox(
+            "同时检索巨潮官方机构调研纪要（投资者关系活动记录表）",
+            value=bool(draft.get("include_ir_records", True)),
+            key=key + "-include-ir",
+        )
+        include_industry = c_ind.checkbox(
+            "同时检索所属行业研报（东方财富行业研报补充）",
+            value=bool(draft.get("include_industry_reports", True)),
+            key=key + "-include-industry",
+        )
+        store.save(key, include_ir_records=include_ir, include_industry_reports=include_industry)
         if st.button("搜索范围内资料", type="primary", disabled=not ready,
                      key=key + "-search-materials", width="stretch"):
             collected, warnings = [], []
             kinds = ["disclosure"] if mode == "financial" else ["report"] if mode == "research" else ["disclosure", "report"]
             discovery = MaterialDiscovery(archive.root / "online-cache")
             for kind in kinds:
-                label = "财报" if kind == "disclosure" else "券商研报"
+                label = "财报与机构调研纪要" if (kind == "disclosure" and include_ir) else (
+                    "财报" if kind == "disclosure" else ("券商与行业研报" if include_industry else "券商研报")
+                )
                 try:
                     with st.spinner(f"正在搜索{label}清单…"):
+                        import inspect
+                        sig_params = inspect.signature(discovery.search).parameters
+                        extra_kwargs = {}
+                        if kind == "disclosure" and include_ir and "include_ir_records" in sig_params:
+                            extra_kwargs["include_ir_records"] = True
+                        if kind == "report" and include_industry and "include_industry_reports" in sig_params:
+                            extra_kwargs["include_industry_reports"] = True
                         result = discovery.search(company, kind=kind,
-                            start_date=date.fromisoformat(draft["material_start"]), end_date=cutoff, limit=200)
+                            start_date=date.fromisoformat(draft["material_start"]), end_date=cutoff, limit=200,
+                            **extra_kwargs)
                     collected.extend(_dict(candidate) for candidate in result.candidates)
                     warnings.extend(result.warnings)
                 except Exception as exc:
@@ -1080,12 +1102,17 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
             st.caption("本次按同机构前后两篇比较，继续保留已确认变化、可能变化和未变化对照。")
     main_ids = set(financial_ids + report_ids)
     supporting = [identifier for identifier, row in by_id.items() if identifier in eligible_ids and identifier not in main_ids
-                  and not row["online"] and (mode == "research" or row["kind"] != "disclosure")]
+                  and ((not row["online"] and (mode == "research" or row["kind"] != "disclosure"))
+                       or (row["online"] and row["kind"] == "supporting"))]
     extra_key = key + "-supporting"
     previous = st.session_state.get(extra_key, draft.get("supporting_ids", []))
-    st.session_state[extra_key] = [identifier for identifier in previous if identifier in known_ids and identifier not in main_ids and not by_id[identifier]["online"]]
+    st.session_state[extra_key] = [
+        identifier for identifier in previous
+        if identifier in known_ids and identifier not in main_ids
+        and (not by_id[identifier]["online"] or by_id[identifier]["kind"] == "supporting")
+    ]
     supporting += [identifier for identifier in st.session_state[extra_key] if identifier not in supporting]
-    extra = _material_checklist("其他参考资料（可选，最多十二份）", supporting, widget=extra_key,
+    extra = _material_checklist("其他参考资料（含机构调研纪要与行业研报，可选，最多十二份）", supporting, widget=extra_key,
         maximum=12, by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable)
     store.save(key, financial_ids=financial_ids, report_ids=report_ids, supporting_ids=extra, cutoff=cutoff.isoformat())
     if mode == "comprehensive" and financial_ids and not report_ids:
@@ -1133,7 +1160,7 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, financial_widget)
     modern_extras, modern_invalid = _modern_layer_options(mode, store, key)
     ready = ready and not modern_invalid
-    if any(by_id[doc_id]["online"] for doc_id in [*financial_ids, *report_ids]) and not _online_company_ready(company, store):
+    if any(by_id[doc_id]["online"] for doc_id in [*financial_ids, *report_ids, *extra]) and not _online_company_ready(company, store):
         st.warning("网上原件需先确认公司代码与交易所。也可取消网上原件，仅使用已上传的资料。")
         ready = False
     if ready and st.session_state.get("wb-cli-found") is False:
@@ -1142,10 +1169,14 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         store.save(key, recovery_notice=None)
         selected_candidates = {kind: [by_id[identifier]["candidate"] for identifier in identifiers if by_id[identifier]["online"]]
             for kind, identifiers in (("disclosure", financial_ids), ("report", report_ids))}
+        online_supporting = [by_id[identifier]["candidate"] for identifier in extra if by_id[identifier]["online"]]
+        if online_supporting:
+            selected_candidates["supporting"] = online_supporting
         spec = {"mode": mode, "company": company, "cutoff": cutoff.isoformat(),
             "financial_document_ids": [identifier for identifier in financial_ids if not by_id[identifier]["online"]],
             "report_document_ids": [identifier for identifier in report_ids if not by_id[identifier]["online"]],
-            "supporting_document_ids": extra, **_material_preferences(draft), **modern_extras}
+            "supporting_document_ids": [identifier for identifier in extra if not by_id[identifier]["online"]],
+            **_material_preferences(draft), **modern_extras}
         if mode == "comprehensive":
             from .evidence_gap import confirmations_for
             confirmed = confirmations_for(draft.get("evidence_gap_decisions"), financial_ids)

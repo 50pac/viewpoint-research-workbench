@@ -436,6 +436,7 @@ class MaterialDiscovery:
     def search(self, company: Company | dict, *, kind: str = "disclosure", start_date: date | None = None,
                end_date: date | None = None, cutoff: date | None = None, limit: int = 50,
                include_announcements: bool = False, by_year: bool = False,
+               include_ir_records: bool = False, include_industry_reports: bool = False,
                resume_from: dict | None = None) -> DiscoveryResult:
         company = _company(company)
         if not re.fullmatch(r"\d{6}", company.code):
@@ -453,11 +454,16 @@ class MaterialDiscovery:
                     result = self._filings(
                         client, company, start, end, limit,
                         include_announcements=include_announcements,
+                        include_ir_records=include_ir_records,
                         by_year=by_year,
                         resume_from=resume_from,
                     )
                 else:
-                    result = self._reports(client, company, start, end, limit, resume_from=resume_from)
+                    result = self._reports(
+                        client, company, start, end, limit,
+                        include_industry_reports=include_industry_reports,
+                        resume_from=resume_from,
+                    )
         except (httpx.HTTPError, OSError) as exc:
             raise SourceLookupError(f"联网检索失败（{type(exc).__name__}），可稍后重试或上传原件") from exc
         unique = {item.id: item for item in result.candidates}
@@ -477,8 +483,136 @@ class MaterialDiscovery:
                 "items": [asdict(item) for item in ordered], "resume_state": result.resume_state})
         return DiscoveryResult(ordered, result.warnings, resume_state=result.resume_state)
 
+    def _ir_records(self, client, company: Company, start: date, end: date, limit: int,
+                    deadline: float) -> tuple[list[Candidate], list[str]]:
+        """Fetch official CNINFO Investor Relations Q&A PDFs (投资者关系活动记录表)."""
+        if not company.org_id:
+            return [], []
+        column = "sse" if company.exchange in {"SSE", "上交所"} else "szse"
+        ir_items: list[Candidate] = []
+        warnings: list[str] = []
+        try:
+            data = _query_json(
+                client, "POST", ANNOUNCEMENTS_URL,
+                data={
+                    "pageNum": 1, "pageSize": min(30, limit), "column": column, "tabName": "relation",
+                    "plate": "", "stock": f"{company.code},{company.org_id}", "searchkey": "",
+                    "secid": "", "category": "", "trade": "", "seDate": f"{start}~{end}",
+                    "sortName": "", "sortType": "", "isHLtitle": "true",
+                },
+                headers=_HEADERS, deadline=deadline,
+            )
+            announcements = data.get("announcements") or []
+        except (SourceLookupError, httpx.HTTPError, OSError) as exc:
+            return [], [f"巨潮机构调研纪要检索未完成（{type(exc).__name__}），财报清单已保留。"]
+        for row in announcements:
+            adjunct = str(row.get("adjunctUrl") or "").strip()
+            if not adjunct.lower().endswith(".pdf"):
+                continue
+            ann_id = str(row.get("announcementId") or "").strip()
+            if not ann_id:
+                continue
+            raw_title = re.sub(r"<[^>]+>", "", str(row.get("announcementTitle") or "")).strip()
+            if not raw_title:
+                continue
+            ts = row.get("announcementTime")
+            try:
+                published = datetime.fromtimestamp(int(ts) / 1000, tz=timezone(timedelta(hours=8))).date()
+            except (TypeError, ValueError, OSError):
+                continue
+            if not start <= published <= end:
+                continue
+            pdf_url = f"https://static.cninfo.com.cn/{adjunct.lstrip('/')}"
+            ir_items.append(Candidate(
+                id=f"cninfo-ir:{ann_id}",
+                company_id=company.id,
+                company_name=company.name,
+                code=company.code,
+                exchange=company.exchange,
+                kind="supporting",
+                title=raw_title,
+                period="机构调研纪要",
+                published_at=str(published),
+                institution=company.name,
+                source_name="巨潮资讯 · 投资者关系活动记录表",
+                source_url=pdf_url,
+                download_url=pdf_url,
+                verification="官方巨潮机构调研原件",
+                fulltext_available=True,
+                date_basis="巨潮官方披露日期",
+                short_name=company.short_name,
+            ))
+            if len(ir_items) >= limit:
+                break
+        return ir_items, warnings
+
+    def _industry_reports(self, client, company: Company, start: date, end: date,
+                          ind_code: str, ind_name: str, limit: int,
+                          deadline: float) -> tuple[list[Candidate], list[str]]:
+        """Fetch Eastmoney sector/industry reports (qType=1) for the company's industry as supporting context."""
+        if not ind_code:
+            return [], []
+        try:
+            data = _query_json(
+                client, "GET", REPORTS_URL,
+                params={
+                    "industryCode": ind_code, "pageSize": 50, "industry": "*",
+                    "rating": "*", "ratingChange": "*", "beginTime": str(start), "endTime": str(end),
+                    "pageNo": 1, "fields": "", "qType": 1,
+                },
+                headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"),
+                deadline=deadline,
+            )
+            rows = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+        except (SourceLookupError, httpx.HTTPError, OSError) as exc:
+            return [], [f"东方财富行业研报检索未完成（{type(exc).__name__}），个股研报清单已保留。"]
+        scored: list[tuple[int, str, Candidate]] = []
+        seen_ids: set[str] = set()
+        short_clean = (company.short_name or "").strip()
+        for row in rows:
+            info_code = str(row.get("infoCode") or "").strip()
+            title = str(row.get("title") or "").strip()
+            org = str(row.get("orgSName") or row.get("orgName") or "").strip()
+            pub_raw = str(row.get("publishDate") or "")[:10]
+            if not info_code or not title or not org or info_code in seen_ids:
+                continue
+            try:
+                published = date.fromisoformat(pub_raw)
+            except ValueError:
+                continue
+            if not start <= published <= end:
+                continue
+            seen_ids.add(info_code)
+            score = 0
+            if short_clean and short_clean in title:
+                score += 10
+            if any(kw in title for kw in ("深度", "专题", "点评", "拐点", "景气", "复盘")):
+                score += 3
+            cand = Candidate(
+                id=f"eastmoney-ind:{info_code}",
+                company_id=company.id,
+                company_name=company.name,
+                code=company.code,
+                exchange=company.exchange,
+                kind="supporting",
+                title=f"〔行业研报〕{title}",
+                period=f"行业研报 · {ind_name}" if ind_name else "行业研报",
+                published_at=str(published),
+                institution=org,
+                source_name="东方财富行业研报（补充参考）",
+                source_url=f"https://data.eastmoney.com/report/zw_industry.jshtml?infocode={info_code}",
+                verification="所属行业研报补充参考（非单公司点评）",
+                fulltext_available=None,
+                date_basis="平台标示的行业研报日期",
+                short_name=company.short_name,
+            )
+            scored.append((score, str(published), cand))
+        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        return [c for _, _, c in scored[:limit]], []
+
     def _filings(self, client, company, start, end, limit, *, include_announcements: bool = False,
-                 by_year: bool = False, resume_from: dict | None = None) -> DiscoveryResult:
+                 include_ir_records: bool = False, by_year: bool = False,
+                 resume_from: dict | None = None) -> DiscoveryResult:
         deadline = time.monotonic() + 45
         if not company.org_id:
             raw = _query_json(client, "POST", SEARCH_URL, data={"keyWord": company.code, "maxNum": 10},
@@ -591,13 +725,20 @@ class MaterialDiscovery:
                 break
         if len(items) > limit or has_more_truncated:
             warnings.append(f"候选最多展示 {limit} 份，请缩小日期范围查找其余资料")
+        result_items = list(link_filing_versions(items[:limit]))
+        if include_ir_records:
+            ir_items, ir_warnings = self._ir_records(client, company, start, end, min(20, limit), deadline)
+            result_items.extend(ir_items)
+            warnings.extend(ir_warnings)
         return DiscoveryResult(
-            link_filing_versions(items[:limit]),
+            result_items,
             list(dict.fromkeys(warnings)),
             resume_state=resume_state,
         )
 
-    def _reports(self, client, company, start, end, limit, *, resume_from: dict | None = None) -> DiscoveryResult:
+    def _reports(self, client, company, start, end, limit, *,
+                 include_industry_reports: bool = False,
+                 resume_from: dict | None = None) -> DiscoveryResult:
         size = min(50, limit)
         params = {
             "industryCode": "*", "pageSize": size, "industry": "*", "rating": "*", "ratingChange": "*",
@@ -622,6 +763,7 @@ class MaterialDiscovery:
         resume_state: dict | None = None
         skipped = Counter(resume_from.get("skipped", {})) if resume_from else Counter()
         conflicts = set(resume_from.get("conflicts", [])) if resume_from else set()
+        ind_code, ind_name = "", ""
         # Some responses cap the effective page size below the value we request.
         # Count distinct, eligible listings against the limit, not raw rows.
         last_page = int(resume_from.get("last_page", 1)) if resume_from else 1
@@ -662,6 +804,9 @@ class MaterialDiscovery:
                     or len(data["data"]) != min(size, max(0, total - (page - 1) * size))):
                 warnings.append(f"东方财富第 {page} 页的数量或页码与目录不一致，当前清单可能不完整。")
             for row in data["data"]:
+                if not ind_code and isinstance(row, dict) and row.get("indvInduCode"):
+                    ind_code = str(row.get("indvInduCode") or "").strip()
+                    ind_name = str(row.get("indvInduName") or "").strip()
                 try:
                     item = _report_entry(row, company, start, end)
                 except SourceLookupError as exc:
@@ -692,7 +837,28 @@ class MaterialDiscovery:
             warnings.append(f"东方财富目录列出 {total} 条，本次最多展示 {limit} 份候选，可缩小日期范围。")
         elif total is not None and len(ordered) < min(total, limit):
             warnings.append(f"东方财富目录列出 {total} 条，目前得到 {len(ordered)} 份独立候选，可重试或补充上传。")
-        return DiscoveryResult(ordered[:limit], list(dict.fromkeys(warnings)), resume_state=resume_state)
+        final_items = list(ordered[:limit])
+        if include_industry_reports:
+            if not ind_code:
+                # Fallback wide lookup to discover the company's Eastmoney industryCode
+                try:
+                    probe = _query_json(
+                        client, "GET", REPORTS_URL,
+                        params={**params, "pageSize": 5, "pageNo": 1, "beginTime": "2020-01-01"},
+                        headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"),
+                        deadline=deadline,
+                    )
+                    for prow in (probe.get("data") or []):
+                        if isinstance(prow, dict) and prow.get("indvInduCode"):
+                            ind_code = str(prow.get("indvInduCode") or "").strip()
+                            ind_name = str(prow.get("indvInduName") or "").strip()
+                            break
+                except (SourceLookupError, httpx.HTTPError, OSError):
+                    pass
+            ind_items, ind_warnings = self._industry_reports(client, company, start, end, ind_code, ind_name, 15, deadline)
+            final_items.extend(ind_items)
+            warnings.extend(ind_warnings)
+        return DiscoveryResult(final_items, list(dict.fromkeys(warnings)), resume_state=resume_state)
 
 
 def candidate_from_url(company: Company | dict, url: str, *, kind: str, title: str,
@@ -1198,12 +1364,14 @@ def _verify_pdf(path: Path, candidate: Candidate) -> dict:
                     raise SourceLookupError("下载原文首页公司标题标示其他证券代码，不能将同名港股或其他证券当作目标 A 股研报")
         if not code_match:
             raise SourceLookupError("下载原文首页未能确认目标 A 股股票代码；同名公司或仅有港股代码的研报不能自动匹配")
-    if not name_match and not code_match:
+    is_industry_supporting = candidate.kind == "supporting" and str(candidate.id).startswith("eastmoney-ind:")
+    if not name_match and not code_match and not is_industry_supporting:
         raise SourceLookupError("下载原文首页未核实目标公司名称或股票代码（可能为扫描件或错配文件），请补充核验")
     publisher_texts = [cover_ocr_text + "\n" + first_texts[0], *first_texts[1:]] if (cover_ocr_used and first_texts) else list(first_texts)
     publisher = (_publisher_verification(publisher_texts, candidate.institution, cover_publishers=cover_publishers)
                  if candidate.kind == "report" else
-                 {"matched": name_match or code_match, "basis": "财报首页公司名称或股票代码匹配"})
+                 {"matched": True, "basis": "所属行业研报补充参考"} if is_industry_supporting else
+                 {"matched": name_match or code_match, "basis": "财报或机构调研首页公司名称或股票代码匹配"})
     if candidate.kind == "report" and not publisher["matched"] and back_page_text:
         fallback_pub = _publisher_verification([*publisher_texts, back_page_text], candidate.institution, cover_publishers=cover_publishers)
         if fallback_pub["matched"]:

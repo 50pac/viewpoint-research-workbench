@@ -393,6 +393,31 @@ class AntigravityProvider:
                 continue
         return None
 
+    def _ensure_signed_in(self) -> None:
+        """Fail fast (<1s) when Antigravity CLI is not signed in instead of hanging until timeout."""
+        if not self.executable:
+            return
+        try:
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            probe = subprocess.run(
+                [self.executable, "login", "--status"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                **options,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if probe.returncode != 0:
+            combined = f"{probe.stdout}\n{probe.stderr}".lower()
+            if any(tok in combined for tok in ("not signed in", "authentication required", "please sign in")):
+                raise ModelFailure(
+                    "unavailable",
+                    "Antigravity CLI 尚未登录，请先运行 `agy login` 完成 Google 登录，或在顶部切换为本地 Codex 模型。",
+                )
+
     def propose(
         self,
         task: str,
@@ -409,6 +434,7 @@ class AntigravityProvider:
             raise ValueError("项目推理强度须为none、low、medium、high、xhigh或max")
         if not self.executable:
             raise ModelFailure("unavailable", "未找到 Antigravity CLI (`agy`)")
+        self._ensure_signed_in()
         if task not in TASKS:
             raise ValueError("未知模型任务")
         if cancelled():

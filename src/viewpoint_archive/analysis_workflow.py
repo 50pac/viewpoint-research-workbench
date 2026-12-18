@@ -28,6 +28,8 @@ def model_attempt_limit(spec):
     """Bound a collection's workload while sharing the cap with its revisions."""
     reports = spec.get("report_document_ids") or []
     legacy = min(24, max(8, len(reports) * 4)) if spec.get("research_submode") == "synthesis" else 8
+    if spec.get("model_budget_policy") == "deep-comprehensive-v2":
+        return min(40, max(24, legacy, len(reports) * 10))
     if spec.get("model_budget_policy") == "chart-batches-v1":
         # Reserve bounded room for two chart pages per report. A task-wide
         # deadline still applies, and revisions keep the root's frozen policy.
@@ -273,7 +275,7 @@ def normalize_spec(archive, supplied):
     elif COMPATIBILITY_KEY in spec:
         raise ValueError("本次选材不需要旧任务兼容例外，不能自行保留兼容标记")
     if isinstance(getattr(archive, "provider", None), CLI_PROVIDERS) and reports:
-        policy = "chart-batches-v1"
+        policy = "deep-comprehensive-v2" if mode == "comprehensive" else "chart-batches-v1"
         if parent and spec.get("finding_id"):
             with archive._db() as db:
                 root = db.execute("SELECT budget_root FROM runs WHERE id=?", (parent,)).fetchone()
@@ -287,7 +289,7 @@ def normalize_spec(archive, supplied):
                 existing = db.execute("SELECT spec FROM runs WHERE request_id=?", (request,)).fetchone()
             if existing:
                 policy = json.loads(existing[0]).get("model_budget_policy")
-        if policy == "chart-batches-v1":
+        if policy in {"chart-batches-v1", "deep-comprehensive-v2"}:
             normalized["model_budget_policy"] = policy
     acquisition = spec.get("online_acquisition")
     if acquisition is not None:

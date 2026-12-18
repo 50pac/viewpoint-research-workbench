@@ -374,9 +374,9 @@ class AntigravityProvider:
         model: str | None = None,
         executable: str | None = None,
         *,
-        call_timeout: float = 90,
+        call_timeout: float = 180,
         reasoning_effort: str | None = None,
-        chart_timeout: float = 180,
+        chart_timeout: float = 240,
     ):
         self.model = (
             model

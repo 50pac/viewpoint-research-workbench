@@ -168,7 +168,7 @@ def _quantity_is_located(point, company: str) -> bool:
 
 
 class RunArchive:
-    def __init__(self, root: Path, provider: ModelProvider | None = None, *, timeout: float = 300, catalog=None,
+    def __init__(self, root: Path, provider: ModelProvider | None = None, *, timeout: float = 600, catalog=None,
                  financial_config: Path | None = None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -793,10 +793,15 @@ class RunArchive:
                     "input_sha256": hashlib.sha256(_json(payload).encode()).hexdigest(),
                     "schema_sha256": hashlib.sha256(_json(schema).encode()).hexdigest()})
         started = time.monotonic()
-        timeouts = {"extract": 75, "select": 75, "align": 45, "assess": 50, "revise": 60, "chart": 180,
-                    "pdf_review": 60, "financial_two_year_review": 90, "broker_thesis_tracker": 90,
-                    "valuation_context": 75, "incremental_quarter_update": 75}
-        call_deadline = min(deadline, started + timeouts.get(task, 75))
+        if effective_effort in {"high", "xhigh", "max"}:
+            timeouts = {"extract": 180, "select": 180, "align": 120, "assess": 120, "revise": 120, "chart": 240,
+                        "pdf_review": 120, "financial_two_year_review": 180, "broker_thesis_tracker": 180,
+                        "valuation_context": 150, "incremental_quarter_update": 150}
+        else:
+            timeouts = {"extract": 120, "select": 120, "align": 90, "assess": 90, "revise": 90, "chart": 210,
+                        "pdf_review": 90, "financial_two_year_review": 150, "broker_thesis_tracker": 150,
+                        "valuation_context": 120, "incremental_quarter_update": 120}
+        call_deadline = min(deadline, started + timeouts.get(task, 120))
         propose_kwargs = (
             {"reasoning_effort": effective_effort}
             if "reasoning_effort" in inspect.signature(active_provider.propose).parameters else {}

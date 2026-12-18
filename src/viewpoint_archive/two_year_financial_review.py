@@ -485,9 +485,10 @@ def _build_deterministic_review(
                     gm_tail = f"；期间综合毛利率走势：{' → '.join(gm_notes)}" if len(gm_notes) >= 2 else ""
                     fact_txt = f"按同年度累计报拆解单季经营节奏：{'；'.join(q_parts)}{gm_tail}。"
                     inflections.append(OperatingInflection(
-                        dimension="profit_and_margin",
+                        dimension="profitability",
                         title=f"{yr}年单季营收与盈利节奏拆解",
                         period_span=f"{yr}Q1 → {yr}Q3" if q3 else f"{yr}Q1 → {yr}Q2",
+                        direction="diverging",
                         disclosed_fact=fact_txt,
                         management_explanation=no_mgmt_note,
                         ai_inference=(
@@ -517,9 +518,10 @@ def _build_deterministic_review(
                 if comp_parts:
                     c_anchors = [*prev_fy.evidence_anchors[:1], *cur_int.evidence_anchors[:2]]
                     inflections.append(OperatingInflection(
-                        dimension="revenue_and_mix",
+                        dimension="business_mix",
                         title=f"{cur_int.period} 累计进度 vs {prev_fy.period} 全年基准",
                         period_span=f"{prev_fy.period} vs {cur_int.period}",
+                        direction="improving",
                         disclosed_fact=f"{cur_int.period} 累计表现：{'；'.join(comp_parts)}（注：累计期与全年仅作完成进度对照，不作直接同比增速）。",
                         management_explanation=no_mgmt_note,
                         ai_inference=(
@@ -544,9 +546,10 @@ def _build_deterministic_review(
                         cf_txt += f"、资本开支 {_fmt_cny(cf_prev.capex_cny)}"
                 cf_txt += "。"
                 inflections.append(OperatingInflection(
-                    dimension="cash_flow_and_capex",
+                    dimension="cash_flow",
                     title="现金流造血与资本开支节奏",
                     period_span=f"{cf_prev.period} → {cf_latest.period}" if cf_prev and cf_prev.period != cf_latest.period else cf_latest.period,
+                    direction="improving" if (cf_latest.operating_cash_flow_cny or 0) > 0 else "pressured",
                     disclosed_fact=cf_txt,
                     management_explanation=no_mgmt_note,
                     ai_inference="经营现金流与资本开支的剪刀差决定公司自由现金流安全边际与扩产持续性。",

@@ -1376,7 +1376,8 @@ def _extract_consensus_profit_from_snapshot(snapshot: dict[str, Any] | None) -> 
         if not isinstance(item, dict):
             continue
         metric = str(item.get("metric") or "")
-        if "净利润" in metric or "归母" in metric:
+        # A growth rate (or margin) is not an amount, even for the same metric.
+        if item.get("measure") == "amount_cny" and ("净利润" in metric or "归母" in metric):
             med = _dec(item.get("median_value"))
             per = str(item.get("target_period") or "")
             cnt = int(item.get("institution_count") or 0)

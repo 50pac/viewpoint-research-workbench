@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
+from .research_notes import visible_research_notes
 from .result_editorial import reading_result_rows
 
 NAVY = "152B45"
@@ -195,12 +196,16 @@ def _html_broker_lookback(lookback, *, compact=False):
         out.append('</tbody></table>')
     if pairs:
         limit = 6 if compact else 24
+        notes = visible_research_notes(lookback, min(len(pairs), limit))
+        if notes:
+            out.append('<h3>AI 研究判断与待核问题</h3>')
+            out.extend('<p>' + _h(note) + '</p>' for note in notes)
         out.append('<h3>当时研报原话 vs 后来公开披露验证</h3><table><thead><tr><th style="width:48%">当时研报原话（左）</th><th style="width:52%">后来公开披露验证（右）</th></tr></thead><tbody>')
-        for pair in pairs[:limit]:
+        for index, pair in enumerate(pairs[:limit], 1):
             claim = _map(pair.get("left_claim"))
             rd = _map(pair.get("right_disclosure"))
             left_parts = [
-                '<strong>' + _h(claim.get("institution")) + ' · ' + _h(claim.get("published_at") or "日期未明") + '</strong>',
+                f'<strong>[E{index}] ' + _h(claim.get("institution")) + ' · ' + _h(claim.get("published_at") or "日期未明") + '</strong>',
                 '<div class="meta">' + _h(pair.get("dimension_label")) + ' · 目标期：' + _h(claim.get("target_period") or "待明确") + ' · ' + _h(claim.get("metric")) + '</div>',
                 '<div>' + _h(claim.get("statement")) + '</div>',
             ]
@@ -219,7 +224,7 @@ def _html_broker_lookback(lookback, *, compact=False):
                 if ev_labels:
                     right_parts.append('<div class="meta">证据：' + _h(ev_labels) + '</div>')
             else:
-                right_parts.append('<div class="meta">目标期后续披露尚未齐备</div>')
+                right_parts.append('<div class="meta">本项暂无可比的后续披露</div>')
             if pair.get("verdict_detail"):
                 right_parts.append('<div>' + _h(pair.get("verdict_detail")) + '</div>')
             if pair.get("needs_revision") and pair.get("revision_reason"):
@@ -418,15 +423,21 @@ def _docx_broker_lookback(lookback, *, compact=False):
         )
     if pairs:
         limit = 6 if compact else 24
+        notes = visible_research_notes(lookback, min(len(pairs), limit))
+        if notes:
+            out.append(_paragraph("AI 研究判断与待核问题", style="Heading2"))
+            out.extend(_paragraph(note) for note in notes)
         out.append(_paragraph("当时研报原话 vs 后来公开披露验证", style="Heading2"))
         pair_rows = []
-        for pair in pairs[:limit]:
+        for index, pair in enumerate(pairs[:limit], 1):
             claim = _map(pair.get("left_claim"))
             rd = _map(pair.get("right_disclosure"))
+            quote = _text(claim.get("quote_text"))
             left_text = "\n".join(filter(None, (
-                f"{_text(claim.get('institution'))} · {_text(claim.get('published_at')) or '日期未明'}",
+                f"[E{index}] {_text(claim.get('institution'))} · {_text(claim.get('published_at')) or '日期未明'}",
                 f"{_text(pair.get('dimension_label'))} · 目标期：{_text(claim.get('target_period')) or '待明确'} · {_text(claim.get('metric'))}",
                 _text(claim.get("statement")),
+                ("原话：" + quote[:180]) if quote and quote != _text(claim.get("statement")) else "",
                 ("出处：" + _text(claim.get("evidence_label"))) if claim.get("evidence_label") else "",
             )))
             right_parts = [f"判定：{_text(pair.get('status_label'))}"]
@@ -435,8 +446,11 @@ def _docx_broker_lookback(lookback, *, compact=False):
                 right_parts.append(f"实际披露：{_text(rd.get('period'))}{pub}")
                 if rd.get("actual_summary"):
                     right_parts.append(_text(rd.get("actual_summary")))
+                ev_labels = " · ".join(_text(v) for v in _items(rd.get("evidence_labels")) if _text(v))
+                if ev_labels:
+                    right_parts.append("证据：" + ev_labels)
             else:
-                right_parts.append("目标期后续披露尚未齐备")
+                right_parts.append("本项暂无可比的后续披露")
             if pair.get("verdict_detail"):
                 right_parts.append(_text(pair.get("verdict_detail")))
             if pair.get("needs_revision") and pair.get("revision_reason"):

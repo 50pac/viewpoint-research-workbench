@@ -635,10 +635,9 @@ def results_page(archive: RunArchive, selected_run=None, scoped_rows=None, manag
 
 
 def main() -> None:
-    st.set_page_config(page_title="Deep Check · 投研工作台", page_icon="📊", layout="wide")
-    from viewpoint_archive.workbench_style import apply_workbench_style, render_hero
+    st.set_page_config(page_title="Deep Check · 投研工作台", page_icon=":material/fact_check:", layout="wide")
+    from viewpoint_archive.workbench_style import apply_workbench_style
     apply_workbench_style()
-    render_hero()
     try:
         data_root = Path(os.environ.get("VIEWPOINT_ARCHIVE_DIR") or ROOT / "data" / "archive")
         archive = get_archive(str(data_root.resolve()))

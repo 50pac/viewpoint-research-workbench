@@ -56,12 +56,15 @@ from .domain import (
 from .pairing import check_alignment
 from .provider import (
     CLI_PROVIDERS,
-    CodexProvider,
     ModelFailure,
     ModelProvider,
     _strict_schema,
-    build_provider,
+    cache_model_id,
     default_provider,
+    provider_for_spec,
+)
+from .provider import (
+    CodexProvider as CodexProvider,
 )
 from .research_review import (
     analysis_revision,
@@ -708,17 +711,8 @@ class RunArchive:
         return provider_effort
 
     def _provider_for_snapshot(self, snapshot: dict) -> ModelProvider:
-        if not isinstance(self.provider, CLI_PROVIDERS):
-            return self.provider
         spec = snapshot.get("analysis_spec") if isinstance(snapshot, dict) else None
-        requested = str(spec.get("model_provider") or "").strip().lower() if isinstance(spec, dict) else ""
-        if not requested:
-            return self.provider
-        if requested == "codex" and not isinstance(self.provider, CodexProvider):
-            return build_provider("codex")
-        if requested == "antigravity" and isinstance(self.provider, CodexProvider):
-            return build_provider("antigravity")
-        return self.provider
+        return provider_for_spec(self.provider, spec if isinstance(spec, dict) else {})
 
     def _call(self, snapshot: dict, task: str, payload: dict, schema_type, deadline: float):
         import inspect
@@ -736,7 +730,7 @@ class RunArchive:
             image_paths = _validated_images(task, payload, self.root)
             image_digests = [hashlib.sha256(path.read_bytes()).hexdigest() for path in image_paths]
             exact_key = build_exact_cache_key(
-                model=active_provider.model,
+                model=cache_model_id(active_provider),
                 reasoning_effort=effective_effort,
                 task=task,
                 prompt_version=task_prompt_version(task),

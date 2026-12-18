@@ -183,8 +183,9 @@ def test_real_timer_completion_refreshes_local_picker_without_reset_or_double_en
     ui, archive, store, company, key, queue, reads, intervals = upload_ui
     old = next(doc.id for doc in archive.documents() if doc.meta.company == "Company" and doc.meta.kind == "disclosure")
     set_materials(ui, key, [old])
-    ui.file_uploader(key=key + "-upload").set_value(("新年报.txt", "2025年年度资料：收入100元。".encode(), "text/plain")).run()
-    ui.text_input(key=key + "-basis-0-新年报.txt").set_value("用户核对封面日期")
+    upload_key = scope_key("uploads", company)
+    ui.file_uploader(key=upload_key + "-upload").set_value(("新年报.txt", "2025年年度资料：收入100元。".encode(), "text/plain")).run()
+    ui.text_input(key=upload_key + "-basis-0-新年报.txt").set_value("用户核对封面日期")
     next(button for button in ui.button if button.label == "保存原件并排队解析").click().run()
     assert not ui.exception and not ui.error
     assert len(queue.submissions) == 1 and intervals[-1] == "3s"
@@ -203,7 +204,7 @@ def test_real_timer_completion_refreshes_local_picker_without_reset_or_double_en
     assert ui.checkbox(key=key + "-financial_ids-check-" + doc.id)
     assert selected_materials(ui, key) == [old] and store.read(key)["financial_ids"] == [old]
     assert not ui.checkbox(key=key + "-financial_ids-check-" + doc.id).value
-    assert ui.text_input(key=key + "-basis-0-新年报.txt").value == "用户核对封面日期"
+    assert ui.text_input(key=upload_key + "-basis-0-新年报.txt").value == "用户核对封面日期"
     assert len(queue.submissions) == 1 and intervals[-1] is None
     ui.run()
     assert not ui.exception and len(queue.submissions) == 1

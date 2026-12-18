@@ -49,6 +49,7 @@ from .model_optimization import (
     plan_incremental_update,
 )
 from .provider import ModelProvider, _strict_schema
+from .research_notes import cited_note
 from .research_outlines import select_research_outline
 from .two_year_financial_review import (
     PeriodFinancialSnapshot,
@@ -146,6 +147,11 @@ def _stable_id(prefix: str, payload: dict[str, Any]) -> str:
 
 
 def _infer_dimension(metric: str, text: str = "") -> JudgmentDimension:
+    # A paragraph can discuss earnings and cash while this particular claim is about revenue.
+    if metric and text:
+        explicit = _infer_dimension(metric, "")
+        if explicit != "catalyst_event":
+            return explicit
     probe = f"{metric} {text}"
     if any(k in probe for k in ("现金流", "回款", "应收", "账期", "周转", "净现比")):
         return "cash_flow_collection"
@@ -197,6 +203,8 @@ class BrokerClaimItem(Record):
     evidence_label: str = ""
     click_target: str = ""
     date_conflict: bool = False
+    comparison_basis: tuple[str, ...] = ("", "", "", "")
+    comparison_blocked: bool = False
 
 
 class SubsequentDisclosureEvidence(Record):
@@ -331,6 +339,8 @@ class BrokerThesisLookbackReport(Record):
     total_broker_reports: int = Field(default=0, ge=0)
     total_claims_tracked: int = Field(default=0, ge=0)
     headline: str = Field(min_length=1)
+    dimension_notes: tuple[str, ...] = ()
+    divergence_note: str = ""
     dimension_summaries: tuple[DimensionFulfillmentSummary, ...] = ()
     verification_pairs: tuple[JudgmentVerificationPair, ...] = ()
     institution_revisions: tuple[InstitutionRevisionTrack, ...] = ()
@@ -377,7 +387,7 @@ def broker_claims_from_snapshot(
     cutoff = _parse_date(snapshot.get("cutoff") or (snapshot.get("analysis_spec") or {}).get("cutoff"))
 
     claims: list[BrokerClaimItem] = []
-    seen_ids: set[str] = set()
+    seen_ids: dict[str, tuple] = {}
     for obs in observations:
         if not isinstance(obs, dict):
             continue
@@ -426,7 +436,7 @@ def broker_claims_from_snapshot(
                 measure = "amount_cny"
                 pred_val = raw_val * _UNIT_MULT[unit]
             elif "率" in metric or unit == "%":
-                if "增速" in metric or "增长" in metric or raw_measure == "growth":
+                if "增速" in metric or "增长" in metric or raw_measure in {"growth", "growth_rate"}:
                     measure = "growth_pct"
                 else:
                     measure = "margin_pct"
@@ -441,7 +451,10 @@ def broker_claims_from_snapshot(
             else "business_judgment"
         )
         dim = _infer_dimension(metric, f"{subject} {stmt} {quote_text}")
-        direction = _infer_direction(f"{stmt} {quote_text}")
+        direction = (
+            {"上升": "up", "下降": "down", "持平": "stable"}.get(obs["direction"], "unspecified")
+            if "direction" in obs else _infer_direction(f"{stmt} {quote_text}")
+        )
         if direction == "unspecified" and measure == "growth_pct" and pred_val is not None:
             direction = "up" if pred_val > 0 else "down" if pred_val < 0 else "stable"
 
@@ -455,9 +468,13 @@ def broker_claims_from_snapshot(
             "subj": subject,
             "stmt": stmt[:80],
         })
+        # Preserve saved claim IDs for ordinary rows and disambiguate only real collisions.
+        signature = (measure, pred_val, direction)
+        if cid in seen_ids and seen_ids[cid] != signature:
+            cid = _stable_id("claim", {"original": cid, "signature": str(signature)})
         if cid in seen_ids:
             continue
-        seen_ids.add(cid)
+        seen_ids[cid] = signature
         claims.append(BrokerClaimItem(
             claim_id=cid,
             institution=institution,
@@ -479,6 +496,17 @@ def broker_claims_from_snapshot(
             evidence_label=ev_label,
             click_target=click_target,
             date_conflict=bool(obs.get("date_conflict")),
+            comparison_basis=tuple(str(obs.get(k) or "") for k in ("period_type", "scope", "basis", "data_as_of")),
+            comparison_blocked=bool(
+                synthesis.get("company") == "公司未统一"
+                or obs.get("comparison_blockers")
+                or (pred_val is not None and (
+                    obs.get("numeric_located") is False
+                    or obs.get("constraint") not in {None, "exact", "point"}
+                    or (obs.get("quantity_company") and obs["quantity_company"] != obs.get("company"))
+                    or (obs.get("quantity_nature") and obs["quantity_nature"] != nature)
+                ))
+            ),
         ))
     return claims
 
@@ -494,7 +522,8 @@ def broker_claims_from_evidence_bundle(
     institution: str = "",
 ) -> list[BrokerClaimItem]:
     """Convert verified broker forecast table cells & forward quote anchors into BrokerClaimItems."""
-    inst = institution.strip() or bundle.original.title.split("：")[0][:12] or "券商研报"
+    # A title prefix, e.g. the company name, is not proof of broker identity.
+    inst = institution.strip() or "未知机构"
     pub = bundle.original.verifiable_published_at
     claims: list[BrokerClaimItem] = []
 
@@ -601,10 +630,15 @@ def broker_claims_from_evidence_bundle(
         dim = _infer_dimension("", text)
         metric = (
             "综合毛利率" if "毛利率" in text
-            else "经营现金流" if "现金流" in text
-            else "归母净利润" if "净利润" in text
-            else "营业收入" if ("营业收入" in text or "营收" in text or "销量" in text)
-            else "资本开支与产能" if ("产能" in text or "资本开支" in text)
+            else "经营现金流" if re.search(r"经营(?:活动|性)?(?:产生的)?现金流", text)
+            else "现金流" if "现金流" in text
+            else "扣非归母净利润" if "扣非" in text and "净利润" in text
+            else "归母净利润" if "归母净利润" in text or "归属于上市公司股东的净利润" in text
+            else "净利润" if "净利润" in text
+            else "营业收入" if ("营业收入" in text or "营收" in text)
+            else "销量" if "销量" in text
+            else "资本开支" if "资本开支" in text
+            else "产能" if "产能" in text
             else "核心经营判断"
         )
         measure: Any = "qualitative"
@@ -662,17 +696,24 @@ def _snapshot_metric_value(
     claim: BrokerClaimItem,
 ) -> tuple[Decimal | None, str, tuple[str, ...], tuple[str, ...]]:
     """Lookup the corresponding verified actual value & clickable anchors on a PeriodFinancialSnapshot."""
+    # Do not verify a net margin against gross margin or a segment against the consolidated total.
+    missing = (None, "", (), ())
+    if claim.measure == "margin_pct" and "毛利率" not in claim.metric:
+        return missing
+    if claim.measure == "ratio" or "每股" in claim.metric or "净利率" in claim.metric:
+        return missing
     # 1. Segment-specific lookup if subject names a specific business segment
     if claim.subject and claim.subject != "公司整体":
         for seg in snap.segments:
-            if claim.subject in seg.segment_name or seg.segment_name in claim.subject:
+            if claim.subject.strip() == seg.segment_name.strip():
                 labels = (seg.evidence_label,) if seg.evidence_label else ()
                 targets = (seg.click_target,) if seg.click_target else ()
                 if claim.measure == "margin_pct" or "毛利率" in claim.metric:
                     if seg.gross_margin_pct is not None:
                         return seg.gross_margin_pct, f"{seg.segment_name}毛利率 {_fmt_pct(seg.gross_margin_pct)}", labels, targets
-                if seg.revenue_cny is not None:
+                elif ("收入" in claim.metric or "营收" in claim.metric) and seg.revenue_cny is not None:
                     return seg.revenue_cny, f"{seg.segment_name}收入 {_fmt_cny(seg.revenue_cny)}", labels, targets
+        return missing
 
     # 2. Company-wide consolidated metric lookup
     metric_probe = f"{claim.metric} {claim.dimension}"
@@ -680,12 +721,12 @@ def _snapshot_metric_value(
     val: Decimal | None = None
     desc = ""
 
-    if claim.dimension == "cash_flow_collection" or "现金流" in metric_probe:
+    if "经营" in metric_probe and "现金流" in metric_probe:
         val = snap.operating_cash_flow_cny
         want_names = ("经营活动产生的现金流量净额",)
         if val is not None:
             desc = f"{snap.period} 经营活动现金流量净额 {_fmt_cny(val)}"
-    elif claim.dimension == "capex_capacity" or "资本开支" in metric_probe:
+    elif "资本开支" in metric_probe and "产能" not in metric_probe:
         val = abs(snap.capex_cny) if snap.capex_cny is not None else None
         want_names = ("购建长期资产资本开支",)
         if val is not None:
@@ -695,17 +736,17 @@ def _snapshot_metric_value(
         want_names = ("营业成本", "营业收入")
         if val is not None:
             desc = f"{snap.period} 综合毛利率 {_fmt_pct(val)}"
-    elif "扣非" in claim.metric:
+    elif "扣非" in claim.metric and "净利" in claim.metric:
         val = snap.parent_profit_ex_nonrecurring_cny
         want_names = ("扣非归母净利润",)
         if val is not None:
             desc = f"{snap.period} 扣非归母净利润 {_fmt_cny(val)}"
-    elif claim.dimension == "profitability_margin" or "净利" in claim.metric or "利润" in claim.metric:
+    elif "归母" in claim.metric and ("净利" in claim.metric or "利润" in claim.metric):
         val = snap.parent_profit_cny
         want_names = ("归属于上市公司股东的净利润",)
         if val is not None:
             desc = f"{snap.period} 归母净利润 {_fmt_cny(val)}"
-    elif claim.dimension == "revenue_volume" or "收入" in metric_probe or "营收" in metric_probe or "销量" in metric_probe:
+    elif "营业收入" in metric_probe or "营收" in metric_probe:
         val = snap.revenue_cny
         want_names = ("营业收入",)
         if val is not None:
@@ -765,7 +806,7 @@ def _verify_single_claim(
     pair_id = _stable_id("pair", {"claim_id": claim.claim_id})
 
     claim_dt = _parse_date(claim.published_at)
-    if claim.date_conflict or claim_dt is None:
+    if claim.date_conflict or claim_dt is None or claim.comparison_blocked:
         return (
             JudgmentVerificationPair(
                 pair_id=pair_id,
@@ -775,7 +816,11 @@ def _verify_single_claim(
                 right_disclosure=None,
                 status="not_comparable",
                 status_label=STATUS_LABELS["not_comparable"],
-                verdict_detail="该研报缺少可证实公开日或存在日期冲突，按合规时点规则不纳入事后兑现判定。",
+                verdict_detail=(
+                    "原文数值、适用条件或比较口径待核，暂不判定兑现。"
+                    if claim.comparison_blocked else
+                    "该研报缺少可证实公开日或存在日期冲突，按合规时点规则不纳入事后兑现判定。"
+                ),
             ),
             [],
         )
@@ -1144,6 +1189,58 @@ def _summarize_dimensions(pairs: Sequence[JudgmentVerificationPair]) -> tuple[Di
     return tuple(summaries)
 
 
+def _basis(claim: BrokerClaimItem) -> tuple:
+    return (
+        claim.dimension, claim.metric, claim.target_period, claim.subject, claim.measure, claim.nature,
+        claim.comparison_basis, claim.filing_event,
+    )
+
+
+def _comparable_claims(
+    pairs: Sequence[JudgmentVerificationPair], limitations: list[str]
+) -> list[BrokerClaimItem]:
+    """Keep each case in the evidence table, even when it cannot enter the comparison sample."""
+    series = defaultdict(list)
+    for pair in pairs:
+        c = pair.left_claim
+        if not c.target_period or c.nature not in {"forecast", "business_judgment"}:
+            continue
+        if not c.institution.strip() or c.institution in {"未知", "未知机构", "券商研报", "未识别"}:
+            continue
+        if not _parse_date(c.published_at) or c.date_conflict:
+            continue
+        if pair.status == "not_comparable" and not pair.right_disclosure and not c.comparison_blocked:
+            # Includes post-announcement commentary, which is not an ex-ante forecast.
+            continue
+        series[(c.institution, _basis(c))].append(c)
+
+    comparable = []
+    for (inst, _), observations in sorted(series.items()):
+        by_day = defaultdict(list)
+        for c in observations:
+            by_day[_parse_date(c.published_at)].append(c)
+        clean = []
+        for day, items in sorted(by_day.items()):
+            first = min(items, key=lambda row: row.claim_id)
+            signatures = {
+                (c.predicted_value, c.expected_direction if c.predicted_value is None else None)
+                for c in items
+            }
+            blocked = any(
+                c.comparison_blocked or c.predicted_low is not None or c.predicted_high is not None
+                for c in items
+            )
+            if len(signatures) != 1 or blocked:
+                reason = "同日预测冲突" if len(signatures) != 1 else "存在区间或口径限制"
+                limitations.append(f"{inst} {day} 的 {first.target_period} {first.metric}{reason}，仅列原文。")
+                # Never fall back to a stale forecast after an ambiguous update.
+                clean.clear()
+                continue
+            clean.append(first)
+        comparable.extend(clean)
+    return comparable
+
+
 def _build_institution_revisions(claims: Sequence[BrokerClaimItem]) -> tuple[InstitutionRevisionTrack, ...]:
     """Track same-institution revisions chronologically; explicitly honor '未再提及不等于撤回'."""
     latest_doc_by_inst: dict[str, tuple[str, str]] = {}
@@ -1153,13 +1250,15 @@ def _build_institution_revisions(claims: Sequence[BrokerClaimItem]) -> tuple[Ins
             if cur is None or c.published_at > cur[0]:
                 latest_doc_by_inst[c.institution] = (c.published_at, c.document_id)
 
-    grouped: dict[tuple[str, JudgmentDimension, str, str], list[BrokerClaimItem]] = defaultdict(list)
+    grouped = defaultdict(list)
     for c in claims:
         if c.target_period and c.published_at:
-            grouped[(c.institution, c.dimension, c.metric, c.target_period)].append(c)
+            grouped[(c.institution, _basis(c)[:-1])].append(c)
 
     tracks: list[InstitutionRevisionTrack] = []
-    for (inst, dim, metric, period), items in sorted(grouped.items()):
+    for (inst, (dim, metric, period, subject, *_)), items in sorted(grouped.items()):
+        if subject != "公司整体":
+            metric = f"{subject} · {metric}"
         ordered = sorted(items, key=lambda x: (x.published_at, x.document_id))
         distinct_dates = {x.published_at for x in ordered}
         latest_inst_pub, _ = latest_doc_by_inst.get(inst, ("", ""))
@@ -1214,13 +1313,15 @@ def _build_institution_revisions(claims: Sequence[BrokerClaimItem]) -> tuple[Ins
 
 def _build_peer_divergences(claims: Sequence[BrokerClaimItem]) -> tuple[PeerDivergenceGroup, ...]:
     """Compare multiple institutions on the same (target_period, metric) WITHOUT treating divergence as actual change."""
-    grouped: dict[tuple[JudgmentDimension, str, str], list[BrokerClaimItem]] = defaultdict(list)
+    grouped = defaultdict(list)
     for c in claims:
         if c.target_period and not c.date_conflict:
-            grouped[(c.dimension, c.metric, c.target_period)].append(c)
+            grouped[_basis(c)].append(c)
 
     groups: list[PeerDivergenceGroup] = []
-    for (dim, metric, period), items in sorted(grouped.items()):
+    for (dim, metric, period, subject, *_), items in sorted(grouped.items()):
+        if subject != "公司整体":
+            metric = f"{subject} · {metric}"
         # Keep latest claim per institution for fair peer comparison
         latest_by_inst: dict[str, BrokerClaimItem] = {}
         for item in sorted(items, key=lambda x: x.published_at):
@@ -1265,7 +1366,9 @@ def _build_peer_divergences(claims: Sequence[BrokerClaimItem]) -> tuple[PeerDive
                 summary = f"{'、'.join(insts)}对 {period} {metric}均有列示观点，口径待对照原文复核。"
         else:
             dirs = {c.expected_direction for c in peer_claims if c.expected_direction != "unspecified"}
-            if len(dirs) >= 2:
+            if any(c.expected_direction == "unspecified" for c in peer_claims):
+                summary = f"{'、'.join(insts)}对 {period} {metric} 未全部明确方向，无法判定共识或分歧。"
+            elif len(dirs) >= 2:
                 stance = "divergent"
                 summary = f"{'、'.join(insts)}对 {period} {metric}方向判断存在分歧；机构预测分歧不等于公司实际经营变化。"
             elif len(dirs) == 1:
@@ -1274,6 +1377,17 @@ def _build_peer_divergences(claims: Sequence[BrokerClaimItem]) -> tuple[PeerDive
             else:
                 summary = f"{'、'.join(insts)}对 {period} {metric}口径或指标表达不同，暂列口径不可比。"
 
+        if stance != "not_comparable":
+            value_labels = []
+            for c in peer_claims:
+                if len(vals) != len(peer_claims):
+                    label = {"up": "上升", "down": "下降", "stable": "持平"}[c.expected_direction]
+                else:
+                    label = (_fmt_cny if c.measure == "amount_cny" else _fmt_pct)(c.predicted_value)
+                value_labels.append(f"{c.institution}（{c.published_at}）{label}")
+            summary += "、".join(value_labels) + "。"
+            if len({c.published_at for c in peer_claims}) > 1:
+                summary += "发布日不同，需先核对发布期间的新增披露。"
         events = {c.filing_event for c in peer_claims if c.filing_event}
         groups.append(PeerDivergenceGroup(
             dimension=dim,
@@ -1419,27 +1533,20 @@ def flag_judgments_for_new_disclosure(
     return tuple(alerts)
 
 
-def _build_consensus_estimates(claims: Sequence[BrokerClaimItem]) -> tuple[ConsensusEstimateSummary, ...]:
+def _build_consensus_estimates(groups: Sequence[PeerDivergenceGroup]) -> tuple[ConsensusEstimateSummary, ...]:
     """Compute multi-broker consensus (mean, median, min, max, spread) for numeric forecasts."""
-    grouped: dict[tuple[JudgmentDimension, str, str, str], list[BrokerClaimItem]] = defaultdict(list)
-    for c in claims:
-        if (
-            c.target_period
-            and not c.date_conflict
-            and c.measure in {"amount_cny", "margin_pct", "growth_pct"}
-            and c.predicted_value is not None
-        ):
-            grouped[(c.dimension, c.metric, c.target_period, c.measure)].append(c)
-
     out: list[ConsensusEstimateSummary] = []
-    for (dim, metric, period, measure), items in sorted(grouped.items(), key=lambda kv: (kv[0][2], kv[0][1])):
-        latest_by_inst: dict[str, BrokerClaimItem] = {}
-        for item in sorted(items, key=lambda x: x.published_at):
-            latest_by_inst[item.institution] = item
-        if len(latest_by_inst) < 2:
+    for group in sorted(groups, key=lambda g: (g.target_period, g.metric)):
+        first = group.claims[0]
+        if (
+            first.nature != "forecast" or first.subject != "公司整体"
+            or first.measure not in {"amount_cny", "margin_pct", "growth_pct"}
+            or any(c.predicted_value is None for c in group.claims)
+        ):
             continue
-        insts = tuple(sorted(latest_by_inst))
-        vals = sorted(c.predicted_value for c in latest_by_inst.values() if c.predicted_value is not None)
+        dim, metric, period, measure = group.dimension, group.metric, group.target_period, first.measure
+        insts = group.institutions
+        vals = sorted(c.predicted_value for c in group.claims if c.predicted_value is not None)
         n = len(vals)
         mean_v = (sum(vals, Decimal(0)) / Decimal(n)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         median_v = (
@@ -1555,10 +1662,19 @@ def build_deterministic_lookback(
     ))
 
     dim_summaries = _summarize_dimensions(pairs)
-    revisions = _build_institution_revisions(ordered_claims)
-    divergences = _build_peer_divergences(ordered_claims)
-    consensus = _build_consensus_estimates(ordered_claims)
+    comparable = _comparable_claims(pairs, limitations)
+    revisions = _build_institution_revisions(comparable)
+    divergences = _build_peer_divergences(comparable)
+    consensus = _build_consensus_estimates(divergences)
     shared_risks = _aggregate_shared_risks(broker_risks)
+
+    # Keep one complete disagreement visible in the six-row short report and in the model's evidence.
+    # Other rows keep their original order, with missed judgments first.
+    focus = next((g for g in divergences if g.stance == "divergent" and len(g.claims) <= 6), None)
+    if focus:
+        focus_ids = {c.claim_id for c in focus.claims}
+        if not focus_ids.issubset({p.left_claim.claim_id for p in pairs[:6]}):
+            pairs.sort(key=lambda p: p.left_claim.claim_id not in focus_ids)
 
     report_ids = {c.document_id or f"{c.institution}-{c.published_at}" for c in ordered_claims}
     if not ordered_claims:
@@ -1642,6 +1758,20 @@ class BrokerThesisTracker:
         if not use_ai or self.provider is None or self.router is None or not base.verification_pairs:
             return base
 
+        evidence = base.verification_pairs[:16]
+        indices = {p.left_claim.claim_id: i for i, p in enumerate(evidence, 1)}
+        peer_groups = []
+        peer_evidence = []
+        for group in base.peer_divergences:
+            ids = {indices[c.claim_id] for c in group.claims if c.claim_id in indices}
+            if len(ids) < 2 or len(ids) != len(group.claims) or group.stance == "not_comparable":
+                continue
+            peer_groups.append(ids)
+            peer_evidence.append({
+                "references": [f"[E{i}]" for i in sorted(ids)],
+                "stance": group.stance,
+                "summary": group.summary,
+            })
         substrate = {
             "company": company,
             "stock_code": stock_code,
@@ -1649,20 +1779,35 @@ class BrokerThesisTracker:
             "dimension_summaries": [s.model_dump(mode="json") for s in base.dimension_summaries],
             "verification_pairs": [
                 {
+                    "reference": f"[E{i}]",
                     "dimension": p.dimension_label,
                     "institution": p.left_claim.institution,
                     "published_at": p.left_claim.published_at,
                     "target_period": p.left_claim.target_period,
                     "metric": p.left_claim.metric,
+                    "subject": p.left_claim.subject,
+                    "measure": p.left_claim.measure,
+                    "source": p.left_claim.evidence_label,
                     "quote": p.left_claim.quote_text[:180],
-                    "actual": p.right_disclosure.actual_summary if p.right_disclosure else "未披露",
+                    "rationale": p.left_claim.rationale[:160],
+                    "actual": p.right_disclosure.actual_summary if p.right_disclosure else "无可比披露",
+                    "disclosed_at": p.right_disclosure.published_at if p.right_disclosure else "",
+                    "actual_sources": list(p.right_disclosure.evidence_labels) if p.right_disclosure else [],
                     "status": p.status_label,
                     "verdict": p.verdict_detail,
                 }
-                for p in base.verification_pairs[:16]
+                for i, p in enumerate(evidence, 1)
             ],
-            "peer_divergences": [d.model_dump(mode="json") for d in base.peer_divergences[:6]],
-            "rules": "严禁将机构分歧写成公司实际经营变化；未再提及不等于撤回；仅总结已核验结论，不编造数字。",
+            "peer_divergences": peer_evidence,
+            "rules": (
+                "headline 用一句话概括证据最充分的判断，优先引用前六项。dimension_notes 最多三条，"
+                "每条交代依据、相反信号或证据缺口，以及下一份披露中应核对的具体指标。"
+                "divergence_note 只讨论 peer_divergences 中的一组，逐家列出判断差别及其明示依据，"
+                "缺少假设依据时明确待核，禁止自行解释原因。没有合格跨机构组时留空。"
+                "以上每条正文均须用原样标记引用，如 [E1]，跨机构对照须同组至少两家如 [E1][E2]。"
+                "除标记外不用数字，所有数值由程序在证据表列示。不能重算、推翻程序判定或将预测写成事实。"
+                "只写能从引文得到支持的内容，证据不足可以留空。"
+            ),
         }
         target_dir = output_dir or (self.cache.db_path.parent / "broker-lookback-calls")
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -1677,9 +1822,15 @@ class BrokerThesisTracker:
             cancelled=cancelled,
         )
         ai_out = _AiBrokerSynthesis.model_validate(routed.result)
+        dimension_notes = tuple(dict.fromkeys(
+            n for note in ai_out.dimension_notes if (n := cited_note(note, len(evidence)))
+        ))
+        divergence = cited_note(ai_out.divergence_note, len(evidence), peer_groups=peer_groups)
         merged_limits = tuple(dict.fromkeys([*ai_out.limitations, *base.limitations]))
         return base.model_copy(update={
-            "headline": ai_out.headline,
+            "headline": cited_note(ai_out.headline, min(6, len(evidence))) or base.headline,
+            "dimension_notes": dimension_notes[:3],
+            "divergence_note": divergence,
             "limitations": merged_limits,
             "generation_mode": "ai_synthesized",
             "model_calls": routed.model_calls,
@@ -1751,6 +1902,20 @@ class BrokerThesisTracker:
         ]
 
         plan = plan_incremental_update(prev_docs, curr_docs, prior_judgments)
+        # The disclosure diff cannot see a newly selected broker, a corrected observation or a new cutoff.
+        previous = {p.left_claim.claim_id: p.left_claim for p in prior_report.verification_pairs}
+        current = {c.claim_id: c for c in claims}
+        if (
+            previous != current or cutoff != prior_report.cutoff
+            or company != prior_report.company or stock_code != prior_report.stock_code
+            or _aggregate_shared_risks(broker_risks) != prior_report.shared_risk_factors
+            or prior_report.outline_prompt_version != select_research_outline("broker_thesis_tracker").prompt_version
+        ):
+            plan = plan.model_copy(update={
+                "rebuild_final_prose": True,
+                "reused_judgment_ids": (),
+                "impacted_judgment_ids": tuple(j.judgment_id for j in prior_judgments),
+            })
         prev_period_set = {d.period for d in previous_disclosures}
         newly_added = [d for d in current_disclosures if d.period not in prev_period_set]
         alerts = flag_judgments_for_new_disclosure(

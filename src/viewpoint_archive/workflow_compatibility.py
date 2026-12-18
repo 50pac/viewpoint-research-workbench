@@ -37,7 +37,9 @@ def _scope(spec):
 
 
 def _request_inputs(spec):
-    result = {**_scope(spec), "financial_comparison_type": spec.get("financial_comparison_type", "auto"),
+    from .provider import normalize_model_options
+
+    result = {**_scope(spec), **normalize_model_options(spec), "financial_comparison_type": spec.get("financial_comparison_type", "auto"),
               "research_selection": spec.get("research_selection"), "parent": spec.get("parent"),
               "finding_id": spec.get("finding_id"), "correction": spec.get("correction", ""),
               "revision_reason": str(spec.get("revision_reason", "")).strip() if spec.get("parent") else ""}

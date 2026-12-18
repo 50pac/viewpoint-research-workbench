@@ -106,6 +106,31 @@ def research_candidates(candidates):
     return [latest, *rest]
 
 
+def distinct_broker_picks(candidates, count=3):
+    """Offer one recent report per named broker. Only pass eligible reports for one company."""
+    if type(count) is not int or not 2 <= count <= 6:
+        raise ValueError("跨机构选材限二至六家")
+    rows = research_candidates(candidates)
+    latest, picks = None, {}
+    for row in rows:
+        inst = re.sub(r"\s+|(?:股份有限公司|有限责任公司|有限公司)$", "",
+                      str(row.get("institution") or "").strip()).casefold()
+        if (inst in {"", "未知", "未知机构", "待核", "原文待核", "东方财富研报中心（转载平台）"}
+                or row.get("fulltext_available") is False):
+            continue
+        day = _valid_publication(row)
+        if latest is None:
+            latest = day
+        if (latest - day).days >= 30:
+            continue
+        if inst not in picks or row["published_at"] > picks[inst]["published_at"]:
+            picks[inst] = row
+    if len(picks) < 2:
+        return []
+    recent = sorted(picks.values(), key=lambda r: (r["published_at"], r["id"]), reverse=True)
+    return [row["id"] for row in recent[:count]]
+
+
 def compatible_financial_period(period, anchor, comparison_type="auto"):
     if not period or not anchor:
         return False

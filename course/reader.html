@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deep Check · 投研工作台</title>
+<style>
+:root{--ink:#162b25;--muted:#536760;--green:#006b55;--brand:#006b55;--pale:#e5f1ea;--bg:#f7f8f5;--line:#d8e2dc;--warm:#a95027;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;--sans:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.66 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,ol{margin:0}
+h1,h2,h3{line-height:1.32;letter-spacing:-.03em}
+h1{font-size:clamp(27px,3vw,39px)}
+h2{font-size:clamp(21px,2.2vw,28px)}
+h3{font-size:18px}
+small,.sub,.meta{color:var(--muted);font-size:14px}
+button,select,input{font:inherit;color:inherit}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line);background:#fff;border-radius:9px;font-weight:600;padding:9px 16px;font-size:14px;transition:background-color .16s,border-color .16s,color .16s}
+button:hover,select:hover,.doc:has(input:hover){border-color:#6b9888;background:#f4f9f6}
+button:focus-visible,input:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #66b9a0;outline-offset:4px}
+button:disabled{opacity:.48;cursor:default}
+.primary{background:var(--green);color:white;border-color:var(--green);padding:12px 24px;font-size:16px}
+.primary:hover{background:#004838;color:#fff}
+.ghost{background:none;border-color:transparent;padding:7px 10px}
+.link{color:var(--green);background:none;padding:2px 0;border-radius:0;border:0;font-weight:600}
+.link:hover{background:none;text-decoration:underline}
+a{color:var(--green);text-decoration:none;font-weight:550}
+a:hover{text-decoration:underline}
+svg{display:block;flex-shrink:0} .icon{width:19px;height:19px}
+.top{background:#ffffffbf;border-bottom:1px solid var(--line)}
+.bar{max-width:1260px;margin:auto;padding:15px 42px;display:flex;align-items:center;justify-content:space-between;gap:20px}
+.logo{display:inline-flex;align-items:center;gap:7px;font-size:22px;letter-spacing:-.06em;font-weight:670;line-height:1.2;border:0;padding:0;background:none;white-space:nowrap}
+.logo:hover{background:none}
+.logo svg{width:29px;height:29px}
+.tools,.row,.actions,.pair{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.tools{gap:16px;font-size:14px}
+.tools button{white-space:nowrap}
+.ind{color:var(--green);font-size:13px;font-weight:600;display:inline-flex;gap:7px;align-items:center}
+.ind:before{content:"";width:7px;height:7px;border-radius:100%;background:var(--green)}
+.tools select{border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:white;font-weight:550;font-size:14px}
+main{max-width:1120px;padding:0 40px;margin:auto;min-height:calc(100vh - 166px);outline:0}
+footer{max-width:1040px;margin:34px auto 0;padding:16px 0 22px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:13px;color:var(--muted)}
+.home{max-width:804px;margin:auto;text-align:center;padding:clamp(62px,12vh,130px) 0 30px}
+.hero{display:flex;justify-content:center;align-items:center;gap:.19em;font-size:clamp(52px,7.8vw,99px);font-weight:650;letter-spacing:-.075em;line-height:1.12}
+.hero svg{width:.85em;height:.85em}
+.tag{letter-spacing:.39em;text-indent:.39em;font-size:17px;color:var(--muted);margin-top:17px;font-weight:500}
+.search{margin-top:39px;text-align:left;display:flex;align-items:center;gap:15px;padding:12px 13px 12px 24px;border:1px solid #c6d5cc;border-radius:16px;box-shadow:0 8px 26px #19362809,0 2px 6px #19362804;background:#fff}
+.search:focus-within{border-color:var(--green);box-shadow:0 0 0 3px #006b5510}
+.search .icon{color:var(--muted);width:23px;height:23px}
+.search input{background:none;border:0;outline:0;min-width:0;flex:1;font-size:18px;padding:4px 0}
+input::placeholder{color:#73857e}
+.hint{min-height:27px;text-align:left;margin-top:9px;color:var(--muted);font-size:14px}
+.error{color:#a84321}
+.pair{justify-content:space-between;align-items:center}
+.grid2,.grid3{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.home .grid2{margin-top:11px}
+.option{padding:19px 21px;display:flex;text-align:left;justify-content:space-between;align-items:center;gap:14px;border-radius:13px}
+.option b{display:block;font-size:19px;letter-spacing:-.02em}
+.option small{font:13px var(--mono);letter-spacing:.035em;display:block;margin-top:4px}
+.option .icon{margin-left:auto}
+.option:hover{box-shadow:0 3px 12px #123e2e08;color:var(--green)}
+.seal{height:45px;width:45px;background:var(--pale);color:var(--green);border-radius:10px;font:600 22px/45px var(--sans);text-align:center;flex-shrink:0}
+.alt{background:#e6ecef;color:#305368}
+.eyebrow{font:600 12px/1.7 var(--mono);letter-spacing:.115em;color:var(--green)}
+.casebar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:27px;margin-bottom:25px;flex-wrap:wrap}
+.casebar h1{display:inline-flex;align-items:baseline;gap:16px;flex-wrap:wrap}
+.ticker{font:500 16px var(--mono);color:var(--muted);letter-spacing:.04em}
+.crumb{margin:23px 0 0;font-size:14px;display:flex;align-items:center;gap:8px;color:var(--muted);flex-wrap:wrap}
+.crumb i{font-style:normal;font-size:16px;color:#92a69d}
+.paper{background:white;border:1px solid var(--line);border-radius:15px;margin:17px 0;padding:24px 27px;overflow-wrap:anywhere}
+.paper h2,.memo h2{margin:6px 0 9px}
+.paper .pair h3{margin:0}
+.stamp{background:var(--pale);color:var(--green);font-size:13px;padding:4px 10px;border-radius:6px;font-weight:600;display:inline-block}
+.doc{border-top:1px solid #e4eae6;display:grid;grid-template-columns:26px 105px 102px minmax(0,1fr) auto;align-items:center;gap:14px;padding:13px 3px;font-size:15px}
+.doc:first-of-type{margin-top:15px}
+.doc input{width:17px;height:17px;accent-color:var(--green);cursor:pointer}
+.doc label{cursor:pointer}
+.doc a{font-size:13px;white-space:nowrap}
+.date{color:var(--muted);font:14px var(--mono)}
+.modes{margin-top:14px}
+.mode{display:block;padding:16px 20px;text-align:left;border-radius:12px}
+.mode[aria-pressed=true]{background:#e8f3ec;border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green)}
+.mode strong{font-size:18px;display:block;margin-bottom:5px}
+.mode small{font-weight:400}
+.mode strong:before{content:"";display:inline-block;width:11px;height:11px;border:1px solid #87a395;border-radius:50%;margin-right:10px}
+.mode[aria-pressed=true] strong:before{background:var(--green);box-shadow:inset 0 0 0 2px white;border-color:var(--green)}
+.cta{margin:20px 0 26px}
+.center{text-align:center}
+.memo{padding:25px 30px;border-radius:15px;background:#123a32;color:white;position:relative}
+.memo .eyebrow,.memo .sub{color:#bdd9ce}
+.memo h2{font-size:clamp(23px,2.45vw,33px);margin:9px 0 12px;letter-spacing:-.025em}
+.memo p{color:#dfefe9;font-size:15px}
+.memo button{background:#f5fcf6;color:#104738;border:0;font-size:15px;padding:11px 18px}
+.memo .pair{margin-top:14px;border-top:1px solid #386255;padding-top:16px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin:20px 0 18px}
+.stat{padding:0 18px;border-left:1px solid var(--line)}
+.stat:first-child{border:none;padding-left:0}
+.stat strong{font:600 clamp(24px,3vw,39px)/1.25 var(--sans);letter-spacing:-.04em;display:block}
+.stat small{display:block;margin-bottom:4px}
+.pos{color:var(--green)}.neg{color:var(--warm)}
+.figure{margin:19px 0 8px}
+.plot,.scale{display:grid;grid-template-columns:100px minmax(0,1fr) 100px;gap:13px;align-items:center;font-size:15px}
+.plot{padding:8px 0}
+.plot b,.plot strong{font-variant-numeric:tabular-nums}
+.plot strong{text-align:right;font-family:var(--mono);font-size:16px}
+.track{height:2px;border-radius:2px;position:relative;background:#e3e9e5}
+.mark{position:absolute;background:#206859;width:12px;height:12px;top:50%;transform:translate(-50%,-50%);border-radius:100%;box-shadow:0 0 0 3px #e5f1ea}
+.actual .mark{border-radius:2px;background:var(--warm);box-shadow:0 0 0 3px #f6e8dc}
+.actual{color:var(--warm);font-weight:600}
+.scale{font:12px var(--mono);color:var(--muted);margin-top:6px}
+.scale div{display:flex;justify-content:space-between;grid-column:2}
+.divider{margin:20px 0;height:1px;background:var(--line)}
+.info{padding:14px 18px;border-left:3px solid #17836b;background:#f0f6f2;line-height:1.75;margin:14px 0 3px;font-size:15px}
+.table{overflow-x:auto}
+table{border-collapse:collapse;white-space:nowrap;width:100%;margin:13px 0 8px;font-size:15px}
+td,th{border-bottom:1px solid #e2eae4;padding:11px 12px;text-align:right}
+th{background:#f3f6f4;font-size:14px;color:#4c6359;font-weight:550}
+td:first-child,th:first-child{text-align:left}
+td:first-child{font-weight:600}
+details{border-top:1px solid var(--line);padding:13px 0 4px}
+summary{cursor:pointer;color:var(--green);font-weight:600;font-size:15px}
+details p{margin-top:10px;font-size:15px}
+summary::marker{color:var(--green)}
+.cite{font-size:13px;font-weight:600}
+.reason{border-top:1px solid var(--line);padding:16px 0;display:grid;grid-template-columns:146px minmax(0,1fr);gap:18px}
+.reason p{font-size:15px}
+.reason small{display:block;margin:3px 0}
+.reason b{font-size:17px}
+.reason h3{color:var(--green)}
+.reason .risk{color:var(--muted);margin-top:5px}
+.rowlink{padding:13px 0;border-bottom:1px solid var(--line);font-size:14px;display:flex;align-items:baseline;gap:18px}
+.rowlink span{flex:1}
+.note{color:var(--muted);font-size:14px;line-height:1.8;margin-top:9px}
+dialog{position:fixed;max-width:min(92vw,650px);max-height:84vh;width:100%;border:1px solid var(--line);border-radius:16px;padding:26px;color:var(--ink);background:white;box-shadow:0 24px 72px #1233271a}
+dialog::backdrop{background:#19392e60}
+dialog p,dialog li{margin:12px 0;font-size:15px}
+dialog ol{padding-left:21px}
+.history{padding:11px 0;border-top:1px solid var(--line);margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.history small{display:block}
+.noscript{padding:50px;text-align:center}
+@media(max-width:900px){
+ .bar{padding:15px 22px}main{padding:0 22px}footer{margin:25px 22px 0}.doc{grid-template-columns:22px 88px 90px minmax(0,1fr) auto;gap:8px}
+ .tools{gap:9px}.tools .ind{display:none}.paper{padding:20px}.home{padding-top:10vh}
+}
+@media(max-width:650px){
+ .bar{padding:12px 15px;gap:10px}.logo{font-size:19px}.logo svg{width:23px;height:23px}
+ .tools select{display:none}.tools .ghost{padding:4px;font-size:13px}.tools button{font-size:13px;padding:7px}
+ .tools .icon{display:none}main{padding:0 15px}.home{padding-top:9vh}.search{gap:8px;padding:9px 8px 9px 13px}.search input{font-size:15px}.search .icon{display:none}
+ .search .primary{padding:11px 13px;font-size:14px}.hint{font-size:13px}
+ .grid2,.grid3{grid-template-columns:1fr;gap:9px}.option{padding:13px 16px}.option b{font-size:17px}.option .icon{display:block}
+ footer{flex-direction:column;align-items:flex-start;gap:6px;margin:22px 15px 0}
+ .paper,.memo{padding:17px 15px}.doc{grid-template-columns:22px 1fr auto;gap:5px 9px}
+ .doc .date{grid-row:1;grid-column:3}.doc label{grid-row:2;grid-column:2/4}.doc a{grid-column:2}
+ .doc input{grid-row:1;grid-column:1}.doc b{grid-row:1;grid-column:2}.mode{padding:12px 16px}
+ .reason{display:block}.reason p{margin-top:6px}.stat{padding:0 6px}
+ .stats{gap:6px}.stat strong{font-size:clamp(18px,5vw,25px)}.stat small{font-size:12px}
+ .plot,.scale{grid-template-columns:64px minmax(0,1fr) 70px;gap:8px;font-size:13px}
+ .plot strong{font-size:14px}.scale{font-size:10px}.rowlink{gap:9px;flex-wrap:wrap}.rowlink span{flex:1 1 70%}
+ .casebar{margin:18px 0 15px}.pair,.actions{gap:8px}.actions button{padding:7px 10px}
+ td,th{padding:9px 7px;font-size:13px}.cta .primary{width:100%}
+}
+@page{size:A4;margin:14mm}
+@media print{
+ .top,.crumb,footer,.actions,.noprint,button,dialog{display:none!important}
+ main{padding:0;max-width:none}body,.paper,.memo{background:white!important;color:black!important;font-size:10pt}
+ .memo p,.memo .eyebrow,.memo .sub{color:#333}.memo{border:1px solid #888}.memo,.paper{padding:12px;margin:9px 0}
+ h1{font-size:22pt}.paper h2,.memo h2{font-size:15pt}.paper h3{font-size:12pt}
+ .memo .pair,.stat,.rowlink,.reason,.stats,table,.figure,.info,.memo,.casebar{break-inside:avoid}
+ .reason,.rowlink,.plot{padding:5px 0}.stat strong{font-size:18pt}.table{overflow:visible}
+ .memo p,.reason p,small,.note,.info,td,th,.rowlink,.sub{font-size:9pt}h2,h3{break-after:avoid}
+ .mark,.track{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}
+</style></head>
+<body>
+<header class="top"><div class="bar">
+<button class="logo" data-action="home" aria-label="回到首页"><svg viewBox="0 0 60 60" aria-hidden="true"><path fill="#006b55" d="M2 2h23a28 28 0 0 1 0 56H2z"/><path fill="none" stroke="#fff" stroke-width="6" d="m15 30 10 10 21-24"/></svg>Deep Check</button>
+<nav class="tools" aria-label="案例工具"><span class="ind">离线案例</span><button class="ghost" data-action="method">研究方法</button><select aria-label="阅读详略" id="depth"><option value="full">完整报告</option><option value="brief">精简摘要</option></select><button data-action="history"><svg viewBox="0 0 24 24" class="icon" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5v6h6M4.7 10a8 8 0 1 1 .1 5M12 7v5l3 2"/></svg>历史记录</button></nav>
+</div></header>
+<main id="app" tabindex="-1"><noscript><div class="noscript">请用启用 JavaScript 的浏览器打开本地 HTML 文件。</div></noscript></main>
+<footer><span>Deep Check　/　课堂案例 · 公开资料节选，Python 离线复算</span><button class="link" data-action="guide">演示提纲与使用说明 ↗</button></footer>
+<dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+<script>
+"use strict";
+const cases=__CASE_PAYLOAD__;
+const cut="__CUTOFF__";
+const app=document.getElementById("app"), modal=document.getElementById("modal");
+const $=id=>document.getElementById(id);
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const icon=(path)=>'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+path+'</svg>';
+const arrow=icon('<path d="M4 12h15m-6-6 6 6-6 6"/>');
+const mark='<svg aria-hidden="true" viewBox="0 0 60 60"><path fill="#006b55" d="M2 2h23a28 28 0 0 1 0 56H2z"/><path fill="none" stroke="#f7f8f5" stroke-width="6" d="m15 30 10 10 21-24"/></svg>';
+const modes={financial:["财报分析","核对经营数据与现金流"],research:["研报分析","比较各家预测与分歧"],comprehensive:["综合分析","用财报检验机构判断"]};
+let screen="home",which=0,mode="comprehensive",ids=[0,1,2],filing=true,reveal=false,brief=false;
+const key="dc-course-history-20250401-v1";
+let historyRows=[],persistent=false;
+try{
+ const obj=JSON.parse(localStorage.getItem(key)||"[]");
+ if(Array.isArray(obj))historyRows=obj.filter(r=>r&&Number.isInteger(r.which)&&cases[r.which]&&Object.hasOwn(modes,r.mode)&&Array.isArray(r.ids)&&r.ids.every(Number.isInteger)&&
+  (r.mode==="financial"||cases[r.which].groups[r.ids.join(",")])&&typeof r.stamp==="string").slice(0,12);
+ persistent=true;
+}catch{}
+function save(){
+ const row={which,mode,ids:[...ids],stamp:new Date().toLocaleString("zh-CN",{hour12:false})};
+ historyRows=[row,...historyRows.filter(x=>!(x.which===which&&x.mode===mode&&String(x.ids)===String(ids)))].slice(0,12);
+ try{localStorage.setItem(key,JSON.stringify(historyRows))}catch{persistent=false}
+}
+function back(){return '<button data-action="home" class="link">目标公司</button>'}
+function a(src,label,page=src.page){return `<a href="${esc(src.url)}#page=${page}" target="_blank" rel="noopener noreferrer" title="打开 PDF 第 ${page} 页，需联网">${esc(label)} ↗</a>`}
+function stat(label,number,color=""){return `<div class="stat"><small>${label}</small><strong class="${color}">${number}</strong></div>`}
+function home(){
+ return `<section class="home"><h1 class="hero">${mark}Deep Check</h1><p class="tag">投研工作台</p>
+ <form class="search" id="lookup">${icon('<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>')}<input id="target" aria-label="目标公司或股票代码" placeholder="输入目标公司或股票代码" autocomplete="off"><button class="primary" type="submit">开始研究 ${arrow}</button></form>
+ <p class="hint" id="hint" role="status">离线版收录以下两家公司。可直接选择案例，完整工作台支持搜索其他 A 股和上传原件。</p>
+ <div class="pair" style="margin-top:25px"><span class="eyebrow">研究案例　/　白色家电</span><span class="meta">资料截至 ${cut}</span></div>
+ <div class="grid2">${cases.map((c,i)=>`<button class="option" data-action="choose" data-i="${i}"><span class="seal ${i?"alt":""}">${esc(c.alias[0])}</span><span><b>${esc(c.name)}</b><small>${c.code}.${c.exchange}</small></span>${arrow}</button>`).join("")}</div>
+ </section>`;
+}
+function choose(i){which=i;screen="prepare";ids=[0,1,2];filing=true;mode="comprehensive";reveal=false;render()}
+function title(c,actions=""){
+ return `<div class="casebar"><h1>${esc(c.name)}<span class="ticker">${c.code}.${c.exchange}</span></h1><div class="actions">${actions}</div></div>`
+}
+function documentLine(item,i){
+ const use=i<0?filing:ids.includes(i), name=i<0?"公司年报":item.broker;
+ return `<div class="doc"><input type="checkbox" id="d${i}" data-doc="${i}" ${use?"checked":""}><b>${esc(name)}</b><span class="date">${item.date}</span><label for="d${i}">${esc(item.title)}</label>${a(item,"第 "+item.page+" 页")}</div>`
+}
+function prepare(c){
+ return `<div class="crumb">${back()}<i>›</i>资料与分析模式</div>${title(c,'<button data-action="home">更换公司</button>')}
+ <section class="paper"><div class="pair"><h3>01　选择研究资料</h3><button class="link" data-action="all">${filing&&ids.length===3?"清空选择":"全部选中"}</button></div>
+ <p class="note" style="margin-bottom:14px">截至 ${cut} 的公开资料节选。已收录年报主表与三家券商的预测，原文链接需联网。下一年实绩留到报告页揭晓。</p>
+ ${documentLine(c.filing,-1)}${c.reports.map(documentLine).join("")}</section>
+ <h3>02　选择分析模式</h3><div class="grid3 modes">${Object.keys(modes).map(k=>`<button class="mode" aria-pressed="${k===mode}" data-mode="${k}" data-action="mode"><strong>${modes[k][0]}</strong><small>${modes[k][1]}</small></button>`).join("")}</div>
+ <div class="pair cta"><span id="check" class="sub" role="status"></span><button class="primary" id="run" data-action="run">查看${modes[mode][0]} ${arrow}</button></div>`
+}
+function selection(){
+ let needsF=mode!=="research",needsR=mode!=="financial";
+ const error=needsF&&!filing?"请勾选公司年报。":needsR&&!ids.length?"请至少勾选一篇研报。":"";
+ return {error,label:error||"本次使用 "+[needsF?"1 份年报":"",needsR?ids.length+" 份研报":""].filter(Boolean).join("、")+"。只读取与模式匹配的资料。"};
+}
+function update(){
+ const sel=selection();$("check").textContent=sel.label;$("check").className=sel.error?"error":"sub";$("run").disabled=!!sel.error
+}
+function fin(c,rs){
+ const f=c.filing, rows=c.financials;
+ return `<section class="paper"><div class="pair"><h3>经营数据核对</h3><span class="sub">单位为亿元　${a(f,"年报第 "+f.page+" 页")}</span></div>
+ <div class="table"><table><thead><tr><th>指标</th><th>2023${f.adjusted?"（调整后）":""}</th><th>2024</th><th>同比</th>${reveal?"<th>2025 实际</th>":""}</tr></thead><tbody>${rows.map(x=>`<tr><td>${x.label}</td><td>${x.old}</td><td>${x.now}</td><td class="pos">${x.growth}</td>${reveal?`<td>${x.later}</td>`:""}</tr>`).join("")}</tbody></table></div>
+ <p class="info">${esc(f.context)}</p>${brief?"":`<p class="note"><b>口径检查　</b>${esc(f.check)}　${a(f,"第 "+f.checkPage+" 页",f.checkPage)}</p>
+ ${mode==="comprehensive"?rs.filter(r=>r.crossCheck).map(r=>'<div class="info"><b>待核差异　</b>'+esc(r.crossCheck)+'　'+a(r,"研报第 "+r.page+" 页")+'</div>').join(""):""}`}
+ ${reveal?`<p class="note"><b>后续披露　</b>${esc(c.follow.note)}　${a(c.follow,"查看实际值")}</p>`:""}</section>`
+}
+function forecasts(c,s,rs){
+ const axis=reveal?s.after:s.before;
+ const line=(name,num,i,actual=false)=>`<div class="plot ${actual?"actual":""}"><b>${esc(name)}</b><div class="track"><span class="mark" style="left:${axis.points[i]}%"></span></div><strong>${num}</strong></div>`;
+ return `<section class="paper"><div class="pair"><h3>2025 年归母净利润</h3><span class="sub">单位为亿元　·　${reveal?"年报披露后":"预测截面"}</span></div>
+ <div class="stats">${stat(rs.length>1?"样本预测均值":"单家预测",s.mean)}${stat(reveal?"年报实际值":"预测最低值",reveal?c.follow.profit:s.lo)}${stat(reveal?"实际值 − 预测":"预测最高值",reveal?s.gap:s.hi,reveal?(s.gap[0]==="+"?"pos":"neg"):"")}</div>
+ <div class="figure">${rs.map((r,i)=>line(r.broker,r.estimate,i)).join("")}${reveal?line("实际值",c.follow.profit,rs.length,true):""}<div class="scale"><div><span>${axis.left}</span><span>${axis.right}</span></div></div></div>
+ <p class="note">${reveal?"橙色方点为后续披露值。横轴已按实绩重新缩放。":"横轴按所选点预测缩放，用于展示机构之间的细微差异。"} ${rs.length>1?"最高与最低预测的差额为 "+s.spread+" 亿元。":"只选了一家机构，无法判断机构间的分歧。"}</p>
+ ${reveal?`<p class="info">${a(c.follow,c.follow.date+" · 年报第 "+c.follow.page+" 页")}　实际值较${rs.length>1?"样本均值":"该机构预测"}偏离 ${s.rate}。${s.multiple&&rs.length>1?`绝对偏差为预测极差的 ${s.multiple} 倍。`:""}${mode==="research"?" 这里仅追加事后核验，不改变当时的预测。":""}</p>`:""}</section>`
+}
+function reasons(c,rs,s){
+ return `<section class="paper"><h3>${rs.length>1?"预测背后，各家在看什么？":"这家机构在看什么？"}</h3>
+ <p class="note" style="margin:8px 0 18px">下列判断按研报概括。预测值取首页预测表，原表单位为百万元。${reveal?"偏差按实际值减该机构预测计算。":""}</p>
+ ${rs.map((r,i)=>`<article class="reason"><div><h3>${esc(r.broker)}</h3><small>${r.date}</small>${a(r,"原文第 "+r.page+" 页")}</div><div><b>${r.estimate} 亿元</b>　<small style="display:inline">${reveal?"偏差 "+s.errors[i]+" 亿元":"原表 "+r.raw+" 百万元"}</small><p>${esc(r.driver)}</p><p class="risk">风险　${esc(r.risk)}</p></div></article>`).join("")}
+ ${rs.length>1?`<div class="info"><b>下一步核查　</b>${which===0?"把海外自有品牌的销量和毛利率分开看。若收入扩张而毛利率回落，品牌升级能否解释盈利增长？":"把费用率变化和并表范围拆开。若收入增长主要来自并购，原有业务的费用率是否仍在改善？"}</div>`:""}</section>`
+}
+function sources(c,rs){
+ let docs=[...(mode==="research"?[]:[c.filing]),...(mode==="financial"?[]:rs),...(reveal?[c.follow]:[])];
+ return `<section class="paper"><h3>证据索引</h3>${docs.map((d,i)=>`<div class="rowlink"><span>${i+1}　${esc(d.broker||"公司披露")} · ${esc(d.title)}</span><small>${d.date}</small>${a(d,"PDF 第 "+d.page+" 页")}</div>`).join("")}
+ <p class="note">页码按 PDF 物理页计。案例只保留必要字段和内容概括。原文链接需联网。</p></section>`
+}
+function result(c){
+ const rs=ids.map(i=>c.reports[i]),s=c.groups[ids.join(",")],hasR=mode!=="financial",hasF=mode!=="research",all=ids.length===3;
+ let headline,body;
+ if(!hasR){
+  headline=which===0?"归母利润的增长，有多少来自主营业务？":"利润增长了，经营现金流跟上了吗？";
+  body=reveal?c.follow.note:c.filing.context
+ }else if(!reveal){
+  headline=rs.length>1?`${rs.length} 家机构的预测只相差 ${s.spread} 亿元`:`${esc(rs[0].broker)}预测归母净利润 ${s.mean} 亿元`;
+  body=rs.length>1?`预测集中在 ${s.lo} 至 ${s.hi} 亿元之间。你认为实际利润会落在这个范围内吗？`:"先把盈利预测记下来。只有一篇报告时，保留单家判断，不能推断市场共识。"
+ }else{
+  headline=s.outcome==="区间内"?"实际值落在样本区间内":`${rs.length===1?esc(rs[0].broker):rs.length+" 家机构都"}${s.outcome}了${esc(c.alias)}的利润`;
+  body=`2025 年归母净利润为 ${c.follow.profit} 亿元，较${rs.length>1?"预测均值":"预测值"}${s.gap[0]==="+"?"高":"低"} ${s.absGap} 亿元。${rs.length>1?"机构观点接近，仍可能一起偏离实际结果。":"单次误差不能说明该机构长期的预测水平。"}`
+ }
+ return `<div class="crumb">${back()}<i>›</i><button class="link" data-action="edit">资料与模式</button><i>›</i>${modes[mode][0]}</div>
+ ${title(c,`<button data-action="edit">调整选材</button><button data-action="print">打印 / 存为 PDF</button>`)}
+ <section class="memo"><span class="eyebrow">${reveal?"事后检验　 /　"+c.follow.date:"研究时点　 /　"+cut}　 ·　${modes[mode][0]}</span>
+ <h2>${headline}</h2><p>${body}</p>
+ <div class="pair noprint"><span class="sub">${reveal?"实绩单列，预测样本保持不变":"后续年报尚未计入本次分析"}</span><div class="actions"><button data-action="reveal">${reveal?"回到预测时点":"揭晓 2025 年报"} ${arrow}</button>${reveal&&hasR&&all?'<button data-action="compare">两家公司对照</button>':""}</div></div></section>
+ ${hasR?forecasts(c,s,rs):""}${hasF?fin(c,rs):""}${hasR&&!brief?reasons(c,rs,s):""}
+ ${brief?'<div class="center noprint"><button class="link" data-action="expand">展开完整报告和原文索引</button></div>':sources(c,rs)}
+ <div class="pair cta noprint"><button data-action="choose" data-i="${1-which}">切换至${esc(cases[1-which].name)} ${arrow}</button><button data-action="method">查看计算口径</button></div>
+ <p class="note">展示数值保留两位小数，差额按未舍入原数计算。资料选自公开披露，结论仅适用于所选样本。</p>`
+}
+function comparison(){
+ const samples=cases.map(c=>c.groups["0,1,2"]);
+ return `<div class="crumb">${back()}<i>›</i><button class="link" data-action="return">返回单家公司</button><i>›</i>双公司复盘</div>
+ <div class="casebar"><h1>机构意见接近，预测就更准吗？</h1><div class="actions"><button data-action="print">打印 / 存为 PDF</button></div></div>
+ <div class="memo"><span class="eyebrow">两家公司　/　六篇研报　/　同一预测年度</span>
+ <h2>美的被低估，海尔被高估</h2><p>两组预测的最高值与最低值都相差不到 1.60 亿元。年报披露后，美的实际归母净利润高于样本均值，海尔则低于样本均值。两家公司的实绩都落在各自三份预测的区间外。</p></div>
+ <div class="grid2">${cases.map((c,i)=>{const s=samples[i];return `<article class="paper"><div class="pair"><h3>${c.name}</h3><span class="stamp">${c.code}.${c.exchange}</span></div>
+ <p class="note">实际值相对预测均值的偏差</p><h2 class="${i?"neg":"pos"}" style="font-size:40px">${s.gap} <small>亿元</small></h2>
+ <p>预测极差 ${s.spread} 亿元，绝对偏差为极差的 ${s.multiple} 倍。</p>
+ <p class="note">${esc(c.follow.note)}</p><div class="pair" style="margin-top:14px">${a(c.follow,"查看年报")}<button class="link" data-action="jump" data-i="${i}">逐家核对 ${arrow}</button></div></article>`}).join("")}</div>
+ <section class="paper"><h3>同口径的预测和实绩</h3><div class="table"><table><thead><tr><th>2025 年归母净利润</th><th>预测最低</th><th>预测最高</th><th>样本均值</th><th>实际值</th><th>偏差率</th></tr></thead>
+ <tbody>${cases.map((c,i)=>{const s=samples[i];return `<tr><td>${esc(c.name)}</td><td>${s.lo}</td><td>${s.hi}</td><td>${s.mean}</td><td>${c.follow.profit}</td><td>${s.rate}</td></tr>`}).join("")}</tbody></table></div>
+ <p class="note">金额单位为亿元。偏差率按（实际值 − 预测均值）÷ 预测均值计算。使用未舍入原数，最后保留两位小数。</p>
+ <div class="info"><b>这个案例能说明什么？</b>　机构之间的分歧衡量预测的分散程度。预测准确性还要跟实际结果比较。如果几家机构采用相近的需求或成本假设，它们可能同时偏离实绩。两家公司只能展示这种可能性，无法据此判断券商总体是否存在系统偏差。</div>
+ <p class="note">${cases.map(c=>c.alias+"　"+c.reports.map(r=>a(r,r.broker)).join("　")).join("<br>")}</p></section>`
+}
+function render(reset=true){
+ const c=cases[which];
+ app.innerHTML=screen==="home"?home():screen==="prepare"?prepare(c):screen==="result"?result(c):comparison();
+ if(screen==="prepare")update();
+ document.title=(screen==="home"?"投研工作台":screen==="compare"?"双公司复盘":c.name+" · "+modes[mode][0])+" | Deep Check";
+ if(reset){window.scrollTo(0,0);app.focus({preventScroll:true})}
+}
+function popup(title,content){
+ modal.innerHTML=`<div class="pair"><h2 id="dialogTitle">${title}</h2><button data-action="close" aria-label="关闭对话框">关闭</button></div>${content}`;
+ if(!modal.open)modal.showModal()
+}
+function explain(topic){
+ if(topic==="method")popup("研究方法",`<p><b>一、固定资料时点</b></p><p>截至 ${cut}，选取同一家公司的 2024 年报和三家机构的年报点评。两家公司均为白色家电企业。资料为人工核对的固定样本，未覆盖全部券商。</p>
+ <p><b>二、统一口径</b></p><p>各家只取一份研报，读取其中的 2025 年归母净利润点预测。以百万元列示的金额除以 100 得到亿元。预测取各机构等权均值，极差为最高值减最低值。公司实际值取 2025 年报或年报摘要。</p>
+ <p><b>三、再看实绩</b></p><p>偏差为实际金额减预测均值。正值代表样本均值偏低，负值代表样本均值偏高。预测极差描述样本分歧，不能直接用作置信区间。比较金额可以避免直接混用不同基期的同比增速。</p>
+ <p><b>四、可复核</b></p><p>数字由 Python 使用十进制定点精度预先复算，显示时保留两位小数。完整报告中的来源链接可定位原文页码。文字为资料摘要和核查问题，页面不调用模型，不下载文件。</p>`);
+ if(topic==="guide")popup("三分钟课堂演示",`<ol><li><b>0:00　提出问题</b><p>“三家券商给出的盈利预测几乎一样，你敢把这个区间当成未来利润的范围吗？”</p></li>
+ <li><b>0:25　展示材料</b><p>选美的集团，保留年报与三篇研报，点综合分析。解释预测样本截至 2025 年 4 月 1 日，只比较同一口径的金额。</p></li>
+ <li><b>1:00　让听众判断</b><p>指出预测极差，展示各家的依据。让同学猜实际值会在区间以内、上方还是下方，然后揭晓年报。</p></li>
+ <li><b>1:45　换一家公司</b><p>切换海尔智家，重复操作，再点“两家公司对照”。追问为什么机构意见接近，却可能同时偏离实绩。</p></li>
+ <li><b>2:30　交代边界</b><p>主程序检索、解析原件，Python 核算金额，模型整理观点。这里使用已核对的资料和预先计算的结果，离线演示无需等待模型。两个案例不能代替全市场检验。</p></li></ol>
+ <p class="note">需要上传其他公司或现场联网时，请解压完整项目，运行 Setup-DeepCheck.cmd。离线版仅提供两家企业的固定材料。</p>`);
+ if(topic==="history")popup("历史记录",`<p class="sub">${persistent?"在本机浏览器保存最近 12 组案例选材。":"当前浏览器限制存储，历史记录只在本页有效。"}重新打开时默认回到揭晓前。</p>${historyRows.map((r,i)=>`<div class="history"><div><b>${esc(cases[r.which].name)} · ${modes[r.mode][0]}</b><small>${esc(r.stamp)}　${r.mode!=="financial"?r.ids.length+" 份研报":"年报"}</small></div><button data-action="resume" data-i="${i}">打开</button></div>`).join("")||"<p>还没有阅读过报告。选择公司后即可开始。</p>"}`);
+}
+document.addEventListener("submit",e=>{
+ if(e.target.id!=="lookup")return;
+ e.preventDefault();
+ const raw=$("target").value.trim().toUpperCase().replace(/\s/g,"");
+ const found=cases.findIndex(c=>[c.name,c.alias,c.code,c.code+"."+c.exchange,c.exchange+c.code,c.filing.title.split(" ")[0]].includes(raw));
+ if(found<0){$("hint").textContent="请输入美的集团（000333）或海尔智家（600690）。其他公司请使用完整版。";$("hint").className="hint error";return}
+ choose(found)
+});
+document.addEventListener("change",e=>{
+ const el=e.target;
+ if(el.id==="depth"){brief=el.value==="brief";if(screen==="result")render(false);return}
+ if(el.dataset.doc===undefined)return;
+ const i=Number(el.dataset.doc);
+ if(i===-1)filing=el.checked;else ids=el.checked?[...new Set([...ids,i])].sort():ids.filter(n=>n!==i);
+ update();
+ document.querySelector('[data-action="all"]').textContent=filing&&ids.length===3?"清空选择":"全部选中"
+});
+document.addEventListener("click",e=>{
+ const button=e.target.closest("button[data-action]");
+ if(!button||button.disabled)return;
+ const act=button.dataset.action,i=Number(button.dataset.i);
+ if(["method","guide","history"].includes(act))return explain(act);
+ if(act==="close")return modal.close();
+ if(act==="print")return window.print();
+ if(act==="choose")return choose(i);
+ if(act==="home"){screen="home";reveal=false}
+ if(act==="mode"){mode=button.dataset.mode;render(false);return}
+ if(act==="all"){const clear=filing&&ids.length===3;filing=!clear;ids=clear?[]:[0,1,2];render(false);return}
+ if(act==="run"){if(selection().error)return;save();screen="result";reveal=false}
+ if(act==="reveal")reveal=!reveal;
+ if(act==="compare")screen="compare";
+ if(act==="return")screen="result";
+ if(act==="edit"){screen="prepare";reveal=false}
+ if(act==="expand"){brief=false;$("depth").value="full";render(false);return}
+ if(act==="jump"){which=i;mode="comprehensive";ids=[0,1,2];filing=true;reveal=true;screen="result";save()}
+ if(act==="resume"){const r=historyRows[i];which=r.which;mode=r.mode;filing=mode!=="research";ids=[...r.ids];reveal=false;screen="result";modal.close()}
+ render()
+});
+render();
+</script></body></html>

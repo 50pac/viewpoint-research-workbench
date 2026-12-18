@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -399,6 +400,35 @@ def _year_slices(start: date, end: date) -> list[tuple[date, date]]:
     return slices
 
 
+_REPORT_PAGE_LIMIT = 12  # Bound queries even if the service ignores pageNo or changes its page size.
+
+
+def _report_entry(row: dict, company: Company, start: date, end: date) -> Candidate:
+    """Validate a single listing. A bad row must not destroy good rows on other pages."""
+    if not isinstance(row, dict):
+        raise SourceLookupError("条目格式异常")
+    if str(row.get("stockCode")) != company.code:
+        raise SourceLookupError("股票代码不符")
+    try:
+        published = _date(row.get("publishDate"))
+    except (SourceLookupError, OverflowError, OSError, ValueError) as exc:
+        raise SourceLookupError("日期无法识别") from exc
+    if not start <= published <= end:
+        raise SourceLookupError("日期超出范围")
+    identifier = str(row.get("infoCode", ""))
+    institution = next((name for key in ("orgSName", "orgName")
+                        if isinstance(row.get(key), str) and (name := _clean(row[key]))), "")
+    title = _clean(row["title"]) if isinstance(row.get("title"), str) else ""
+    if not re.fullmatch(r"AP[0-9]+", identifier) or not institution or not title:
+        raise SourceLookupError("缺少机构、标题或可追溯编号")
+    return Candidate(
+        f"eastmoney:{identifier}", company.id, company.name, company.code, company.exchange, "report",
+        title, _period(title), str(published), institution, "东方财富研报中心（转载平台）",
+        f"https://data.eastmoney.com/report/zw_stock.jshtml?infocode={identifier}",
+        verification="目录代码匹配；公司、券商与发布日期须经原文核验", fulltext_available=None,
+        date_basis="平台标示的研报日期，下载后与原文核对", short_name=company.short_name)
+
+
 class MaterialDiscovery:
     def __init__(self, cache_dir: Path, *, client: httpx.Client | None = None):
         self.cache_dir, self.client = Path(cache_dir), client
@@ -575,20 +605,32 @@ class MaterialDiscovery:
             "code": company.code}
         deadline = time.monotonic() + 45
         warnings: list[str] = []
-        items: list[Candidate] = []
-        if resume_from and isinstance(resume_from.get("collected"), list):
-            items.extend(_candidate(row) for row in resume_from["collected"])
+        items: dict[str, Candidate] = {}
+        scope = {"company_id": company.id, "start": str(start), "end": str(end), "limit": limit}
+        if resume_from and (resume_from.get("kind") != "report" or resume_from.get("scope") != scope):
+            warnings.append("原检索断点与本次公司、日期或数量范围不符，已重新从首页检索。")
+            resume_from = None
+        if resume_from:
+            for row in resume_from["collected"]:
+                item = _candidate(row)
+                if (item.company_id != company.id or item.code != company.code or item.kind != "report"
+                        or not start <= _date(item.published_at) <= end):
+                    raise SourceLookupError("断点包含范围外资料，请重新检索")
+                items[item.id] = item
         start_page = int(resume_from.get("next_page", 1)) if resume_from else 1
         total = int(resume_from["total"]) if resume_from and resume_from.get("total") is not None else None
         resume_state: dict | None = None
-        max_pages = (limit + size - 1) // size
-        for page in range(start_page, max_pages + 1):
+        skipped = Counter(resume_from.get("skipped", {})) if resume_from else Counter()
+        conflicts = set(resume_from.get("conflicts", [])) if resume_from else set()
+        # Some responses cap the effective page size below the value we request.
+        # Count distinct, eligible listings against the limit, not raw rows.
+        last_page = int(resume_from.get("last_page", 1)) if resume_from else 1
+        for page in range(start_page, _REPORT_PAGE_LIMIT + 1):
             try:
                 data = _query_json(client, "GET", REPORTS_URL, params={**params, "pageNo": page},
                     headers=dict(_HEADERS, Referer="https://data.eastmoney.com/report/"), deadline=deadline)
                 if (not isinstance(data, dict) or not isinstance(data.get("data"), list)
-                        or not str(data.get("hits", "")).isascii()
-                        or not str(data.get("hits", "")).isdigit()):
+                        or not re.fullmatch(r"[0-9]{1,9}", str(data.get("hits", "")))):
                     raise SourceLookupError("东方财富研报接口格式变化，不能视为没有研报")
                 hits = int(data["hits"])
             except (SourceLookupError, httpx.HTTPError, OSError) as exc:
@@ -597,44 +639,60 @@ class MaterialDiscovery:
                 warnings.append(f"东方财富第 {page} 页未取到（{type(exc).__name__}），此前候选已保留，可重试检索。")
                 resume_state = {
                     "kind": "report",
+                    "scope": scope,
                     "next_page": page,
+                    "last_page": last_page,
                     "total": total,
-                    "collected": [asdict(item) for item in items],
+                    "skipped": dict(skipped),
+                    "conflicts": sorted(conflicts),
+                    "collected": [asdict(item) for item in items.values()],
                 }
                 break
             if total is None:
                 total = hits
+            reported_pages = str(data.get("TotalPage", data.get("totalPage", "")))
+            last_page = max(last_page, (hits + size - 1) // size)
+            if re.fullmatch(r"[0-9]{1,9}", reported_pages):
+                last_page = max(last_page, int(reported_pages))
+            elif page == 1 and 0 < len(data["data"]) < min(hits, size):
+                # Some gateways omit TotalPage and enforce a smaller request cap.
+                actual_size = len(data["data"])
+                last_page = max(last_page, (hits + actual_size - 1) // actual_size)
             if (hits != total or str(data.get("pageNo", page)) != str(page)
                     or len(data["data"]) != min(size, max(0, total - (page - 1) * size))):
                 warnings.append(f"东方财富第 {page} 页的数量或页码与目录不一致，当前清单可能不完整。")
             for row in data["data"]:
-                if len(items) >= limit:
-                    break
-                if not isinstance(row, dict):
-                    raise SourceLookupError("研报候选列表条目格式变化")
-                if str(row.get("stockCode")) != company.code:
-                    warnings.append("已排除与所选公司股票代码不符的研报")
+                try:
+                    item = _report_entry(row, company, start, end)
+                except SourceLookupError as exc:
+                    skipped[str(exc)] += 1
                     continue
-                published = _date(row.get("publishDate"))
-                if not start <= published <= end:
+                if item.id in conflicts:
                     continue
-                identifier = str(row.get("infoCode", ""))
-                institution, title = _clean(row.get("orgSName") or row.get("orgName")), _clean(row.get("title"))
-                if not re.fullmatch(r"AP\d+", identifier) or not institution or not title:
-                    raise SourceLookupError("研报缺少机构、标题或可追溯编号")
-                items.append(Candidate(
-                    f"eastmoney:{identifier}", company.id, company.name, company.code, company.exchange, "report",
-                    title, _period(title), str(published), institution, "东方财富研报中心（转载平台）",
-                    f"https://data.eastmoney.com/report/zw_stock.jshtml?infocode={identifier}",
-                    verification="目录代码匹配；公司、券商与发布日期须经原文核验", fulltext_available=None,
-                    date_basis="平台标示的研报日期，下载后与原文核对", short_name=company.short_name))
-            if page * size >= total or len(items) >= limit:
+                previous = items.get(item.id)
+                if previous is None:
+                    items[item.id] = item
+                elif (previous.published_at, previous.institution, source_title_identity(previous.title)) != (
+                        item.published_at, item.institution, source_title_identity(item.title)):
+                    # The listing cannot establish which version is correct. Do not elect one silently.
+                    conflicts.add(item.id)
+                    del items[item.id]
+                else:
+                    skipped["重复编号"] += 1
+            if page >= last_page or len(items) >= limit:
                 break
-        if total is not None and total > limit:
-            warnings.append(f"当前展示最新 {limit} 份候选，可缩小日期范围查看更早的研报")
-        if total is not None and len({item.id for item in items}) < min(total, limit) and not warnings:
-            warnings.append("东方财富返回的有效独立候选少于目录数量，当前清单可能不完整。")
-        return DiscoveryResult(items, list(dict.fromkeys(warnings)), resume_state=resume_state)
+        else:
+            warnings.append(f"已达到单次查询 {_REPORT_PAGE_LIMIT} 页上限，请按日期分段检索。")
+        if skipped:
+            warnings.append("东方财富目录已跳过" + "、".join(f"{key} {n} 条" for key, n in skipped.items()) + "。")
+        if conflicts:
+            warnings.append(f"另有 {len(conflicts)} 个研报编号的机构、日期或标题冲突，已排除，请核对原件。")
+        ordered = sorted(items.values(), key=lambda item: (item.published_at, item.id), reverse=True)
+        if total is not None and total > limit and len(ordered) >= limit:
+            warnings.append(f"东方财富目录列出 {total} 条，本次最多展示 {limit} 份候选，可缩小日期范围。")
+        elif total is not None and len(ordered) < min(total, limit):
+            warnings.append(f"东方财富目录列出 {total} 条，目前得到 {len(ordered)} 份独立候选，可重试或补充上传。")
+        return DiscoveryResult(ordered[:limit], list(dict.fromkeys(warnings)), resume_state=resume_state)
 
 
 def candidate_from_url(company: Company | dict, url: str, *, kind: str, title: str,

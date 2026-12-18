@@ -27,7 +27,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from .domain import Record
-from .provider import TASKS, ModelProvider, _strict_schema
+from .provider import TASKS, ModelProvider, _strict_schema, cache_model_id
 from .research_outlines import ResearchOutline, select_research_outline
 
 ReasoningEffort = Literal["low", "medium", "high"]
@@ -332,7 +332,7 @@ class TieredModelRouter:
             },
         }
         cache_key = build_exact_cache_key(
-            model=provider.model,
+            model=cache_model_id(provider),
             reasoning_effort=effort,
             task=task,
             prompt_version=p_ver,

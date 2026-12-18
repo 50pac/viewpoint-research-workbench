@@ -17,7 +17,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .provider import CLI_PROVIDERS, PROVIDER_CHOICES, CodexProvider, ModelFailure, build_provider
+from .provider import CLI_PROVIDERS, ModelFailure, normalize_model_options, provider_for_spec
 
 MODES = {"financial", "research", "comprehensive"}
 MAX_RESEARCH_REPORTS = 6
@@ -231,11 +231,7 @@ def normalize_spec(archive, supplied):
             **selection,
             "source_versions": {key: {"sha256": docs[key].sha256, "text_sha256": docs[key].text_sha256,
                 "parser": docs[key].parser} for key in selected}}
-    if "model_provider" in spec:
-        mp = str(spec["model_provider"] or "").strip().lower()
-        if mp not in PROVIDER_CHOICES:
-            raise ValueError("分析模型后端须为 antigravity 或 codex")
-        normalized["model_provider"] = mp
+    normalized.update(normalize_model_options(spec))
     if "use_ai_modern_layers" in spec:
         if type(spec["use_ai_modern_layers"]) is not bool:
             raise ValueError("现代复盘层模型开关须为布尔值")
@@ -341,7 +337,7 @@ def submit_analysis(archive, spec):
             "findings": [], "errors": [], "coverage": {}, "budget_used": 0,
             "model_new_attempts": 0, "model_cache_hits": 0, "model_cache_tasks": [],
             "budget_limit": model_attempt_limit(spec),
-            "created_at": _now(), "model": archive.provider.model,
+            "created_at": _now(), "model": provider_for_spec(archive.provider, spec).model,
             "timeout_seconds": timeout_seconds,
             "alignment_strategy": archive.alignment_strategy, "source_ids": selected,
             "schema_version": 4, "viewpoint_contract": "atomic-v2", "pairing_rejections": [],
@@ -390,6 +386,30 @@ def _infer_filing_id(document, company):
     return f"{code}-{next(iter(periods))[0]}{next(iter(periods))[1]}" if len(periods) == 1 else None
 
 
+def _history_for_selected_pdf(config):
+    """A source-only installation has neither pinned history file. Never mask invalid history."""
+    from ._official_history import pin, read_ref
+    from .financial_workspace import FinancialWorkspace, WorkspaceConfig, _relative
+
+    config = Path(config).resolve()
+    root = config.parent
+    parsed = WorkspaceConfig.model_validate_json(read_ref(root, pin(root, config)))
+    for name in (parsed.financial_root, parsed.evidence_root, parsed.receipts_dir,
+                 parsed.ledger.path, parsed.facts.path):
+        _relative(root, name)
+
+    def absent(reference):
+        try:
+            (root / reference.path).lstat()
+        except FileNotFoundError:
+            return True
+        return False
+
+    if absent(parsed.ledger) and absent(parsed.facts):
+        return None
+    return FinancialWorkspace.open(config)
+
+
 def _financial_document(archive, document, spec, checkpoint):
     from .financial_applicability import build_financial_profile
     from .financial_notes import analyze_notes
@@ -417,10 +437,16 @@ def _financial_document(archive, document, spec, checkpoint):
     if archive.financial_config is None:
         result["issues"].append("财务工作区未配置，已保留全文、附注和来源；主表计算未执行。")
         return result
-    from .financial_workspace import FinancialWorkspace, Pick, Selection
-    workspace = FinancialWorkspace.open(archive.financial_config)
-    candidates = [m for m in workspace.ledger.bundle.materials if m.company == document.meta.company
-        and m.source.pdf_sha256 == document.sha256]
+    from .financial_workspace import Pick, Selection
+    workspace = _history_for_selected_pdf(archive.financial_config)
+    if workspace is None:
+        result["historical_review_gap"] = (
+            "本机未安装历史公告与事实库快照。本次仅按所选 PDF 核对原格，未独立核验首次公开日及历史版本。"
+        )
+        candidates = []
+    else:
+        candidates = [m for m in workspace.ledger.bundle.materials if m.company == document.meta.company
+            and m.source.pdf_sha256 == document.sha256]
     filing_id = candidates[0].source.filing_id if len(candidates) == 1 else _infer_filing_id(document, spec["company"])
     result["filing_id"] = filing_id
     if reading is not None and filing_id:
@@ -784,6 +810,8 @@ def financial_analysis(archive, snapshot, spec, docs, checkpoint):
             row.update(published_at=str(docs[identifier].meta.published_at), company=spec["company"]["name"])
             result["reports" if identifier in primary else "supporting_reports"].append(row)
             result["issues"].extend(row["issues"])
+            if row.get("historical_review_gap") and row["historical_review_gap"] not in snapshot["limitations"]:
+                snapshot["limitations"].append(row["historical_review_gap"])
             if identifier not in primary:
                 archive._save(snapshot)
                 continue
@@ -1281,6 +1309,16 @@ def _parent_period_snapshots(parent_snapshot: dict) -> list:
     return list(by_period.values())
 
 
+def _review_generator(generator_type, *, provider, cache, spec):
+    """Give the run's private router the same override for full and incremental writing."""
+    generator = generator_type(cache=cache, provider=provider)
+    effort = spec.get("reasoning_effort")
+    if cache is not None and effort in {"low", "medium", "high"}:
+        from .model_optimization import TieredModelRouter
+        generator.router = TieredModelRouter(cache, light_effort=effort, strong_effort=effort)
+    return generator
+
+
 def attach_modern_research_layers(
     archive,
     snapshot: dict,
@@ -1313,13 +1351,7 @@ def attach_modern_research_layers(
 
     spec = snapshot.get("analysis_spec") or {}
     mode = spec.get("mode") or snapshot.get("mode") or ""
-    raw_provider = getattr(archive, "provider", None) if archive is not None else None
-    if isinstance(raw_provider, CLI_PROVIDERS) and spec.get("model_provider"):
-        req_backend = str(spec["model_provider"]).strip().lower()
-        if req_backend == "codex" and not isinstance(raw_provider, CodexProvider):
-            raw_provider = build_provider("codex")
-        elif req_backend == "antigravity" and isinstance(raw_provider, CodexProvider):
-            raw_provider = build_provider("antigravity")
+    raw_provider = provider_for_spec(getattr(archive, "provider", None), spec)
     if use_ai is not None:
         effective_use_ai = bool(use_ai)
     elif "use_ai_modern_layers" in spec:
@@ -1474,7 +1506,7 @@ def attach_modern_research_layers(
     merged_periods = list(merged_by_period.values())
 
     if mode in {"financial", "comprehensive"} and merged_periods:
-        review_gen = TwoYearFinancialReviewGenerator(cache=cache, provider=provider)
+        review_gen = _review_generator(TwoYearFinancialReviewGenerator, cache=cache, provider=provider, spec=spec)
         parent_review = None
         if parent_snapshot is not None and isinstance(parent_snapshot.get("two_year_financial_review"), dict):
             try:
@@ -1536,7 +1568,7 @@ def attach_modern_research_layers(
                 if inst and len(stmt) >= 5:
                     all_risks.append((inst, stmt))
         if dedup_claims or all_risks:
-            tracker = BrokerThesisTracker(cache=cache, provider=provider)
+            tracker = _review_generator(BrokerThesisTracker, cache=cache, provider=provider, spec=spec)
             parent_lookback = None
             if parent_snapshot is not None and isinstance(parent_snapshot.get("broker_thesis_lookback"), dict):
                 try:
@@ -1653,7 +1685,7 @@ def attach_modern_research_layers(
                         if isinstance(w, dict)
                     ],
                 }
-            val_gen = ValuationContextGenerator(cache=cache, provider=provider)
+            val_gen = _review_generator(ValuationContextGenerator, cache=cache, provider=provider, spec=spec)
             try:
                 valuation = val_gen.generate(
                     company_name,

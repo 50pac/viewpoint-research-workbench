@@ -593,6 +593,24 @@ hr, [data-testid="stDivider"] { border-color: var(--wb-line); }
   text-indent: .28em;
   line-height: 1.4;
 }
+.st-key-wb-top {
+  padding: 12px 18px 14px;
+  margin-bottom: 10px;
+  background: linear-gradient(180deg, rgba(22, 22, 28, .66), rgba(12, 12, 16, .78));
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border-radius: 18px;
+  box-shadow: var(--wb-shadow-glass);
+}
+.st-key-wb-mode {
+  padding: 14px 18px;
+  margin: 8px 0 14px;
+  background: linear-gradient(180deg, rgba(22, 22, 28, .62), rgba(12, 12, 16, .74));
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border-radius: 16px;
+  box-shadow: var(--wb-shadow-glass);
+}
 .st-key-wb-landing-search {
   max-width: 720px;
   margin: clamp(18px, 3vh, 36px) auto 0;

@@ -378,6 +378,7 @@ class AntigravityProvider:
                 status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
                 if (
                     status.get("status") != "received"
+                    or status.get("provider") != "antigravity"
                     or status.get("model") != self.model
                     or status.get("task") != task
                     or status.get("reasoning_effort", "low") != effective_effort
@@ -619,6 +620,7 @@ class CodexProvider:
             try:
                 status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
                 if (status.get("status") != "received" or status.get("model") != self.model
+                        or status.get("provider", "codex") != "codex"
                         or status.get("task") != task
                         or status.get("reasoning_effort", "low") != effective_effort):
                     continue
@@ -735,7 +737,7 @@ class CodexProvider:
             except OSError:
                 cleanup_warning = "临时输出文件暂被占用，已保留；调用原状态不变。"
             (output_dir / "status.json").write_text(json.dumps({
-                "status": status, "model": self.model, "task": task,
+                "status": status, "provider": "codex", "model": self.model, "task": task,
                 "prompt_version": "chart-reading-v2" if task == "chart" else "research-4.0",
                 "cleanup_warning": cleanup_warning,
                 "reasoning_effort": effective_effort, "call_timeout_seconds": effective_timeout,
@@ -744,6 +746,41 @@ class CodexProvider:
 
 CLI_PROVIDERS = (AntigravityProvider, CodexProvider)
 PROVIDER_CHOICES = ("antigravity", "codex")
+
+
+def normalize_model_options(spec: dict) -> dict[str, str]:
+    """Freeze only explicit overrides. Older requests have no effort field."""
+    options = {}
+    if "model_provider" in spec:
+        backend = str(spec["model_provider"] or "").strip().lower()
+        if backend not in PROVIDER_CHOICES:
+            raise ValueError("分析模型后端须为 antigravity 或 codex")
+        options["model_provider"] = backend
+    if "reasoning_effort" in spec:
+        effort = str(spec["reasoning_effort"]).strip().lower()
+        if effort not in {"auto", "low", "medium", "high"}:
+            raise ValueError("思考程度须为 auto、low、medium 或 high")
+        if effort != "auto":
+            options["reasoning_effort"] = effort
+    return options
+
+
+def provider_for_spec(default: ModelProvider, spec: dict) -> ModelProvider:
+    """Route a single run without mutating the archive or overriding injected providers."""
+    if isinstance(default, CLI_PROVIDERS):
+        requested = spec.get("model_provider")
+        current = "codex" if isinstance(default, CodexProvider) else "antigravity"
+        if requested in PROVIDER_CHOICES and requested != current:
+            return build_provider(requested)
+    return default
+
+
+def cache_model_id(provider: ModelProvider) -> str:
+    """Two CLIs can share VIEWPOINT_MODEL without sharing generated answers."""
+    if isinstance(provider, CLI_PROVIDERS):
+        backend = "codex" if isinstance(provider, CodexProvider) else "antigravity"
+        return f"{backend}:{provider.model}"
+    return provider.model
 
 
 def build_provider(

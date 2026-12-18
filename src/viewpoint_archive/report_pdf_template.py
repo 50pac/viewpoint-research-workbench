@@ -37,6 +37,7 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
+from .research_notes import visible_research_notes
 from .result_editorial import reading_result_rows
 
 _RENDER_LOCK = threading.RLock()
@@ -365,13 +366,17 @@ def _broker_lookback_flowables(lookback, styles, *, compact=False):
         out.append(_table(["研究维度", "综合判定", "条数", "摘要"], dim_rows, [.17, .16, .09, .58], styles, style="small", padding=4))
     if pairs:
         limit = 6 if compact else 24
+        notes = visible_research_notes(lookback, min(len(pairs), limit))
+        if notes:
+            out.append(_p("AI 研究判断与待核问题", styles, "h2"))
+            out.extend(_p(note, styles) for note in notes)
         out.append(_p("当时研报原话 vs 后来公开披露验证", styles, "h2"))
         pair_rows = []
-        for pair in pairs[:limit]:
+        for index, pair in enumerate(pairs[:limit], 1):
             claim = pair.get("left_claim") or {}
             rd = pair.get("right_disclosure") or {}
             left_lines = [
-                f"{_text(claim.get('institution'))} · {_text(claim.get('published_at')) or '日期未明'}",
+                f"[E{index}] {_text(claim.get('institution'))} · {_text(claim.get('published_at')) or '日期未明'}",
                 f"{_text(pair.get('dimension_label'))} · 目标期：{_text(claim.get('target_period')) or '待明确'} · {_text(claim.get('metric'))}",
                 _text(claim.get("statement")),
             ]
@@ -390,7 +395,7 @@ def _broker_lookback_flowables(lookback, styles, *, compact=False):
                 if ev_labels:
                     right_lines.append("证据：" + ev_labels)
             else:
-                right_lines.append("目标期后续披露尚未齐备")
+                right_lines.append("本项暂无可比的后续披露")
             if pair.get("verdict_detail"):
                 right_lines.append(_text(pair.get("verdict_detail")))
             if pair.get("needs_revision") and pair.get("revision_reason"):

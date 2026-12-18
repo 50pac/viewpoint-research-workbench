@@ -31,7 +31,7 @@ def _enter_app(app_path):
     return at.run()
 
 
-def test_initial_landing_shows_only_hero_and_company_search(archive, monkeypatch):
+def test_landing_has_model_effort_history_and_search(archive, monkeypatch):
     from viewpoint_archive.company_sources import Company, CompanySearchResult
 
     def search(directory, query):
@@ -43,15 +43,15 @@ def test_initial_landing_shows_only_hero_and_company_search(archive, monkeypatch
     app = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app), default_timeout=30).run()
     assert not at.exception and not at.error
-    # Landing page shows only Deep Check + 投研工作台 hero and company search box.
+    # Model and history are available before a company has been chosen.
     assert [item.label for item in at.text_input] == ["搜索目标公司"]
-    assert [item.label for item in at.button] == ["搜索公司"]
+    assert [item.label for item in at.button] == ["历史记录", "搜索公司"]
     assert len(at.radio) == 0
-    assert len(at.selectbox) == 0
+    assert [item.label for item in at.selectbox] == ["分析模型", "思考程度"]
     assert not at.get("file_uploader")
     # Searching a unique company enters the full workbench directly.
     at.text_input[0].set_value("600123")
-    at.button[0].click().run()
+    next(b for b in at.button if b.label == "搜索公司").click().run()
     assert not at.exception and not at.error
     assert at.session_state["workflow-entered"] is True
     assert at.radio(key="workflow-mode").options == ["财报分析", "研报分析", "综合分析"]

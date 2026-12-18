@@ -517,7 +517,7 @@ def _analysis_preferences(store, key):
     start = left.date_input("材料发布日期从", value=date.fromisoformat(draft.get("material_start") or default_start.isoformat()),
                            key=key + "-material-start")
     end = right.date_input("材料发布日期至", value=default_end, key=key + "-material-end")
-    st.caption("按材料的发布日期筛选；报表所属会计期间在资料表中单独显示。选定多份资料后，系统自动组织可以比较的期间与经营联系，不把全年金额和季度金额直接混算。")
+    st.caption("按公开日期筛选，报告期另列。不同模式分别记住上次选材和日期范围。")
     preferences = {"material_start": start.isoformat(), "material_end": end.isoformat(), "cutoff": end.isoformat()}
     store.save(key, **preferences)
     for issue in _material_range_issues(preferences, end):
@@ -531,9 +531,9 @@ def _automatic_materials(archive, company, mode, store, key, cutoff):
 
     draft = store.read(key)
     with st.container(border=True, key=key + "-automatic-materials"):
-        st.markdown("**搜索范围内资料，再选定本次分析材料**")
-        st.caption("财报从巨潮官方披露获取；研报通过东方财富公开渠道寻找全文，区分转载平台与原始券商，分别核验公司、发布机构与日期。摘要不会冒充全文。")
-        st.caption("搜索只展示清单，不下载、不开始分析。请在下方勾选本地或网上资料，最后点击开始；每次最多十四份财报、六份研报。")
+        st.markdown("**巨潮资讯 · 财报公告　／　东方财富 · 券商研报**")
+        st.caption("在所选日期内同时查询财报和研报。目录中的摘要仅供查找，须有可核验原文才可参与分析。")
+        st.caption("搜索只获取候选清单。勾选并开始分析后，才会下载所选原件。")
         identity_ready = _online_company_ready(company, store)
         ready = identity_ready and not _material_range_issues(draft, cutoff)
         if not identity_ready:
@@ -617,7 +617,7 @@ def _uploads(archive, company, key):
     from .limits import MAX_BATCH_BYTES, MAX_FILE_BYTES, MAX_FILES
     files = st.file_uploader("自主导入财报、研报或其他资料", type=["pdf", "docx", "xlsx", "csv", "txt"],
                              accept_multiple_files=True, key=key + "-upload")
-    st.caption("PDF / DOCX / XLSX / CSV / TXT；DOC、XLS 请先转换。单份 200 MB，每批 1 GB，最多 20 份；PDF 最多 1200 页。")
+    st.caption("支持 PDF、DOCX、XLSX、CSV 和 TXT，每份最多 200 MB。单批最多 20 份、合计 1 GB，PDF 限 1200 页。")
     if not files:
         return
     total = sum(f.size for f in files)
@@ -628,13 +628,13 @@ def _uploads(archive, company, key):
         return
     entries = []
     with st.form(key + "-upload-metadata"):
-        st.caption("逐份填写资料类型和公开日期。日期依据将随原件保留；填入日期不会自动成为已核实披露日。")
+        st.caption("请先保存原件再切换模式。研报须将发布机构改填为券商，上传日期与原文公开日请分别核对。")
         for number, file in enumerate(files):
             st.markdown("**" + file.name + "**")
             left, right = st.columns(2)
             kind = left.selectbox("资料类型", ["财报／公告／其他证据", "券商研报"], key=f"{key}-kind-{number}-{file.name}")
             published = right.date_input("公开日期", value=date.today(), key=f"{key}-date-{number}-{file.name}")
-            institution = st.text_input("原始发布机构", value=company.get("name", "") if kind != "券商研报" else "",
+            institution = st.text_input("原始发布机构", value=company.get("name", ""), help="上传券商研报时请改填券商名称。",
                                         key=f"{key}-issuer-{number}-{file.name}")
             basis = st.text_input("日期依据", placeholder="例如：原文封面日期、官方公告发布日期",
                                   key=f"{key}-basis-{number}-{file.name}")
@@ -644,6 +644,11 @@ def _uploads(archive, company, key):
                 date_note=basis or "用户填入日期，尚未独立核实")})
         submitted = st.form_submit_button("保存原件并排队解析")
     if submitted:
+        for entry in entries:
+            meta = entry["metadata"]
+            if meta.kind == "report" and (not meta.institution.strip() or meta.institution.strip() in _aliases(company)):
+                st.error("请在研报的原始发布机构栏填入券商名称，不能用目标公司代替。")
+                return
         try:
             for file in files:
                 file.seek(0)
@@ -701,7 +706,9 @@ def _online(archive, company, mode, key):
 
     store = DraftStore(archive)
     draft = store.read(key)
-    selection_confirmed = _company_selection_confirmed(company, store)
+    selection_confirmed = _online_company_ready(company, store)
+    if not selection_confirmed:
+        st.caption("请先确认带交易所和股票代码的公司，再使用网上原件。本地上传仍可用。")
     st.caption("上方搜索得到的网上候选会与本地资料一起列在下方；只使用你亲自选定的原文。")
     with st.expander("补充官方或公开渠道原文网址"):
         with st.form(key + "-url-form"):
@@ -754,8 +761,6 @@ def _online(archive, company, mode, key):
                     st.warning(w)
             except Exception as exc:
                 st.error(f"Wind 目录导入未完成：{exc}")
-    for warning in st.session_state.get(key + "-source-warnings", draft.get("source_warnings", [])):
-        st.warning(warning)
 
 
 def _sync_material_polling(jobs, key):
@@ -905,27 +910,17 @@ def _parse_peer_codes_input(raw: str) -> tuple[list[str], list[str]]:
 
 
 def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
-    """Render collapsed optional valuation/peer/AI switches and return (spec_extras, has_invalid_input)."""
+    """Collect the top bar choices and render optional valuation, peer and writing controls."""
     draft = store.read(key)
     extras: dict = {}
     has_invalid = False
-    provider_labels = {
-        "antigravity": "Antigravity CLI（默认 · Gemini 4 Neon High）",
-        "codex": "本地 Codex CLI（gpt-6-astra）",
-    }
-    with st.expander("高级选项（模型后端、历史估值联网、可比同行与 AI 润色）", expanded=False, key=key + "-modern-options"):
-        default_backend = str(draft.get("model_provider") or "antigravity")
-        if default_backend not in provider_labels:
-            default_backend = "antigravity"
-        selected_backend = st.selectbox(
-            "分析模型后端",
-            list(provider_labels),
-            index=list(provider_labels).index(default_backend),
-            format_func=provider_labels.get,
-            key=key + "-model-provider",
-        )
-        store.save(key, model_provider=selected_backend)
-        extras["model_provider"] = selected_backend
+    from .provider import normalize_model_options
+
+    selected = st.session_state.get("wb-model-provider", draft.get("model_provider") or "antigravity")
+    effort = st.session_state.get("wb-reasoning-effort", "auto")
+    extras.update(normalize_model_options({"model_provider": selected, "reasoning_effort": effort}))
+    store.save(key, model_provider=selected, reasoning_effort=effort)
+    with st.expander("高级选项（历史估值联网、可比同行与 AI 撰写）", expanded=False, key=key + "-modern-options"):
         if mode in {"financial", "comprehensive"}:
             fetch_val = st.checkbox(
                 "分析时自动联网获取两年未复权日行情（生成历史估值曲线与收益拆解）",
@@ -961,7 +956,7 @@ def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
 
 def _select_documents(archive, company, mode, store, key, cutoff=None):
     from .material_availability import source_available_dates
-    from .material_selection import declared_period, recommend_document_ids
+    from .material_selection import declared_period, distinct_broker_picks, recommend_document_ids
 
     docs = _material_rows(archive, company)
     available_dates = source_available_dates(archive, docs)
@@ -1058,6 +1053,18 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         if st.button("采用范围内财报" if kind == "disclosure" else "采用研报推荐资料",
                      key=key + "-recommend-" + field, disabled=not recommended):
             st.session_state[widget] = recommended
+        if kind == "report":
+            peers = distinct_broker_picks([
+                {"id": ident, "kind": kind, "institution": by_id[ident]["institution"],
+                 "published_at": by_id[ident]["published_at"]}
+                for ident in options if ident in eligible_ids
+            ])
+            if peers:
+                institutions = "、".join(by_id[ident]["institution"] for ident in peers)
+                st.caption(f"跨机构选材建议 · {institutions}。按最新研报往前 30 天，各取最新一篇。")
+                if st.button(f"改选 {len(peers)} 家机构各一篇", key=key + "-pick-brokers",
+                             help="替换当前研报勾选。选材只依据日期与机构，分析时另核对预测指标、期间和口径。"):
+                    st.session_state[widget] = peers
         values = _material_checklist(label, options, widget=widget, maximum=maximum,
             by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable, recommended=recommended)
         if kind == "disclosure":
@@ -1126,7 +1133,12 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         _evidence_gap_step(archive, company, store, key, by_id, eligible_ids, report_ids, financial_ids, financial_widget)
     modern_extras, modern_invalid = _modern_layer_options(mode, store, key)
     ready = ready and not modern_invalid
-    if st.button("开始" + MODES[mode], type="primary", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
+    if any(by_id[doc_id]["online"] for doc_id in [*financial_ids, *report_ids]) and not _online_company_ready(company, store):
+        st.warning("网上原件需先确认公司代码与交易所。也可取消网上原件，仅使用已上传的资料。")
+        ready = False
+    if ready and st.session_state.get("wb-cli-found") is False:
+        st.warning("本机未检测到所选模型的命令行工具。需要模型的环节可能受阻，可切换顶栏模型或检查安装与登录。")
+    if st.button("开始" + MODES[mode], type="primary", width="stretch", disabled=not ready or not _company_selection_confirmed(company, store), key=key + "-start"):
         store.save(key, recovery_notice=None)
         selected_candidates = {kind: [by_id[identifier]["candidate"] for identifier in identifiers if by_id[identifier]["online"]]
             for kind, identifiers in (("disclosure", financial_ids), ("report", report_ids))}
@@ -1157,8 +1169,10 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
             except Exception as exc:
                 st.error(f"本次任务未能登记：{exc}。可重试同一次请求，尚未启动重复分析。")
         else:
-            request = store.read(key).get("pending_request") or uuid.uuid4().hex
-            store.save(key, pending_request=request)
+            pending = store.read(key)
+            request = pending.get("pending_request") if pending.get("pending_spec") == spec else None
+            request = request or uuid.uuid4().hex
+            store.save(key, pending_request=request, pending_spec=spec)
             try:
                 run_id = archive.submit_analysis({"request_id": request, **spec})
                 store.save(key, selected_run=run_id, progress_kind="analysis", progress_run=run_id,
@@ -1845,6 +1859,84 @@ def _query_results(archive, store, callbacks, reports_only=False):
                     [item for candidate, item in entries if candidate is owner], store=store, derived=derived)
 
 
+def _top_settings(store):
+    """Each browser chooses defaults for new work. Existing jobs retain their own spec."""
+    import os
+
+    from .provider import resolve_antigravity_executable, resolve_codex_executable
+
+    available = {"codex": bool(resolve_codex_executable()),
+                 "antigravity": bool(resolve_antigravity_executable())}
+    labels = {
+        "codex": "Codex · " + (os.getenv("VIEWPOINT_MODEL") or "gpt-6-astra"),
+        "antigravity": "Antigravity · " + (os.getenv("VIEWPOINT_AGY_MODEL")
+            or os.getenv("VIEWPOINT_MODEL") or "gemini-4-neon"),
+    }
+    default = (os.getenv("VIEWPOINT_PROVIDER") or "").strip().lower()
+    if default not in labels:
+        default = "codex" if available["codex"] and not available["antigravity"] else "antigravity"
+    efforts = {"auto": "自动", "low": "低", "medium": "中", "high": "高"}
+    view = st.session_state.get("workflow-view")
+    in_history = view in ("查询结果", "报告下载与打印") and st.session_state.get("workflow-entered")
+    with st.container(key="wb-top"):
+        models, thinking, nav = st.columns([2.2, 1.25, 1], vertical_alignment="bottom")
+        chosen = models.selectbox(
+            "分析模型", list(labels), format_func=labels.get,
+            index=list(labels).index(default), key="wb-model-provider",
+            help="使用本机已登录的命令行工具。更改只影响下一次分析，文件导入复核沿用本机配置。",
+        )
+        thinking.selectbox("思考程度", list(efforts), format_func=efforts.get,
+                           key="wb-reasoning-effort", help="自动沿用任务策略，具体支持档位取决于模型。")
+        if in_history:
+            if nav.button("新建分析", key="workflow-go-新建分析", width="stretch"):
+                st.session_state["workflow-entered"] = False
+                st.session_state["workflow-view"] = "新建分析"
+                st.session_state.pop("landing-candidates", None)
+                store.save("global", view="新建分析")
+                st.rerun()
+        elif nav.button("历史记录", key="workflow-go-查询结果", width="stretch"):
+            st.session_state["workflow-entered"] = True
+            st.session_state["workflow-view"] = "查询结果"
+            store.save("global", view="查询结果")
+            st.rerun()
+    st.session_state["wb-cli-found"] = available[chosen]
+
+
+def _enter_target(store, chosen):
+    # A fresh search always opens material preparation, even after viewing an old result.
+    store.save("global", company=chosen, company_confirmation_required=False,
+               company_search_unresolved=False, confirmed_company_key=company_key(chosen), view="新建分析")
+    st.session_state["workflow-view"] = "新建分析"
+    st.session_state["workflow-entered"] = True
+    st.session_state.pop("workflow-company", None)
+    st.session_state.pop("landing-candidates", None)
+    st.session_state.pop("landing-local", None)
+    st.session_state["wb-prepare-target"] = company_key(chosen)
+    st.rerun()
+
+
+def _share_catalog(store, company, mode, source):
+    """Copy candidate metadata to sibling modes, never their selections or run IDs."""
+    rows = source.get("online_candidates", [])
+    if not rows:
+        return
+    for other in MODES:
+        if other == mode:
+            continue
+        target = scope_key(other, company)
+        draft = store.read(target)
+        merged = {row["id"]: row for row in draft.get("online_candidates", [])}
+        protected = set(draft.get("financial_ids", [])) | set(draft.get("report_ids", []))
+        for row in rows:
+            if row["id"] not in merged or "online:" + row["id"] not in protected:
+                merged[row["id"]] = row
+        changes = {"online_candidates": list(merged.values())}
+        if not any(draft.get(k) for k in ("material_start", "material_end", "cutoff")):
+            changes.update(_material_preferences(source), cutoff=source.get("cutoff"))
+        store.save(target, **changes)
+        st.session_state.pop(target + "-candidates", None)
+
+
 def _landing_company_search(archive, store):
     """Initial minimal entry screen: only Deep Check hero + target company search box."""
     from .company_sources import CompanyDirectory
@@ -1872,13 +1964,16 @@ def _landing_company_search(archive, store):
 
     with st.container(key="wb-landing-search"):
         with st.form("company-search", border=False):
-            query = st.text_input(
-                "搜索目标公司",
-                placeholder="输入 A 股公司全称、简称或股票代码",
+            field, action = st.columns([4, 1], vertical_alignment="bottom")
+            query = field.text_input(
+                "搜索目标公司", placeholder="输入公司全称、简称或 A 股代码",
                 value=st.session_state.get("landing-query", ""),
             )
-            search = st.form_submit_button("搜索公司", type="primary")
+            with action:
+                search = st.form_submit_button("搜索公司", type="primary", width="stretch")
         if search:
+            st.session_state.pop("landing-candidates", None)
+            st.session_state.pop("landing-local", None)
             cleaned = query.strip()
             st.session_state["landing-query"] = cleaned
             if not cleaned:
@@ -1898,22 +1993,8 @@ def _landing_company_search(archive, store):
             if not found:
                 found = _local_matches(cleaned)
             if len(found) == 1:
-                chosen = found[0]
-                store.save(
-                    "global",
-                    query=cleaned,
-                    company_candidates=found,
-                    company=chosen,
-                    company_confirmation_required=False,
-                    company_search_unresolved=False,
-                    confirmed_company_key=company_key(chosen),
-                    view="新建分析",
-                )
-                st.session_state["workflow-view"] = "新建分析"
-                st.session_state["workflow-entered"] = True
-                st.session_state.pop("workflow-company", None)
-                st.session_state.pop("landing-candidates", None)
-                st.rerun()
+                store.save("global", query=cleaned, company_candidates=found)
+                _enter_target(store, found[0])
             elif len(found) > 1:
                 store.save(
                     "global",
@@ -1928,7 +2009,15 @@ def _landing_company_search(archive, store):
             else:
                 store.save("global", query=cleaned, company_search_unresolved=True)
                 st.session_state.pop("landing-candidates", None)
-                st.info("没有找到匹配的 A 股公司，请检查公司名称或股票代码后重试。")
+                st.info("目录没有匹配项。可更正后重新搜索，或使用公司名称建立仅供上传的本地项目。")
+                if not cleaned.isdigit() and len(cleaned) <= 80:
+                    st.session_state["landing-local"] = cleaned
+
+        local = st.session_state.get("landing-local")
+        if local and st.button(f"以「{local}」继续本地上传", key="landing-local-entry"):
+            chosen = {"name": local, "short_name": local, "code": "", "exchange": "", "verified": False}
+            store.save("global", company_candidates=[chosen])
+            _enter_target(store, chosen)
 
         candidates = st.session_state.get("landing-candidates") or []
         if candidates:
@@ -1943,20 +2032,7 @@ def _landing_company_search(archive, store):
                 key="landing-company-select",
             )
             if st.button("进入工作台", type="primary", key="landing-enter-company"):
-                chosen = choices[selected]
-                store.save(
-                    "global",
-                    company=chosen,
-                    company_confirmation_required=False,
-                    company_search_unresolved=False,
-                    confirmed_company_key=selected,
-                    view="新建分析",
-                )
-                st.session_state["workflow-view"] = "新建分析"
-                st.session_state["workflow-entered"] = True
-                st.session_state.pop("workflow-company", None)
-                st.session_state.pop("landing-candidates", None)
-                st.rerun()
+                _enter_target(store, choices[selected])
 
 
 def workflow_page(archive, callbacks):
@@ -1987,66 +2063,102 @@ def workflow_page(archive, callbacks):
             store.save(key, selected_run=pending, panel="结果与复核")
         for suffix in ("-panel", "-selected-run"):
             st.session_state.pop(key + suffix, None)
-    if not st.session_state.get("workflow-entered"):
-        _landing_company_search(archive, store)
-        return
+    from .workbench_style import render_hero, render_steps
+
     global_draft = store.read("global")
     views = ("新建分析", "查询结果", "报告下载与打印")
     if st.session_state.get("workflow-view") not in views:
-        st.session_state["workflow-view"] = global_draft.get("view") if global_draft.get("view") in views else views[0]
-    with st.container(key="wb-browser-nav"):
-        for column, view_name in zip(st.columns(3), views, strict=True):
-            if column.button(view_name, key="workflow-go-" + view_name, type="primary" if st.session_state["workflow-view"] == view_name else "secondary", width="stretch"):
-                st.session_state["workflow-view"] = view_name
-                store.save("global", view=view_name)
-                if view_name == "新建分析" and global_draft.get("company"):
-                    active_key = scope_key(global_draft.get("mode", "financial"), global_draft["company"])
-                    store.save(active_key, panel="新建分析")
-                    st.session_state.pop(active_key + "-panel", None)
-                st.rerun()
+        restored = global_draft.get("view")
+        st.session_state["workflow-view"] = restored if restored in views else views[0]
+    _top_settings(store)
+    if not st.session_state.get("workflow-entered"):
+        render_hero()
+        _landing_company_search(archive, store)
+        return
     view = st.session_state["workflow-view"]
     if view != "新建分析":
+        label = "报告下载与打印" if view == "查询结果" else "查询结果"
+        if st.button(label, key="workflow-go-" + label):
+            st.session_state["workflow-view"] = label
+            store.save("global", view=label)
+            st.rerun()
+        with st.expander("版本与反馈"):
+            project = "https://github.com/50pac/viewpoint-research-workbench"
+            st.caption("本地课程版 · 公司优先选材、跨机构比较、任务级模型选择。上游主分支可能与本地版本不同。")
+            st.markdown(f"[提交反馈]({project}/issues/new)　·　[查看上游更新]({project}/commits/main/)"
+                        f"　·　[下载上游源码]({project}/archive/refs/heads/main.zip)")
+            st.caption("提交前请删除账号、授权资料和本地路径。下载后解压到新目录，保留原资料与数据库。")
         interval = "3s" if st.session_state.get("result-query-polling", False) else None
         st.fragment(run_every=interval)(_query_results)(archive, store, callbacks, view == "报告下载与打印")
         return
     if st.session_state.get("workflow-mode") not in MODES:
-        st.session_state["workflow-mode"] = global_draft.get("mode", "financial")
-    mode = st.radio("分析模式", list(MODES), format_func=MODES.get, horizontal=True, key="workflow-mode")
+        initial = global_draft.get("mode")
+        st.session_state["workflow-mode"] = initial if initial in MODES else "financial"
+    mode = st.session_state["workflow-mode"]
     store.save("global", mode=mode)
-    company = _company_picker(archive, store)
+    with st.expander("搜索或更换目标公司", expanded=not global_draft.get("company")):
+        company = _company_picker(archive, store)
     if not company:
         return
     key = scope_key(mode, company)
+    if st.session_state.pop("wb-prepare-target", None) == company_key(company):
+        store.save(key, panel="新建分析")
+        st.session_state.pop(key + "-panel", None)
     draft = store.read(key)
     if key + "-panel" not in st.session_state:
         st.session_state[key + "-panel"] = draft.get("panel", "新建分析")
-    panel = st.radio(MODES[mode], ["新建分析", "结果与复核"], horizontal=True, key=key + "-panel")
+    title, switch = st.columns([1.65, 1], vertical_alignment="center")
+    title.subheader(_company_label(company))
+    if not _company_selection_confirmed(company, store):
+        st.warning("请展开上方的公司搜索，确认要分析的目标公司。")
+    panel = switch.radio(MODES[mode], ["新建分析", "结果与复核"], horizontal=True, key=key + "-panel",
+                         label_visibility="collapsed")
     store.save(key, panel=panel)
     if panel == "结果与复核":
-        from .workbench_style import render_steps
         render_steps(3)
+        st.radio("分析模式", list(MODES), format_func=MODES.get, horizontal=True, key="workflow-mode")
         interval = "3s" if st.session_state.get(key + "-polling", False) else None
         st.fragment(run_every=interval)(_result_panel)(archive, company, mode, store, key, callbacks)
         return
-    from .workbench_style import render_steps
     has_task = bool(draft.get("progress_kind") or draft.get("selected_run") or draft.get("selected_online_job"))
-    render_steps(2 if has_task else 1)
-    with st.container(border=True, key=key + "-current-analysis"):
-        st.html('<div id="wb-current-analysis-progress" tabindex="-1" aria-label="本次分析进度" style="scroll-margin-top:64px"></div>')
-        st.subheader("3 · 本次分析进度")
-        interval = "3s" if st.session_state.get(key + "-progress-polling", False) else None
-        st.fragment(run_every=interval)(_current_analysis_progress)(archive, company, mode, store, key)
-    _focus_current_progress(key)
-    st.subheader("资料准备")
-    st.caption("上传资料与网上原文共用资料库；每次分析只使用本次选定的材料与版本。")
+    render_steps(2 if has_task or draft.get("online_candidates") else 1)
+    if has_task:
+        with st.container(border=True, key=key + "-current-analysis"):
+            st.html('<div id="wb-current-analysis-progress" tabindex="-1" aria-label="本次分析进度" style="scroll-margin-top:64px"></div>')
+            st.subheader("3 · 本次分析进度")
+            interval = "3s" if st.session_state.get(key + "-progress-polling", False) else None
+            st.fragment(run_every=interval)(_current_analysis_progress)(archive, company, mode, store, key)
+        _focus_current_progress(key)
+    st.subheader("1 · 准备资料")
     cutoff = _analysis_preferences(store, key)
-    _automatic_materials(archive, company, mode, store, key, cutoff)
-    upload_tab, online_tab = st.tabs(["自主上传", "联网找资料"])
-    with upload_tab:
-        _uploads(archive, company, key)
+    online_tab, upload_tab, extra_tab = st.tabs(["联网搜索", "上传 PDF 或其他文件", "补充原文与 Wind 目录"])
     with online_tab:
-        _online(archive, company, mode, key)
+        _automatic_materials(archive, company, "comprehensive", store, key, cutoff)
+    with upload_tab:
+        _uploads(archive, company, scope_key("uploads", company))
+    with extra_tab:
+        _online(archive, company, "comprehensive", key)
+    current = store.read(key)
+    for warning in current.get("source_warnings", []):
+        st.warning(warning)
+    previous = {row["id"]: row for row in draft.get("online_candidates", [])}
+    added = [row for row in current.get("online_candidates", []) if row != previous.get(row["id"])]
+    if added:
+        _share_catalog(store, company, mode, {**current, "online_candidates": added})
     interval = "3s" if st.session_state.get(key + "-material-polling", False) else None
     st.fragment(run_every=interval)(_queue)(archive, company, key)
-    st.subheader("选定资料并开始分析")
+    st.subheader("2 · 选择分析模式与原件")
+    def prepare_mode():
+        target_key = scope_key(st.session_state["workflow-mode"], company)
+        store.save(target_key, panel="新建分析")
+        st.session_state.pop(target_key + "-panel", None)
+
+    with st.container(key="wb-mode"):
+        st.radio("分析模式", list(MODES), format_func=MODES.get, horizontal=True, key="workflow-mode",
+                 label_visibility="collapsed", on_change=prepare_mode)
+        st.caption({
+            "financial": "按报告期核对财务指标、现金流和附注。最多选 14 份财报。",
+            "research": "选 1 至 6 份研报，追踪同一机构的修订，或比较不同机构的判断。",
+            "comprehensive": "同时选择财报和研报，逐条核对机构判断与当时已披露的事实。",
+        }[mode])
     _select_documents(archive, company, mode, store, key, cutoff=cutoff)

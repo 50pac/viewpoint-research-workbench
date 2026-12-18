@@ -4,6 +4,7 @@ from __future__ import annotations
 import streamlit as st
 
 from .evidence_display import format_evidence, format_period
+from .research_notes import visible_research_notes
 from .result_editorial import build_result_editorial, financial_binding_quality, natural_text
 
 
@@ -289,19 +290,28 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
         or lookback.peer_divergences
         or lookback.shared_risk_factors
     ):
+        if lookback.generation_mode == "ai_synthesized":
+            st.caption("AI 研究判断 · 对照编号可查原文，因果解释需人工复核")
         st.info(lookback.headline)
+        notes = visible_research_notes(
+            lookback.model_dump(include={"dimension_notes", "divergence_note"}), min(6, len(lookback.verification_pairs))
+        )
+        if notes:
+            st.markdown("**关键判断与待核问题**")
+            for note in notes:
+                st.text(note)
         if lookback.dimension_summaries:
             badges = "  ·  ".join(
                 f"**{d.dimension_label}**：{d.overall_status_label}（{d.total_claims}条）"
                 for d in lookback.dimension_summaries
             )
             st.markdown(badges)
-        for pair in lookback.verification_pairs[:6]:
+        for index, pair in enumerate(lookback.verification_pairs[:6], 1):
             with st.container(border=True):
                 left_col, right_col = st.columns(2)
                 claim = pair.left_claim
                 with left_col:
-                    st.markdown(f"**当时研报原话 · {claim.institution} · {claim.published_at or '日期未明'}**")
+                    st.markdown(f"**[E{index}] 研报 · {claim.institution} · {claim.published_at or '日期未明'}**")
                     st.caption(f"{pair.dimension_label} · 目标期：{format_period(claim.target_period) if claim.target_period else '待明确'} · {claim.metric}")
                     st.write(claim.statement)
                     if claim.quote_text and claim.quote_text != claim.statement:
@@ -317,7 +327,7 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
                         if rd.evidence_labels:
                             st.caption("证据：" + " · ".join(rd.evidence_labels))
                     else:
-                        st.caption("目标期后续披露尚未齐备")
+                        st.caption("本项暂无可比的后续披露")
                     st.write(pair.verdict_detail)
                     if pair.needs_revision and pair.revision_reason:
                         st.warning(f"需修正提示：{pair.revision_reason}")
@@ -333,8 +343,14 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
                     st.write(f"- **{ce.target_period} · {ce.metric}**：{ce.summary}")
         if lookback.peer_divergences:
             with st.expander(f"多机构预期共识与分歧（{len(lookback.peer_divergences)}组）", key=f"{key}-lookback-peers"):
+                st.caption("每家取同口径最新判断。金额以较低正值为基数，极差超过 8% 标为分歧。"
+                           "增速与利润率按 2 个百分点区分。阈值只描述所选样本。")
                 for div in lookback.peer_divergences:
                     st.write(f"- **{div.metric}（{div.target_period}）**：{div.summary}")
+        if lookback.limitations:
+            with st.expander("样本限制与待核事项", key=f"{key}-lookback-limits"):
+                for note in lookback.limitations:
+                    st.text(note)
         if lookback.shared_risk_factors:
             with st.expander(f"机构提示的核心风险清单（{len(lookback.shared_risk_factors)}条）", key=f"{key}-lookback-risks"):
                 for risk in lookback.shared_risk_factors:

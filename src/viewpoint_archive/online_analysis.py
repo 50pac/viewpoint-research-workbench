@@ -56,6 +56,13 @@ def _mapping(value):
     return asdict(value) if is_dataclass(value) else dict(value)
 
 
+def _expected_meta_kind(candidate: Candidate) -> str:
+    """Map candidate kind to the underlying DocumentMeta literal ('disclosure' or 'report')."""
+    if candidate.kind == "supporting":
+        return "report" if candidate.id.startswith("eastmoney-ind:") else "disclosure"
+    return candidate.kind
+
+
 def _confirmed_publication(spec, candidate, printed_date):
     """A confirmed authorship date never advances proven source availability.
 
@@ -616,14 +623,19 @@ class OnlineAnalysisManager:
         matching hash permits reconciling already downloaded originals on retry.
         Neither a title alone nor a same-period report is evidence of identity.
         """
-        role = "financial_document_ids" if candidate.kind == "disclosure" else "report_document_ids"
+        role = (
+            "financial_document_ids"
+            if candidate.kind == "disclosure"
+            else ("supporting_document_ids" if candidate.kind == "supporting" else "report_document_ids")
+        )
+        expected_kind = _expected_meta_kind(candidate)
         for row in job.get("selected_local_materials", []):
             matched = (row["sha256"] == digest) if digest else (
                 bool(candidate.source_url) and row.get("source_url") == candidate.source_url)
             if not matched:
                 continue
             local_period = tuple(row["period"]) if row.get("period") else None
-            if (row.get("role") != role or row["kind"] != candidate.kind
+            if (row.get("role") != role or row["kind"] != expected_kind
                     or row.get("company") not in {job["spec"]["company"]["name"], job["spec"]["company"]["short_name"]}
                     or row["published_at"] != candidate.published_at and not allow_date_mismatch
                     or re.sub(r"\s+", "", row.get("institution", "")) != re.sub(r"\s+", "", candidate.institution)
@@ -719,7 +731,7 @@ class OnlineAnalysisManager:
                     bytes=source_path.stat().st_size, message="原件已保存，正在核验公司和公开日期")
                 self._save(job)
                 aliases = {job["spec"]["company"]["name"], job["spec"]["company"]["short_name"]}
-                if metadata.company not in aliases or metadata.kind != candidate.kind:
+                if metadata.company not in aliases or metadata.kind != _expected_meta_kind(candidate):
                     raise ValueError("下载原文的公司或资料类型与所选目标不一致")
                 if metadata.published_at is None or metadata.date_conflict:
                     raise ValueError("原文发布日期缺失或与目录冲突，未进入分析")

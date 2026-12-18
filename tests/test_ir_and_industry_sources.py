@@ -166,3 +166,114 @@ def test_verify_local_material_maps_supporting_kind_to_valid_document_meta(tmp_p
     )
     ind_mat = verify_local_material(ind_cand, ind_pdf, expected_sha256=hash_file(ind_pdf))
     assert ind_mat.metadata.kind == "report"
+
+
+def test_online_analysis_collect_supporting_end_to_end(tmp_path: Path):
+    """End-to-end _collect('supporting', ...) must accept both CNINFO IR and Eastmoney industry PDFs."""
+    import time
+
+    from reportlab.pdfgen import canvas
+
+    from viewpoint_archive.archive import RunArchive
+    from viewpoint_archive.company_sources import hash_file, verify_local_material
+    from viewpoint_archive.materials import MaterialLibrary
+    from viewpoint_archive.online_analysis import OnlineAnalysisManager
+
+    archive = RunArchive(tmp_path / "archive")
+    library = MaterialLibrary(archive)
+    ir_pdf = tmp_path / "ir.pdf"
+    c1 = canvas.Canvas(str(ir_pdf))
+    c1.drawString(72, 750, "002407 Investor Relations Q&A 2026-06-25")
+    c1.save()
+
+    ind_pdf = tmp_path / "ind.pdf"
+    c2 = canvas.Canvas(str(ind_pdf))
+    c2.drawString(72, 750, "Basic Chemical Industry Weekly Report 2026-09-01")
+    c2.save()
+
+    ir_cand = Candidate(
+        id="cninfo-ir:1225390675",
+        kind="supporting",
+        company_id="深交所:002407",
+        company_name="多氟多新材料股份有限公司",
+        short_name="多氟多",
+        exchange="深交所",
+        code="002407",
+        title="2026年6月25日投资者关系活动记录表",
+        institution="多氟多新材料股份有限公司",
+        published_at="2026-06-26",
+        period="机构调研纪要",
+        source_name="巨潮资讯 · 投资者关系活动记录表",
+        source_url="https://static.cninfo.com.cn/finalpage/2026-06-26/1225390675.PDF",
+        download_url="https://static.cninfo.com.cn/finalpage/2026-06-26/1225390675.PDF",
+        date_basis="巨潮官方披露日期",
+        verification="官方巨潮机构调研原件",
+        fulltext_available=True,
+    )
+    ind_cand = Candidate(
+        id="eastmoney-ind:AP20260901001",
+        kind="supporting",
+        company_id="深交所:002407",
+        company_name="多氟多新材料股份有限公司",
+        short_name="多氟多",
+        exchange="深交所",
+        code="002407",
+        title="〔行业研报〕基础化工行业周报",
+        institution="华泰证券",
+        published_at="2026-09-01",
+        period="行业研报",
+        source_name="东方财富 · 行业研报",
+        source_url="https://data.eastmoney.com/report/zw_industry.jshtml?encodeUrl=abc",
+        download_url="https://pdf.dfcfw.com/pdf/H3_AP20260901001_1.pdf",
+        date_basis="东方财富行业研报发布日期",
+        verification="东方财富行业研报 PDF 原件",
+        fulltext_available=True,
+    )
+    pdf_map = {ir_cand.id: ir_pdf, ind_cand.id: ind_pdf}
+
+    def fake_downloader(cand, out_dir, **kwargs):
+        import shutil
+
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / pdf_map[cand.id].name
+        shutil.copy2(pdf_map[cand.id], dest)
+        return verify_local_material(cand, dest, expected_sha256=hash_file(dest))
+
+    svc = OnlineAnalysisManager(archive, library, downloader=fake_downloader)
+    try:
+        job = {
+            "id": "test-sup-job",
+            "attempt": 1,
+            "spec": {
+                "company": {
+                    "code": "002407",
+                    "exchange": "深交所",
+                    "name": "多氟多新材料股份有限公司",
+                    "short_name": "多氟多",
+                },
+                "financial_start": "2025-12-12",
+                "report_start": "2025-12-12",
+                "end_date": "2026-12-17",
+                "financial_comparison_type": "range_analysis",
+                "selected_candidates": {
+                    "disclosure": [],
+                    "report": [],
+                    "supporting": [asdict(ir_cand), asdict(ind_cand)],
+                },
+            },
+            "candidates": {},
+            "materials": [],
+            "events": [],
+            "gaps": [],
+            "warnings": [],
+            "selected_bytes": 0,
+        }
+        svc._save = lambda j: None  # type: ignore[method-assign]
+        svc._cancelled = lambda jid: False  # type: ignore[method-assign]
+        selected = svc._collect(job, "supporting", 2, time.monotonic() + 30)
+        assert len(selected) == 2
+        assert len(job["selection_plans"]["supporting"]["document_ids"]) == 2
+    finally:
+        svc.close()
+        library.close()

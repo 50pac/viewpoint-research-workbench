@@ -122,6 +122,32 @@ class NavigationTests(TestCase):
         self.assertIn("搜索公司", self.events)
         self.assertNotIn("workflow-mode", self.events)
 
+    def test_fresh_company_search_clears_stale_process_cache(self):
+        # Seed stale process & candidate cache across modes for the company.
+        for mode_name in ("financial", "research", "comprehensive"):
+            k = scope_key(mode_name, ISSUER)
+            self.store.save(
+                k,
+                panel="结果与复核",
+                progress_kind="online",
+                progress_run="old-run-123",
+                selected_run="old-run-123",
+                selected_online_job="old-job-456",
+                auto_open_online_job="old-job-456",
+                online_candidates=[asdict(FILING)],
+                financial_ids=["old-doc-1"],
+            )
+        self.enter()
+        for mode_name in ("financial", "research", "comprehensive"):
+            saved = self.store.read(scope_key(mode_name, ISSUER))
+            self.assertEqual(saved["panel"], "新建分析")
+            self.assertIsNone(saved["progress_kind"])
+            self.assertIsNone(saved["progress_run"])
+            self.assertIsNone(saved["selected_run"])
+            self.assertIsNone(saved["selected_online_job"])
+            self.assertEqual(saved["online_candidates"], [])
+            self.assertEqual(saved["financial_ids"], [])
+
     def test_restored_download_view_has_distinct_top_and_subnavigation_keys(self):
         self.store.save("global", view="报告下载与打印")
         self.state["workflow-entered"] = True

@@ -1903,9 +1903,39 @@ def _top_settings(store):
 
 
 def _enter_target(store, chosen):
-    # A fresh search always opens material preparation, even after viewing an old result.
+    # A fresh search from the landing screen clears stale process/cache state
+    # for this company while keeping all finished runs and PDFs in History.
     store.save("global", company=chosen, company_confirmation_required=False,
                company_search_unresolved=False, confirmed_company_key=company_key(chosen), view="新建分析")
+    for mode_name in MODES:
+        mode_key = scope_key(mode_name, chosen)
+        store.save(
+            mode_key,
+            panel="新建分析",
+            progress_kind=None,
+            progress_run=None,
+            selected_online_job=None,
+            selected_run=None,
+            auto_open_online_job=None,
+            recovery_notice=None,
+            source_warnings=[],
+            online_candidates=[],
+            financial_ids=[],
+            report_ids=[],
+            supporting_ids=[],
+        )
+        for suffix in (
+            "-panel",
+            "-selected-run",
+            "-online-job",
+            "-candidates",
+            "-financial_ids",
+            "-report_ids",
+            "-supporting_ids",
+            "-progress-polling",
+            "-polling",
+        ):
+            st.session_state.pop(mode_key + suffix, None)
     st.session_state["workflow-view"] = "新建分析"
     st.session_state["workflow-entered"] = True
     st.session_state.pop("workflow-company", None)

@@ -6,7 +6,7 @@ import streamlit as st
 from .report_exports import FORMATS, content_digest, export_report, export_report_html, report_filename
 from .report_presentation import REPORT_TEMPLATE_VERSION
 
-_CACHE_KEY = "_report_center_files_v5"
+_CACHE_KEY = "_report_center_files_v6"
 _CACHE_MAX_BYTES = 24 * 1024 * 1024
 _CACHE_MAX_ITEMS = 4
 
@@ -26,7 +26,7 @@ def _live_valuation_dict(snapshot) -> dict | None:
 
 def _with_live_valuation(snapshot):
     live = _live_valuation_dict(snapshot)
-    if not live:
+    if not live or live.get("calculation_version") != "pit-v2":
         return snapshot
     merged = dict(snapshot)
     merged["valuation_context"] = live
@@ -59,16 +59,13 @@ def _remember(cache, key, record, *, max_bytes=_CACHE_MAX_BYTES, max_items=_CACH
 
 def render_report_center(archive, snapshot, *, key_prefix):
     st.subheader("完整深度研究报告 · PDF 导出与打印")
-    st.caption(
-        "完整深度研究报告整合：执行摘要、两年经营与财务复盘（三层证据分离）、两年历史估值曲线与同行对标、"
-        "情景与敏感性矩阵、多机构观点验证及完整原件证据附录。"
-    )
+    st.caption("精炼版按现有资料展示单季变化、估值依据和可核验的机构预测。详细分类与长原文保留在审计底稿。")
     if snapshot.get("status") not in {"complete", "completed"}:
         st.warning("本次分析尚未完整完成，下载及打印的是已保存的阶段结果，未完成事项会一并标明。")
     base_identity = f"{key_prefix}-{snapshot['id']}-v{snapshot.get('result_version', 1)}-{REPORT_TEMPLATE_VERSION}"
     cache = st.session_state.get(_CACHE_KEY, {})
 
-    # Primary one-click Buy-Side Deep Research PDF bar (concise 10-20 page format, includes live valuation overlay)
+    # Primary one-click Buy-Side Deep Research PDF bar (uses the same valuation as the preview)
     deep_pdf_requested = st.button(
         "一键生成完整深度研究报告 PDF（买方精炼版 · 含经营复盘、估值图表与机构验证）",
         key=base_identity + "-deep-pdf-generate",
@@ -87,7 +84,7 @@ def render_report_center(archive, snapshot, *, key_prefix):
                 "完整审计底稿版（全部附注与长原文）",
             ],
             key=base_identity + "-profile",
-            help="上方一键按钮固定输出 10-20 页买方精炼深度研究 PDF；如需查看全量 400+ 项附注和完整原文附录，可切换至“完整审计底稿版”。",
+            help="一键导出买方精炼 PDF，篇幅随证据调整。打印预览与 PDF 使用相同的数据表，历史走势图可在 PDF 查看。",
         )
     profile = (
         "deep" if profile_label.startswith("深度研究版")
@@ -104,12 +101,12 @@ def render_report_center(archive, snapshot, *, key_prefix):
     # full financial snapshot here used to block each of those switches.
     # Cached files still require a fresh content digest before being offered;
     # task ID/version alone is never accepted as proof of unchanged content.
-    suffixes = ("-" + profile + "-generated-" + extension, "-" + profile + "-print-preview", "-full-generated-pdf")
+    suffixes = ("-" + profile + "-generated-" + extension, "-" + profile + "-print-preview", "-oneclick-generated-pdf")
     has_candidate = any(key.startswith(base_identity + "-") and key.endswith(suffixes) for key in cache)
     digest = _snapshot_digest(snapshot) if deep_pdf_requested or requested or print_requested or has_candidate else None
     identity = base_identity + "-" + (digest or "unprepared") + "-" + profile
     cache_key = identity + "-generated-" + extension
-    deep_pdf_key = base_identity + "-" + (digest or "unprepared") + "-full-generated-pdf"
+    deep_pdf_key = base_identity + "-" + (digest or "unprepared") + "-oneclick-generated-pdf"
     print_key = identity + "-print-preview"
     prepared = cache.get(cache_key)
     deep_pdf_prepared = cache.get(deep_pdf_key)

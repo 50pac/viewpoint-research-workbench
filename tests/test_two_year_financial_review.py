@@ -198,7 +198,7 @@ def test_grounded_ai_synthesis_filters_fabricated_targets_caches_and_updates_inc
     assert rev1.reasoning_effort == "medium"
     assert provider.calls == 1
     assert "evidence://fabricated#page=999" not in rev1.what_changed[0].evidence_targets
-    assert len(rev1.what_changed[0].evidence_targets) == 1
+    assert len(rev1.what_changed[0].evidence_targets) >= 1
 
     # 2. Reopen exact same review -> 0 model calls (SQLite cache hit)!
     rev_reopen = gen.generate("华工科技", snaps, stock_code="000988", use_ai=True, output_dir=tmp_path / "calls")

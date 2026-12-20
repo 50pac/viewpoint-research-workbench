@@ -178,6 +178,9 @@ class PointInTimeFinancialRecord(Record):
 
     period: str = Field(min_length=4)
     published_at: str = Field(min_length=10, max_length=10)
+    # A prior-year comparative column only becomes visible with the document
+    # containing it. It is not a new disclosure of the older period.
+    comparison_only: bool = False
     document_id: str = ""
     source_sha256: str = ""
     revenue_cny: Decimal | None = None
@@ -205,6 +208,8 @@ class ValuationHistoryPoint(Record):
     ttm_revenue_cny: Decimal | None = None
     ttm_parent_profit_cny: Decimal | None = None
     ttm_ex_profit_cny: Decimal | None = None
+    ttm_fcf_cny: Decimal | None = None
+    net_debt_cny: Decimal | None = None
     equity_cny: Decimal | None = None
     pe_ttm: Decimal | None = None
     pe_ex_ttm: Decimal | None = None
@@ -233,11 +238,13 @@ class FilingDisclosureMarker(Record):
 
 
 class MultipleDistributionStats(Record):
-    """Two-year distribution & percentile rank for one valuation multiple."""
+    """Distribution over the valid observations for this particular multiple."""
 
     metric: MultipleMetric
     metric_label: str
     sample_days: int = Field(ge=0)
+    sample_start: str = ""
+    sample_end: str = ""
     latest: Decimal | None = None
     min_val: Decimal | None = None
     p25: Decimal | None = None
@@ -349,6 +356,8 @@ class ValuationContextReport(Record):
     """Top-level Step 7 valuation context output (persisted in snapshot & exported)."""
 
     schema_version: Literal["valuation-context-v1"] = "valuation-context-v1"
+    # Leave legacy values distinguishable after deserialisation.
+    calculation_version: str = ""
     outline_id: str = "valuation_context"
     outline_prompt_version: str
     company: str
@@ -391,56 +400,62 @@ def _pit_ttm_flow(
 ) -> tuple[Decimal | None, str]:
     """Compute strict point-in-time TTM flow metric from filings already disclosed.
 
-    Rule:
-    - Latest visible FY -> exact FY amount.
-    - Latest visible interim (Y Q1/H1/Q3) -> Cum(Y_sub) + FY(Y-1) - Cum((Y-1)_sub)
-      when all three are strictly visible; else falls back to visible FY(Y-1) without
-      extrapolating/annualizing interim figures.
+    Anchor all fields to the latest visible filing, including fields that
+    filing lacks. This prevents mixing TTM CFO with an old annual capex.
     """
-    by_period: dict[str, PointInTimeFinancialRecord] = {}
-    for rec in visible:
-        if getattr(rec, field, None) is not None:
-            by_period[rec.period] = rec
-    if not by_period:
+    filings = [f for f in visible if not f.comparison_only]
+    if not filings:
         return None, ""
-
-    ordered = sorted(by_period.values(), key=lambda r: _period_sort_key(r.period))
-    latest = ordered[-1]
-    m = _PERIOD_RE.fullmatch(latest.period)
+    period = max((f.period for f in filings), key=_period_sort_key)
+    m = _PERIOD_RE.fullmatch(period)
     if not m:
         return None, ""
     year, sub = int(m.group(1)), m.group(2)
-    latest_val: Decimal = getattr(latest, field)
+    required = [period] if sub == "FY" else [period, f"{year - 1}FY", f"{year - 1}{sub}"]
+    amounts: dict[str, Decimal] = {}
+    # Records are ordered by disclosure date. Later filings may correct a
+    # value, but a comparative column can only supply a missing prior amount.
+    for rec in visible:
+        if rec.period not in required:
+            continue
+        value = getattr(rec, field, None)
+        if value is None:
+            continue
+        if field == "capex_cny":
+            value = abs(value)  # Cash spent can be reported with either sign.
+        if rec.comparison_only:
+            if rec.period != period:
+                amounts.setdefault(rec.period, value)
+        else:
+            amounts[rec.period] = value
+    missing = [key for key in required if key not in amounts]
+    if missing:
+        return None, f"{period} TTM 缺{'、'.join(missing)}同口径数据"
     if sub == "FY":
-        return latest_val, f"{latest.period}年报"
-
-    prior_fy_key = f"{year - 1}FY"
-    prior_sub_key = f"{year - 1}{sub}"
-    if prior_fy_key in by_period and prior_sub_key in by_period:
-        fy_val: Decimal = getattr(by_period[prior_fy_key], field)
-        sub_val: Decimal = getattr(by_period[prior_sub_key], field)
-        return latest_val + fy_val - sub_val, f"TTM({latest.period}+{prior_fy_key}-{prior_sub_key})"
-    if prior_fy_key in by_period:
-        fy_val = getattr(by_period[prior_fy_key], field)
-        return fy_val, f"{prior_fy_key}年报（缺{prior_sub_key}同口径）"
-    return None, ""
+        return amounts[period], f"{period}年报"
+    _, fy, prior = required
+    amount = amounts[period] + amounts[fy] - amounts[prior]
+    if field == "capex_cny" and amount < 0:
+        return None, f"{period} TTM 资本开支勾稽异常"
+    return amount, f"TTM({period}+{fy}-{prior})"
 
 
 def _pit_latest_stock(
     visible: Sequence[PointInTimeFinancialRecord],
     field: str,
     *,
-    max_year_gap: int | None = None,
+    allow_prior_period: bool = False,
 ) -> Decimal | None:
-    ordered = sorted(visible, key=lambda r: _period_sort_key(r.period), reverse=True)
+    ordered = sorted(
+        (r for r in visible if not r.comparison_only),
+        key=lambda r: (_period_sort_key(r.period), r.published_at),
+        reverse=True,
+    )
     if not ordered:
         return None
-    latest_year = _period_sort_key(ordered[0].period)[0]
     for rec in ordered:
-        if max_year_gap is not None:
-            rec_year = _period_sort_key(rec.period)[0]
-            if latest_year > 0 and rec_year > 0 and (latest_year - rec_year) > max_year_gap:
-                break
+        if not allow_prior_period and rec.period != ordered[0].period:
+            break
         val = getattr(rec, field, None)
         if val is not None:
             return val
@@ -462,10 +477,10 @@ def compute_pit_valuation_series(
     ordered_market = [dedup_market[d] for d in sorted(dedup_market)]
 
     valid_fin = sorted(
-        [f for f in financials if f.published_at],
+        [f for f in financials if _PERIOD_RE.fullmatch(f.period) and _normalize_date(f.published_at) == f.published_at],
         key=lambda f: (f.published_at, _period_sort_key(f.period)),
     )
-    if not valid_fin:
+    if not any(not f.comparison_only and f.published_at <= ordered_market[-1].trade_date for f in valid_fin):
         notes.append("缺少带明确披露日的财报数据，当前仅保留价格序列，无法计算时点估值倍数。")
 
     # Map each filing disclosed WITHIN the chart window to the first trading day >= published_at
@@ -474,7 +489,7 @@ def compute_pit_valuation_series(
     event_by_trade_date: dict[str, list[PointInTimeFinancialRecord]] = {}
     marker_targets: list[tuple[PointInTimeFinancialRecord, str]] = []
     for fin in valid_fin:
-        if fin.published_at < window_first_td or fin.published_at > window_last_td:
+        if fin.comparison_only or fin.published_at < window_first_td or fin.published_at > window_last_td:
             continue
         matched = next((td for td in trade_dates if td >= fin.published_at), None)
         if matched is not None:
@@ -489,30 +504,47 @@ def compute_pit_valuation_series(
         td = pt.trade_date
         # STRICT POINT-IN-TIME FILTER: only filings published on or before trade_date
         visible = [f for f in valid_fin if f.published_at <= td]
-        visible_period = ""
-        if visible:
-            visible_period = max(visible, key=lambda r: _period_sort_key(r.period)).period
+        visible_period = max(
+            (r.period for r in visible if not r.comparison_only), key=_period_sort_key, default=""
+        )
 
-        filing_shares = _pit_latest_stock(visible, "total_shares")
+        filing_shares = _pit_latest_stock(visible, "total_shares", allow_prior_period=True)
         if pt.shares_basis == "latest_approx":
-            pit_shares = filing_shares if filing_shares is not None else pt.total_shares
+            pit_shares = filing_shares
         else:
             pit_shares = pt.total_shares if pt.total_shares is not None else filing_shares
         mc = pt.market_cap_cny
-        if mc is None and pit_shares is not None and pit_shares > 0:
+        if mc is None and pt.price_basis == "unadjusted" and pit_shares is not None and pit_shares > 0:
             mc = _q2(pt.close_price * pit_shares)
-        if mc is None:
+        if mc is None or mc <= 0:
+            mc = None
             missing_shares_days += 1
 
         ttm_rev, rev_basis = _pit_ttm_flow(visible, "revenue_cny")
         ttm_profit, profit_basis = _pit_ttm_flow(visible, "parent_profit_cny")
         ttm_ex, _ = _pit_ttm_flow(visible, "parent_profit_ex_nonrecurring_cny")
-        ttm_ocf, _ = _pit_ttm_flow(visible, "operating_cash_flow_cny")
-        ttm_capex, _ = _pit_ttm_flow(visible, "capex_cny")
+        ttm_ocf, ocf_basis = _pit_ttm_flow(visible, "operating_cash_flow_cny")
+        ttm_capex, capex_basis = _pit_ttm_flow(visible, "capex_cny")
         ttm_ebitda, _ = _pit_ttm_flow(visible, "ebitda_cny")
-        equity = _pit_latest_stock(visible, "shareholders_equity_cny", max_year_gap=1)
-        total_debt = _pit_latest_stock(visible, "total_debt_cny", max_year_gap=1)
-        cash = _pit_latest_stock(visible, "cash_and_equivalents_cny", max_year_gap=1)
+        equity = _pit_latest_stock(visible, "shareholders_equity_cny")
+        total_debt = _pit_latest_stock(visible, "total_debt_cny")
+        cash = _pit_latest_stock(visible, "cash_and_equivalents_cny")
+        net_debt = pt.net_debt_cny
+        if net_debt is None and total_debt is not None and cash is not None:
+            net_debt = total_debt - cash
+        fcf = ttm_ocf - ttm_capex if ttm_ocf is not None and ttm_capex is not None else None
+        if td == window_last_td and visible_period:
+            if ttm_profit is None:
+                notes.append(f"归母净利润的 {profit_basis}，不计算当期 PE、PE 溢折价及盈利情景。")
+            if ttm_rev is None:
+                notes.append(f"营业收入的 {rev_basis}，不计算当期 PS 及其溢折价。")
+            if fcf is None:
+                gaps = [
+                    f"{name}的 {basis}" for name, amount, basis in (
+                        ("经营现金流", ttm_ocf, ocf_basis), ("资本开支", ttm_capex, capex_basis)
+                    ) if amount is None
+                ]
+                notes.append("，".join(gaps) + "，不计算滚动自由现金流及 DCF。")
 
         pe_ttm: Decimal | None = None
         pe_ex_ttm: Decimal | None = None
@@ -534,15 +566,11 @@ def compute_pit_valuation_series(
             if ttm_rev is not None and ttm_rev > 0:
                 ps_ttm = _q2(mc / ttm_rev)
             if ttm_ebitda is not None and ttm_ebitda > 0:
-                net_debt = pt.net_debt_cny
-                if net_debt is None and total_debt is not None and cash is not None:
-                    net_debt = total_debt - cash
                 if net_debt is not None:
                     ev = mc + net_debt
                     if ev > 0:
                         ev_ebitda = _q2(ev / ttm_ebitda)
-            if ttm_ocf is not None and ttm_capex is not None:
-                fcf = ttm_ocf - abs(ttm_capex)
+            if fcf is not None:
                 fcf_yield = _q2(fcf / mc * Decimal("100"))
 
         events = event_by_trade_date.get(td, [])
@@ -555,6 +583,8 @@ def compute_pit_valuation_series(
             ttm_revenue_cny=ttm_rev,
             ttm_parent_profit_cny=ttm_profit,
             ttm_ex_profit_cny=ttm_ex,
+            ttm_fcf_cny=fcf,
+            net_debt_cny=net_debt,
             equity_cny=equity,
             pe_ttm=pe_ttm,
             pe_ex_ttm=pe_ex_ttm,
@@ -563,7 +593,7 @@ def compute_pit_valuation_series(
             ev_ebitda=ev_ebitda,
             fcf_yield_pct=fcf_yield,
             visible_period=visible_period,
-            ttm_basis=profit_basis or rev_basis,
+            ttm_basis=profit_basis,
             filing_event_label=event_label,
         ))
 
@@ -585,9 +615,9 @@ def compute_pit_valuation_series(
         ))
 
     if missing_shares_days:
-        notes.append(f"有 {missing_shares_days} 个交易日缺少时点股本或总市值，对应日期未输出估值倍数。")
+        notes.append(f"有 {missing_shares_days} 个交易日缺少总市值或可配对的未复权股价和时点股本，对应日期未输出估值倍数。")
     if neg_profit_days:
-        notes.append(f"有 {neg_profit_days} 个交易日 TTM 归母净利润为负，PE(TTM) 标记为不适用（避免负市盈率失真）。")
+        notes.append(f"有 {neg_profit_days} 个交易日 TTM 归母净利润为负或为零，PE(TTM) 标记为不适用。")
 
     return series, markers, notes
 
@@ -596,18 +626,29 @@ def compute_multiple_stats(series: Sequence[ValuationHistoryPoint]) -> list[Mult
     """Compute min/P25/median/P75/max/mean and current percentile for each populated multiple."""
     stats: list[MultipleDistributionStats] = []
     for metric in ("pe_ttm", "pb", "ps_ttm", "ev_ebitda"):
-        vals = [getattr(pt, metric) for pt in series if getattr(pt, metric) is not None and getattr(pt, metric) > 0]
-        if not vals:
+        valid = [pt for pt in series if getattr(pt, metric) is not None and getattr(pt, metric) > 0]
+        if not valid:
             continue
-        ordered = sorted(vals)
-        latest_raw = getattr(series[-1], metric, None) if series else None
+        ordered = sorted(getattr(pt, metric) for pt in valid)
+        latest_raw = getattr(series[-1], metric)
         latest = latest_raw if (latest_raw is not None and latest_raw > 0) else None
-        pct = _rank_percentile(ordered, latest) if latest is not None else None
+        pct = None
+        if latest is None:
+            band = "最新交易日无有效倍数"
+        elif len(ordered) < 5:
+            band = "样本不足"
+        elif ordered[0] == ordered[-1]:
+            band = "样本无变化"
+        else:
+            pct = _rank_percentile(ordered, latest)
+            band = _band_label(pct, len(ordered))
         mean_val = _q2(sum(ordered, Decimal("0")) / Decimal(len(ordered)))
         stats.append(MultipleDistributionStats(
             metric=metric,  # type: ignore[arg-type]
             metric_label=MULTIPLE_LABELS[metric],  # type: ignore[index]
             sample_days=len(ordered),
+            sample_start=valid[0].trade_date,
+            sample_end=valid[-1].trade_date,
             latest=_q2(latest) if latest is not None else None,
             min_val=_q2(ordered[0]),
             p25=_percentile_linear(ordered, 25.0),
@@ -616,7 +657,7 @@ def compute_multiple_stats(series: Sequence[ValuationHistoryPoint]) -> list[Mult
             max_val=_q2(ordered[-1]),
             mean=mean_val,
             current_percentile=pct,
-            band_label=_band_label(pct, len(ordered)),
+            band_label=band,
         ))
     return stats
 
@@ -639,25 +680,27 @@ def decompose_valuation_return(
         pt for pt in series
         if pt.market_cap_cny is not None and pt.market_cap_cny > 0 and pt.visible_period
     ]
-    min_pe_coverage = max(2, int(math.ceil(len(priced_with_fin) * 0.6))) if priced_with_fin else 2
+    if len(priced_with_fin) < 2 or priced_with_fin[-1] is not series[-1]:
+        return None
+    start, end = priced_with_fin[0], priced_with_fin[-1]
+    if start.visible_period == end.visible_period:
+        # A single filing cannot distinguish a re-rating from unobserved
+        # changes in the underlying business.
+        return None
+    min_pe_coverage = max(2, math.ceil(len(priced_with_fin) * 0.6))
 
     for metric_field, metric_label, fund_field, fund_label in candidates:
         valid = [
-            pt for pt in series
-            if pt.market_cap_cny is not None
-            and pt.market_cap_cny > 0
-            and getattr(pt, fund_field) is not None
+            pt for pt in priced_with_fin
+            if getattr(pt, fund_field) is not None
             and getattr(pt, fund_field) > 0
             and getattr(pt, metric_field) is not None
             and getattr(pt, metric_field) > 0
         ]
-        if len(valid) < 2:
+        if len(valid) < 2 or valid[0] is not start or valid[-1] is not end:
             continue
-        # For turnaround firms (loss-making in early window, profitable late), avoid silently
-        # truncating the 2-year window down to a short profitable tail; fall back to PS/PB.
         if metric_field == "pe_ttm" and len(valid) < min_pe_coverage:
             continue
-        start, end = valid[0], valid[-1]
         mc0, mc1 = start.market_cap_cny, end.market_cap_cny
         f0, f1 = getattr(start, fund_field), getattr(end, fund_field)
         assert mc0 is not None and mc1 is not None and f0 is not None and f1 is not None
@@ -759,6 +802,14 @@ def build_peer_comparison(
     peers: Sequence[PeerValuationSnapshot],
 ) -> PeerComparisonSummary | None:
     """Compare target against comparable peers and attribute valuation premium/discount from data."""
+    aligned: dict[str, PeerValuationSnapshot] = {}
+    for peer in peers:
+        if peer.company == target.company or target.stock_code and peer.stock_code == target.stock_code:
+            continue
+        if peer.as_of_date and target.as_of_date and _normalize_date(peer.as_of_date) != target.as_of_date:
+            continue
+        aligned[peer.stock_code or peer.company] = peer
+    peers = tuple(aligned.values())
     if not peers:
         return None
 
@@ -771,7 +822,7 @@ def build_peer_comparison(
     med_gm = _median_dec([p.gross_margin_pct for p in peers])
 
     def _prem(t_val: Decimal | None, m_val: Decimal | None) -> Decimal | None:
-        if t_val is None or m_val is None or m_val <= 0:
+        if t_val is None or t_val <= 0 or m_val is None or m_val <= 0:
             return None
         return _q2((t_val / m_val - Decimal("1")) * Decimal("100"))
 
@@ -791,7 +842,7 @@ def build_peer_comparison(
         diff = _q2(target.roe_pct - med_roe)
         rel = "高于" if diff > 0 else "低于" if diff < 0 else "持平于"
         factors.append(
-            f"资本回报对比：目标公司 ROE 为 {_fmt_pct(target.roe_pct)}，"
+            f"资本回报对比：目标公司 ROE（滚动归母净利润 / 期末归母权益）为 {_fmt_pct(target.roe_pct)}，"
             f"{rel}同行中位数（{_fmt_pct(med_roe)}）{abs(diff):.2f} 个百分点。"
         )
     if target.gross_margin_pct is not None and med_gm is not None:
@@ -814,6 +865,8 @@ def build_peer_comparison(
     if ps_prem is not None and target.ps_ttm is not None and med_ps is not None:
         direction = "溢价" if ps_prem >= 0 else "折价"
         parts.append(f"PS(TTM) {target.ps_ttm}x 较同行中位数 {med_ps}x {direction} {abs(ps_prem):.2f}%")
+    if len(parts) == 1:
+        parts.append("无同口径的有效倍数可计算溢折价")
     summary = "，".join(parts) + "。"
 
     return PeerComparisonSummary(
@@ -851,14 +904,10 @@ def build_scenarios_and_sensitivity(
     if latest is None or latest.market_cap_cny is None or latest.market_cap_cny <= 0:
         return [], None, None
 
-    base_profit = consensus_profit_cny if (consensus_profit_cny and consensus_profit_cny > 0) else latest.ttm_parent_profit_cny
-    base_label = (
-        consensus_label or "机构一致预期归母净利润"
-        if (consensus_profit_cny and consensus_profit_cny > 0)
-        else f"最新已披露TTM归母净利润（{latest.ttm_basis or latest.visible_period}）"
-    )
-
-    pe_stat = next((s for s in multiple_stats if s.metric == "pe_ttm"), None)
+    # Forward estimates require forward multiples. Historical percentiles
+    # (which may all exceed today's price) are not target multiples either.
+    base_profit = latest.ttm_parent_profit_cny
+    base_label = f"已披露 TTM 归母净利润（{latest.ttm_basis or latest.visible_period}）"
     shares = latest.total_shares if (latest.total_shares and latest.total_shares > 0) else None
     current_mc = latest.market_cap_cny
     current_price = latest.close_price
@@ -866,26 +915,22 @@ def build_scenarios_and_sensitivity(
     scenarios: list[ScenarioCase] = []
     pe_matrix: SensitivityMatrix | None = None
 
-    if base_profit is not None and base_profit > 0:
-        p25 = pe_stat.p25 if (pe_stat and pe_stat.p25) else None
-        p50 = pe_stat.median if (pe_stat and pe_stat.median) else None
-        p75 = pe_stat.p75 if (pe_stat and pe_stat.p75) else None
-        cur_pe = latest.pe_ttm or (peer_comparison.peer_median_pe_ttm if peer_comparison else None) or Decimal("20.00")
-
-        bear_pe = _q2(p25 if p25 is not None else cur_pe * Decimal("0.80"))
-        base_pe = _q2(p50 if p50 is not None else (peer_comparison.peer_median_pe_ttm if peer_comparison and peer_comparison.peer_median_pe_ttm else cur_pe))
-        bull_pe = _q2(p75 if p75 is not None else cur_pe * Decimal("1.20"))
-        # Ensure strict ordering bear <= base <= bull
-        ordered_pes = sorted([bear_pe, base_pe, bull_pe])
-        bear_pe, base_pe, bull_pe = ordered_pes[0], ordered_pes[1], ordered_pes[2]
-
-        for sc_key, sc_label, growth_pct, target_pe, note in (
-            ("bear", "保守情景（熊市假设）", Decimal("-10.00"), bear_pe, "假设盈利较基准承压 -10%，估值回落至两年历史下四分位（P25）。"),
-            ("base", "基准情景", Decimal("0.00"), base_pe, "假设盈利维持基准水平，估值向两年历史中位数（或同行中位数）回归。"),
-            ("bull", "乐观情景（牛市假设）", Decimal("15.00"), bull_pe, "假设盈利较基准超预期 +15%，估值抬升至两年历史上四分位（P75）。"),
+    if (
+        base_profit is not None and base_profit > 0
+        and latest.pe_ttm is not None and latest.pe_ttm > 0
+        and "缺" not in latest.ttm_basis
+        and _q2(current_mc / base_profit) == latest.pe_ttm
+    ):
+        cur_pe = current_mc / base_profit  # Avoid rounding the neutral scenario away from spot.
+        for sc_key, sc_label, growth_pct, note in (
+            ("bear", "下行压力测试", Decimal("-10"), "盈利和当期 PE 各下调 10%。"),
+            ("base", "当前基准", Decimal("0"), "维持已披露盈利和当期 PE，复现当前市值。"),
+            ("bull", "上行压力测试", Decimal("10"), "盈利和当期 PE 各上调 10%。"),
         ):
-            proj_profit = _q2(base_profit * (Decimal("1") + growth_pct / Decimal("100")))
-            implied_mc = _q2(proj_profit * target_pe)
+            factor = Decimal("1") + growth_pct / Decimal("100")
+            proj_profit = _q2(base_profit * factor)
+            target_pe = _q2(cur_pe * factor)
+            implied_mc = _q2(current_mc * factor * factor)
             implied_price = _q2(implied_mc / shares) if shares else None
             upside = _q2((implied_mc / current_mc - Decimal("1")) * Decimal("100"))
             scenarios.append(ScenarioCase(
@@ -898,18 +943,11 @@ def build_scenarios_and_sensitivity(
                 implied_market_cap_cny=implied_mc,
                 implied_price=implied_price,
                 upside_downside_pct=upside,
-                assumption_note=note,
+                assumption_note=f"{note}仅作压力测试，不代表盈利预测或目标价。",
             ))
 
-        # 2D PE Multiple Sensitivity: Earnings shift (-15%, -5%, 0%, +10%, +20%) x Target PE (5 anchors)
-        pe_cols = sorted(dict.fromkeys([
-            _q2(bear_pe * Decimal("0.90")),
-            bear_pe,
-            base_pe,
-            bull_pe,
-            _q2(bull_pe * Decimal("1.15")),
-        ]))
-        growth_rows = [Decimal("-15"), Decimal("-5"), Decimal("0"), Decimal("10"), Decimal("20")]
+        growth_rows = [Decimal(pct) for pct in (-20, -10, 0, 10, 20)]
+        pe_cols = [cur_pe * (1 + pct / 100) for pct in growth_rows]
         val_grid: list[tuple[Decimal | None, ...]] = []
         up_grid: list[tuple[Decimal | None, ...]] = []
         for g in growth_rows:
@@ -928,27 +966,27 @@ def build_scenarios_and_sensitivity(
 
         pe_matrix = SensitivityMatrix(
             kind="pe_multiple",
-            title="盈利变动 × 目标 PE 估值敏感性矩阵",
+            title="盈利变动 × PE 倍数压力测试",
             row_axis_label="相对基准盈利变动",
-            col_axis_label="目标 PE 倍数",
+            col_axis_label="假设 PE 倍数",
             row_labels=tuple(f"{'+' if g > 0 else ''}{g}%" for g in growth_rows),
-            col_labels=tuple(f"{p:.1f}x" for p in pe_cols),
+            col_labels=tuple(f"{_q2(p):.2f}x" for p in pe_cols),
             value_unit="元/股" if shares else "亿元市值",
             values=tuple(val_grid),
             upside_pct=tuple(up_grid),
             base_note=(
                 f"基准盈利：{_fmt_cny(base_profit)}（{base_label}）；"
-                f"当前收盘价 {current_price} 元 / 总市值 {_fmt_cny(current_mc)}。假设矩阵仅供情景参考。"
+                f"当前收盘价 {current_price} 元，总市值 {_fmt_cny(current_mc)}。以现价对应的 PE 为中心，分别改变盈利和倍数。计算用未四舍五入的 PE，不以历史分位推断未来。"
             ),
         )
 
     # Simplified 5-Year + Gordon Growth DCF Sensitivity (ONLY when base FCF > 0)
     dcf_matrix: SensitivityMatrix | None = None
-    if latest_fcf_cny is not None and latest_fcf_cny > 0:
+    if latest_fcf_cny is not None and latest_fcf_cny > 0 and latest_net_debt_cny is not None:
         waccs = [Decimal("8.0"), Decimal("9.0"), Decimal("10.0"), Decimal("11.0"), Decimal("12.0")]
         t_growths = [Decimal("1.5"), Decimal("2.0"), Decimal("2.5"), Decimal("3.0"), Decimal("3.5")]
         stage1_growth = Decimal("0.06")
-        net_debt = latest_net_debt_cny or Decimal("0")
+        net_debt = latest_net_debt_cny
 
         dcf_vals: list[tuple[Decimal | None, ...]] = []
         dcf_ups: list[tuple[Decimal | None, ...]] = []
@@ -994,7 +1032,7 @@ def build_scenarios_and_sensitivity(
             values=tuple(dcf_vals),
             upside_pct=tuple(dcf_ups),
             base_note=(
-                f"以最新自由现金流 {_fmt_cny(latest_fcf_cny)} 为起点，假设前 5 年 FCF 年化增速 6.0%，"
+                f"以 {latest.visible_period} 滚动经营现金流减资本开支 {_fmt_cny(latest_fcf_cny)} 近似自由现金流，假设前 5 年年化增速 6.0%，"
                 f"扣减净债务 {_fmt_cny(net_debt)}（Gordon 永续终值法）。DCF 对折现率与资本开支周期高度敏感，仅供情景参考。"
             ),
         )
@@ -1187,7 +1225,7 @@ def fetch_eastmoney_market_history(
     if quote_shares is not None:
         warnings.append(
             "东方财富接口仅提供当前最新总股本（未含历史逐日股本变动）；"
-            "若财报中已提取历史期末股本将优先按财报时点股本绑定，否则按最新股本近似估算市值。"
+            "历史市值仅使用已披露股本，不按当前股本倒推。"
         )
 
     points: list[DailyMarketPoint] = []
@@ -1359,7 +1397,7 @@ def pit_financials_from_periods(
 ) -> list[PointInTimeFinancialRecord]:
     """Convert Step 5 PeriodFinancialSnapshots + snapshot balance-sheet values into strict PIT records."""
     # Extract extra balance sheet stock metrics (equity, debt, cash) per period from snapshot financial_result
-    bs_by_period: dict[str, dict[str, Decimal]] = {}
+    bs_by_period: dict[tuple[str, str], dict[str, Decimal]] = {}
     sources_meta = (snapshot or {}).get("sources") or {}
     fin_res = (snapshot or {}).get("financial_result") or {}
     for row in [*fin_res.get("reports", []), *fin_res.get("supporting_reports", [])]:
@@ -1377,7 +1415,7 @@ def pit_financials_from_periods(
             "Q3": f"{year_str}-09-30",
             "FY": f"{year_str}-12-31",
         }[kind_str]
-        bucket = bs_by_period.setdefault(per, {})
+        bucket = bs_by_period.setdefault((per, str(row.get('document_id') or '')), {})
         dims = row.get("dimensions") or {}
         for val in dims.get("values") or []:
             if not isinstance(val, dict) or val.get("scope") != "consolidated":
@@ -1394,16 +1432,17 @@ def pit_financials_from_periods(
 
     records: list[PointInTimeFinancialRecord] = []
     for ps in periods:
-        pub = _normalize_date(ps.published_at)
-        if not pub and ps.document_id and ps.document_id in sources_meta:
-            pub = _normalize_date((sources_meta[ps.document_id] or {}).get("published_at"))
+        metadata = sources_meta.get(ps.document_id) or {}
+        pub = max(_normalize_date(ps.published_at), _normalize_date(metadata.get("published_at")))
         if not pub:
             continue
-        bs = bs_by_period.get(ps.period, {})
-        equity = ps.shareholders_equity_cny or bs.get("parent_equity") or bs.get("total_equity")
-        cash = bs.get("cash") or bs.get("cash_equivalents")
-        debt_parts = [bs[k] for k in _DEBT_METRICS if k in bs]
-        total_debt = sum(debt_parts, Decimal("0")) if debt_parts else None
+        bs = bs_by_period.get((ps.period, ps.document_id), {})
+        equity = ps.shareholders_equity_cny
+        if equity is None:
+            equity = bs.get("parent_equity", bs.get("total_equity"))
+        cash = bs.get("cash", bs.get("cash_equivalents"))
+        # Missing line items must not silently become zero debt.
+        total_debt = sum((bs[k] for k in _DEBT_METRICS), Decimal("0")) if all(k in bs for k in _DEBT_METRICS) else None
         ev_label = ""
         ev_target = ""
         if ps.evidence_anchors:
@@ -1427,24 +1466,49 @@ def pit_financials_from_periods(
             evidence_label=ev_label,
             click_target=ev_target,
         ))
+    from .buy_side_bridge import comparable_period_records
+
+    records.extend(comparable_period_records(snapshot or {}, records))
     return sorted(records, key=lambda r: (r.published_at, _period_sort_key(r.period)))
 
 
 def _extract_consensus_profit_from_snapshot(snapshot: dict[str, Any] | None) -> tuple[Decimal | None, str]:
-    """Optionally pull forward consensus net profit from Step 6 broker_thesis_lookback (explicitly labeled)."""
-    lookback = (snapshot or {}).get("broker_thesis_lookback") or {}
-    for item in lookback.get("consensus_estimates") or []:
-        if not isinstance(item, dict):
+    """Read eligible forward annual estimates separately from actual earnings."""
+    snapshot = snapshot or {}
+    spec = snapshot.get("analysis_spec") or {}
+    cutoff = _normalize_date(spec.get("cutoff") or snapshot.get("cutoff"))
+    if not snapshot.get("broker_thesis_lookback"):
+        return None, ""
+    if spec or snapshot.get("company") or snapshot.get("sources") or cutoff:
+        from .broker_thesis_tracker import screen_archived_lookback
+
+        lookback = screen_archived_lookback(snapshot)
+    else:
+        # Support callers passing an already-screened set of estimates alone.
+        lookback = snapshot.get("broker_thesis_lookback") or {}
+    candidates: list[tuple[str, int, Decimal]] = []
+    for item in (lookback or {}).get("consensus_estimates") or []:
+        if not isinstance(item, dict) or item.get("measure") != "amount_cny":
             continue
-        metric = str(item.get("metric") or "")
-        # A growth rate (or margin) is not an amount, even for the same metric.
-        if item.get("measure") == "amount_cny" and ("净利润" in metric or "归母" in metric):
-            med = _dec(item.get("median_value"))
-            per = str(item.get("target_period") or "")
-            cnt = int(item.get("institution_count") or 0)
-            if med is not None and med > 0:
-                return med, f"{per}机构一致预期（{cnt}家）"
-    return None, ""
+        if item.get("metric") not in {"归母净利润", "归属于母公司股东的净利润", "归属于上市公司股东的净利润"}:
+            continue
+        per = str(item.get("target_period") or "")
+        if (per or cutoff) and not re.fullmatch(r"20[0-9]{2}FY", per):
+            continue
+        if cutoff and not (int(cutoff[:4]) <= int(per[:4]) <= int(cutoff[:4]) + 1):
+            continue
+        cnt = _dec(item.get("institution_count"))
+        med = _dec(item.get("median_value"))
+        if cnt is None or cnt < 2 or cnt != int(cnt) or med is None or med <= 0:
+            continue
+        names = item.get("institutions")
+        if names and len({str(name).strip() for name in names if str(name).strip()}) < int(cnt):
+            continue
+        candidates.append((per, int(cnt), med))
+    if not candidates:
+        return None, ""
+    per, count, median_value = min(candidates, key=lambda row: (row[0], -row[1]))
+    return median_value, f"{per or '未注明期间'}机构一致预期（{count}家）"
 
 
 # --- Main Orchestrator (Deterministic Core + Optional Grounded AI Polish via Step 4 Router) ---
@@ -1465,30 +1529,43 @@ def build_deterministic_valuation_context(
 ) -> ValuationContextReport:
     """Build complete, zero-lookahead Step 7 valuation context deterministically."""
     outline = select_research_outline("valuation_context")
-    series, markers, calc_notes = compute_pit_valuation_series(market_points, financials)
+    start, end = _normalize_date(window_start), _normalize_date(window_end)
+    usable = [
+        p for p in market_points if _normalize_date(p.trade_date) == p.trade_date
+        and (not start or p.trade_date >= start) and (not end or p.trade_date <= end)
+    ]
+    series, markers, calc_notes = compute_pit_valuation_series(usable, financials)
     stats = compute_multiple_stats(series)
     decomp = decompose_valuation_return(series)
     latest = series[-1] if series else None
+    eff_start = series[0].trade_date if series else start
+    eff_end = latest.trade_date if latest else end
+    if len(usable) < len(market_points):
+        calc_notes.append(f"剔除 {len(market_points) - len(usable)} 条窗口外或日期无效的行情。")
+    if latest and (start and start < eff_start or end and end > eff_end):
+        calc_notes.append(f"行情实际覆盖 {eff_start} 至 {eff_end}，共 {len(series)} 个交易日。")
 
-    eff_start = window_start or (series[0].trade_date if series else "")
-    eff_end = window_end or (series[-1].trade_date if series else "")
-
-    # Compute target's cross-sectional snapshot for peer comparison
-    target_rev_g: Decimal | None = None
-    target_roe: Decimal | None = None
-    target_gm: Decimal | None = None
-    fy_recs = sorted(
-        [f for f in financials if f.period.endswith("FY")],
-        key=lambda r: _period_sort_key(r.period),
-    )
-    if len(fy_recs) >= 2 and fy_recs[-1].revenue_cny and fy_recs[-2].revenue_cny and fy_recs[-2].revenue_cny > 0:
-        target_rev_g = _q2((fy_recs[-1].revenue_cny / fy_recs[-2].revenue_cny - Decimal("1")) * Decimal("100"))
-    if latest and latest.ttm_parent_profit_cny and latest.equity_cny and latest.equity_cny > 0:
-        target_roe = _q2(latest.ttm_parent_profit_cny / latest.equity_cny * Decimal("100"))
-    for rec in sorted(financials, key=lambda r: _period_sort_key(r.period), reverse=True):
-        if rec.gross_margin_pct is not None:
-            target_gm = rec.gross_margin_pct
-            break
+    # Never use a future FY, a non-adjacent year or a prior quarter's margin
+    # to describe the company's operations at the last observed close.
+    target_rev_g = target_roe = target_gm = None
+    if latest and latest.visible_period:
+        visible = sorted(
+            (r for r in financials if _normalize_date(r.published_at) == r.published_at and r.published_at <= eff_end),
+            key=lambda r: (r.comparison_only, r.published_at),
+        )
+        period = latest.visible_period
+        prior = f"{int(period[:4]) - 1}{period[4:]}"
+        now = [r for r in visible if not r.comparison_only and r.period == period]
+        rev = _pit_latest_stock(now, "revenue_cny")
+        last = next((r.revenue_cny for r in reversed(visible)
+                     if r.period == prior and r.revenue_cny is not None and not r.comparison_only), None)
+        if last is None:
+            last = next((r.revenue_cny for r in visible if r.period == prior and r.revenue_cny is not None), None)
+        if rev is not None and last is not None and last > 0:
+            target_rev_g = _q2((rev / last - 1) * 100)
+        if latest.ttm_parent_profit_cny is not None and latest.equity_cny and latest.equity_cny > 0:
+            target_roe = _q2(latest.ttm_parent_profit_cny / latest.equity_cny * 100)
+        target_gm = _pit_latest_stock(now, "gross_margin_pct")
 
     target_peer_snap = PeerValuationSnapshot(
         company=company,
@@ -1504,21 +1581,14 @@ def build_deterministic_valuation_context(
         gross_margin_pct=target_gm,
         source="时点财报与历史行情绑定",
     )
-    peer_comp = build_peer_comparison(target_peer_snap, peers)
-
-    # Latest TTM FCF & Net Debt for optional simplified DCF sensitivity
-    latest_fcf: Decimal | None = None
-    latest_net_debt: Decimal | None = None
-    if latest is not None:
-        visible = [f for f in financials if f.published_at and f.published_at <= latest.trade_date]
-        ocf_ttm, _ = _pit_ttm_flow(visible, "operating_cash_flow_cny")
-        capex_ttm, _ = _pit_ttm_flow(visible, "capex_cny")
-        if ocf_ttm is not None and capex_ttm is not None:
-            latest_fcf = ocf_ttm - abs(capex_ttm)
-        debt = _pit_latest_stock(visible, "total_debt_cny")
-        cash = _pit_latest_stock(visible, "cash_and_equivalents_cny")
-        if debt is not None and cash is not None:
-            latest_net_debt = debt - cash
+    peer_comp = build_peer_comparison(target_peer_snap, peers) if latest else None
+    peer_rows = peer_comp.peers if peer_comp else ()
+    if len(peer_rows) < len(peers):
+        calc_notes.append("同行样本已剔除目标公司自身、重复记录或估值日期不匹配的报价。")
+    if any(not p.as_of_date for p in peer_rows):
+        calc_notes.append("部分手工同行数据缺少快照日期，按本次估值日输入展示，需核对同日口径。")
+    latest_fcf = latest.ttm_fcf_cny if latest else None
+    latest_net_debt = latest.net_debt_cny if latest else None
 
     scenarios, pe_matrix, dcf_matrix = build_scenarios_and_sensitivity(
         latest,
@@ -1533,51 +1603,63 @@ def build_deterministic_valuation_context(
     limitations = list(dict.fromkeys([
         *calc_notes,
         *extra_limitations,
-        "历史估值严格按交易日当日已公开财报计算（零未来信息），不把事后披露的盈利回溯映射到更早交易日。",
+        "各交易日仅使用当日及以前已披露的数据。中报和季报的滚动值等于本期累计加上年全年减上年同期累计。",
     ]))
-    if not peers:
-        limitations.append("尚未提供可比同行估值数据，同行溢折价对标待补充。")
+    if not peer_rows:
+        limitations.append("缺少可用的同日同行数据，暂不比较溢折价。")
     if latest_fcf is not None and latest_fcf <= 0:
+        sign = "负" if latest_fcf < 0 else "零"
         limitations.append(
-            f"最新周期自由现金流为负（{_fmt_cny(latest_fcf)}），简化 DCF 模型不适用，未强行输出负股权估值。"
+            f"{latest.visible_period} 滚动自由现金流为{sign}（{_fmt_cny(latest_fcf)}），不作简化 DCF 测算。"
         )
+    elif latest_fcf is not None and latest_net_debt is None:
+        limitations.append("缺少同期净债务，不假设为零，暂不计算 DCF。")
+    if latest and not decomp:
+        limitations.append("首尾缺少跨报告期且口径一致的正值指标，暂不拆分市值变动的来源。")
+    if consensus_profit_cny is not None:
+        limitations.append("机构预期为预测期数据，不能填补历史利润缺口，也不与滚动 PE 相乘。")
+    if stats:
+        limitations.append("分位按各指标有效交易日中不高于当前值的比例计算。少于 5 日或全部相同时不标注分位。")
 
     sources = list(dict.fromkeys(
-        filter(None, [*(p.source for p in market_points[:5]), *(p.source for p in peers)])
+        filter(None, [*(p.source for p in usable), *(p.source for p in peer_rows)])
     ))
-
-    if not series or not stats:
+    if latest is None or not any(p.market_cap_cny for p in series):
         data_status: Literal["complete", "partial", "insufficient_market_data"] = "insufficient_market_data"
-        headline = (
-            f"{company}当前缺少完整的历史日行情或时点股本输入，已保留财报时点口径，待补充行情后生成两年估值曲线与收益拆解。"
-        )
+        headline = f"{company}缺少可核算的行情与时点市值，暂不计算估值倍数和收益拆解。"
     else:
-        data_status = "complete" if (decomp is not None and peer_comp is not None) else "partial"
-        pe_stat = next((s for s in stats if s.metric == "pe_ttm" and s.latest is not None), None) or next(
-            (s for s in stats if s.latest is not None), stats[0]
+        complete = (
+            decomp is not None and peer_comp is not None
+            and latest.ttm_parent_profit_cny is not None and latest.ttm_revenue_cny is not None
         )
-        latest_str = f"{pe_stat.latest}x" if pe_stat.latest is not None else "待补充"
-        pct_str = (
-            f"近两年 {pe_stat.current_percentile}% 分位，处于{pe_stat.band_label}"
-            if pe_stat.current_percentile is not None
-            else pe_stat.band_label
-        )
-        headline_parts = [
-            f"截至 {latest.trade_date if latest else eff_end}，{company}{pe_stat.metric_label}为 {latest_str}"
-            f"（{pct_str}）"
-        ]
+        data_status = "complete" if complete else "partial"
+        metric = next((s for s in stats if s.latest is not None), None)
+        headline_parts = [f"截至 {latest.trade_date}，{company}收盘价 {latest.close_price} 元"]
+        if metric is not None:
+            pct = f"分位 {metric.current_percentile}%" if metric.current_percentile is not None else metric.band_label
+            headline_parts.append(
+                f"{metric.metric_label} 为 {metric.latest}x（{metric.sample_start} 至 {metric.sample_end}，"
+                f"{metric.sample_days} 个有效交易日，{pct}）"
+            )
+        if latest.ttm_parent_profit_cny is None:
+            headline_parts.append(f"{latest.ttm_basis or '缺少已披露归母净利润'}，暂不计算 PE")
+        elif latest.ttm_parent_profit_cny <= 0:
+            headline_parts.append("滚动归母净利润不为正，PE 不适用")
         if decomp is not None:
             headline_parts.append(
-                f"区间总市值变动 {_fmt_pct(decomp.market_cap_change_pct, signed=True)}"
-                f"（{decomp.fundamental_label} {_fmt_pct(decomp.fundamental_change_pct, signed=True)} × "
+                f"{decomp.start_date} 至 {decomp.end_date} 总市值变动 "
+                f"{_fmt_pct(decomp.market_cap_change_pct, signed=True)}"
+                f"（{decomp.fundamental_label} {_fmt_pct(decomp.fundamental_change_pct, signed=True)}，"
                 f"{decomp.metric_label} {_fmt_pct(decomp.multiple_change_pct, signed=True)}）"
             )
         if peer_comp is not None and peer_comp.pe_premium_discount_pct is not None:
             rel = "溢价" if peer_comp.pe_premium_discount_pct >= 0 else "折价"
-            headline_parts.append(f"较 {len(peer_comp.peers)} 家可比同行中位数{rel} {abs(peer_comp.pe_premium_discount_pct):.1f}%")
-        headline = "；".join(headline_parts) + "。"
+            n = sum(p.pe_ttm is not None and p.pe_ttm > 0 for p in peer_rows)
+            headline_parts.append(f"PE 较 {n} 家可比同行中位数{rel} {abs(peer_comp.pe_premium_discount_pct):.1f}%")
+        headline = "，".join(headline_parts) + "。"
 
     return ValuationContextReport(
+        calculation_version="pit-v2",
         outline_prompt_version=outline.prompt_version,
         company=company,
         stock_code=stock_code,
@@ -1656,34 +1738,22 @@ class ValuationContextGenerator:
             "company": company,
             "stock_code": stock_code,
             "window": [base.window_start, base.window_end],
+            "calculation_version": base.calculation_version,
+            "facts": base.headline,
+            "limitations": list(base.limitations),
+            "stress_cases": [case.model_dump(mode="json") for case in base.scenario_cases],
             "multiple_stats": [s.model_dump(mode="json") for s in base.multiple_stats],
             "return_decomposition": (
                 base.return_decomposition.model_dump(mode="json")
                 if base.return_decomposition is not None else None
             ),
-            "peer_comparison": (
-                {
-                    "summary": base.peer_comparison.summary,
-                    "attribution_factors": list(base.peer_comparison.attribution_factors),
-                    "pe_premium_discount_pct": str(base.peer_comparison.pe_premium_discount_pct),
-                    "pb_premium_discount_pct": str(base.peer_comparison.pb_premium_discount_pct),
-                    "target_metrics": base.peer_comparison.target.model_dump(mode="json"),
-                    "peer_medians": {
-                        "pe_ttm": str(base.peer_comparison.peer_median_pe_ttm),
-                        "pb": str(base.peer_comparison.peer_median_pb),
-                        "revenue_growth_pct": str(base.peer_comparison.peer_median_revenue_growth_pct),
-                        "roe_pct": str(base.peer_comparison.peer_median_roe_pct),
-                        "gross_margin_pct": str(base.peer_comparison.peer_median_gross_margin_pct),
-                    },
-                }
-                if base.peer_comparison is not None else None
-            ),
+            "peer_comparison": base.peer_comparison.model_dump(mode="json") if base.peer_comparison else None,
             "operational_review": operational_review_summary,
             "rules": (
-                "仅总结已核验的历史估值倍数、收益拆解、同行溢折价与两年经营复盘摘要；"
-                "撰写 peer_note（相对同行溢价/折价归因短评）时，结合 operational_review 中的主营驱动、"
-                "毛利率与增速拐点及 peer_comparison 指标差异给出有洞察的归因；"
-                "严禁编造未披露数字、目标价、投资评级或买卖建议，严禁引入未来信息。"
+                "保留 Python 给出的 headline、拆解和局限，不得更改数字、期间或数据可用性。"
+                "在 peer_note 中选一个待验证的经营因素，按经营复盘原文写出业务或产品名，"
+                "再附增长、放量、改善或下滑等变化方向。没有直接证据时留空。"
+                "不要把压力测试写成股价预测，不给目标价、评级或买卖建议。"
             ),
         }
         target_dir = output_dir or (self.cache.db_path.parent / "valuation-context-calls")
@@ -1699,21 +1769,26 @@ class ValuationContextGenerator:
             cancelled=cancelled,
         )
         ai_out = _AiValuationSummary.model_validate(routed.result)
-        updated_decomp = (
-            base.return_decomposition.model_copy(update={"summary": ai_out.decomposition_note})
-            if base.return_decomposition is not None
-            else None
-        )
-        updated_peer = (
-            base.peer_comparison.model_copy(update={"summary": ai_out.peer_note})
-            if base.peer_comparison is not None and ai_out.peer_note.strip()
-            else base.peer_comparison
-        )
+        # Generated prose can never replace numerical findings, denominator
+        # limitations or decomposition. Allow one anchored business hypothesis.
+        updated_peer = base.peer_comparison
+        review = json.dumps(operational_review_summary or {}, ensure_ascii=False)
+        if updated_peer and operational_review_summary:
+            for match in re.finditer(
+                r"([一-鿿]{1,10}(?:业务|产品|订单|销量|产能|毛利率))(高增|增长|改善|放量|下降|下滑)",
+                ai_out.peer_note,
+            ):
+                topic, direction = match.groups()
+                if topic not in review:
+                    continue
+                question = (
+                    f"待验证假设：若{topic}{direction}，下一期经营现金流和毛利率能否同步印证？"
+                    "需与同行按同一报告期复核。"
+                )
+                updated_peer = updated_peer.model_copy(update={"summary": updated_peer.summary + question})
+                break
         return base.model_copy(update={
-            "headline": ai_out.headline,
-            "return_decomposition": updated_decomp,
             "peer_comparison": updated_peer,
-            "limitations": tuple(dict.fromkeys([*ai_out.limitations, *base.limitations])),
             "generation_mode": "ai_synthesized",
             "model_calls": routed.model_calls,
             "cached": routed.cached,
@@ -1754,6 +1829,7 @@ def build_valuation_context_from_snapshot(
         else end_d.replace(year=end_d.year - 2, day=28 if (end_d.month, end_d.day) == (2, 29) else end_d.day) + timedelta(days=1)
     )
 
+    docs_map = dict(documents or {})
     if periods is not None:
         used_periods = list(periods)
     else:
@@ -1769,7 +1845,6 @@ def build_valuation_context_from_snapshot(
                 *(spec.get("financial_document_ids") or []),
                 *(spec.get("supporting_document_ids") or []),
             ]))
-            docs_map = dict(documents or {})
             if doc_ids and not all(did in docs_map for did in doc_ids) and hasattr(archive, "documents"):
                 try:
                     for d in archive.documents(ids=doc_ids):
@@ -1816,9 +1891,18 @@ def build_valuation_context_from_snapshot(
                 prev = merged_by_period.get(bs.period)
                 if prev is None:
                     merged_by_period[bs.period] = bs
+                elif (
+                    (prev.document_id and bs.document_id and prev.document_id != bs.document_id)
+                    or (prev.source_sha256 and bs.source_sha256 and prev.source_sha256 != bs.source_sha256)
+                ):
+                    # A separate filing or restatement has its own publication boundary.
+                    continue
                 else:
                     merged_by_period[bs.period] = prev.model_copy(update={
-                        "published_at": prev.published_at or bs.published_at,
+                        "published_at": max(_normalize_date(prev.published_at), _normalize_date(bs.published_at)),
+                        "cost_of_sales_cny": (
+                            prev.cost_of_sales_cny if prev.cost_of_sales_cny is not None else bs.cost_of_sales_cny
+                        ),
                         "revenue_cny": prev.revenue_cny if prev.revenue_cny is not None else bs.revenue_cny,
                         "parent_profit_cny": prev.parent_profit_cny if prev.parent_profit_cny is not None else bs.parent_profit_cny,
                         "parent_profit_ex_nonrecurring_cny": (
@@ -1841,7 +1925,9 @@ def build_valuation_context_from_snapshot(
                         "gross_margin_pct": prev.gross_margin_pct if prev.gross_margin_pct is not None else bs.gross_margin_pct,
                     })
         used_periods = list(merged_by_period.values())
-    pit_fin = pit_financials_from_periods(used_periods, snapshot=snapshot)
+    from .buy_side_bridge import dated_for_valuation
+
+    pit_fin = pit_financials_from_periods(dated_for_valuation(used_periods, archive, docs_map), snapshot=snapshot)
     if not pit_fin and not market_points:
         return None
 

@@ -51,6 +51,8 @@ def _sample_pit_financials() -> list[PointInTimeFinancialRecord]:
             document_id="doc-2025h1",
             revenue_cny=Decimal("6500000000"),
             parent_profit_cny=Decimal("700000000"),
+            operating_cash_flow_cny=Decimal("600000000"),
+            capex_cny=Decimal("300000000"),
             shareholders_equity_cny=Decimal("10500000000"),
             total_shares=Decimal("1000000000"),
             gross_margin_pct=Decimal("21.80"),
@@ -141,14 +143,13 @@ def test_point_in_time_zero_lookahead_and_exact_ttm():
     assert by_date["2025-03-25"].pe_ttm == Decimal("20.00")
     assert by_date["2025-03-25"].pb == Decimal("2.40")
 
-    # 2025-08-20: 2025H1 published, but NO 2024H1 -> MUST fall back to 2024FY (1.2B), NEVER annualize 700M * 2!
-    assert by_date["2025-08-20"].ttm_parent_profit_cny == Decimal("1200000000")
-    assert "缺2024H1" in by_date["2025-08-20"].ttm_basis
-    assert by_date["2025-08-20"].pe_ttm == Decimal("25.00")
-
-    # 2026-03-30 (1 day before 2025FY) still sees 2024FY profit (1.2B), NOT 2025FY (1.5B)!
-    assert by_date["2026-03-30"].ttm_parent_profit_cny == Decimal("1200000000")
-    assert by_date["2026-03-30"].pe_ttm == Decimal("30.00")
+    # Missing comparative data cannot be replaced by an old FY or annualised interim.
+    for day in ("2025-08-20", "2026-03-30"):
+        assert by_date[day].ttm_parent_profit_cny is None
+        assert "缺2024H1" in by_date[day].ttm_basis
+        assert by_date[day].pe_ttm is None
+        assert by_date[day].ps_ttm is None
+        assert by_date[day].pb is not None
 
     # 2026-03-31 (2025FY published): switches cleanly to 2025FY (1.5B) -> 36B / 1.5B = 24.00x
     assert by_date["2026-03-31"].visible_period == "2025FY"
@@ -295,7 +296,10 @@ def test_valuation_generator_sqlite_cache_and_ai_polish(tmp_path: Path):
     assert r1.generation_mode == "ai_synthesized"
     assert r1.model_calls == 1
     assert r1.cached is False
-    assert "AI润色" in r1.headline
+    # An unsupported two-year ranking must not overwrite the actual 5-day sample.
+    assert "近两年" not in r1.headline
+    assert "5 个有效交易日" in r1.headline
+    assert "2025-03-25" in r1.return_decomposition.summary
     assert provider.calls == 1
 
     r2 = gen.generate(
@@ -346,9 +350,9 @@ def test_valuation_ui_exports_and_pipeline_wiring():
     at = AppTest.from_function(_app, args=(snapshot,)).run(timeout=20)
     assert not at.exception
     subheaders = [sh.value for sh in at.subheader]
-    assert any("两年历史估值拆解与同行对标" in sh for sh in subheaders)
+    assert any("估值" in sh for sh in subheaders)
     exp_labels = [e.label for e in at.expander]
-    assert any("展开情景假设与敏感性矩阵" in lbl for lbl in exp_labels)
+    assert any("情景" in lbl or "敏感性" in lbl or "同行" in lbl for lbl in exp_labels)
 
     # 2. PDF, HTML, DOCX exports (both full & reading profiles)
     for profile in ("full", "reading"):

@@ -74,27 +74,77 @@ def _scale_to_cny(raw_val: Decimal | None, basis: Any | None) -> Decimal | None:
     return raw_val * mult
 
 
+_METRIC_TITLES = {
+    "revenue_cny": "营业收入",
+    "cost_of_sales_cny": "营业成本",
+    "parent_profit_cny": "归属于上市公司股东的净利润",
+    "parent_profit_ex_nonrecurring_cny": "扣非归母净利润",
+    "operating_cash_flow_cny": "经营活动产生的现金流量净额",
+    "capex_cny": "购建长期资产资本开支",
+}
+_QUARTER_FIELDS = ("revenue_cny", "parent_profit_cny", "operating_cash_flow_cny", "cost_of_sales_cny", "capex_cny")
+
+
+def _current_column(anchor: ClickableEvidenceAnchor, period: str, *, stock: bool = False) -> bool:
+    """Inspect the selected cell. A Q3 page can contain both July–Sep and YTD."""
+    if anchor.original.report_period and anchor.original.report_period != period:
+        return False
+    if anchor.basis and anchor.basis.entity_scope in ("parent_company", "segment"):
+        return False
+    header = re.sub(r"\s+", "", anchor.table_coord.column_header if anchor.table_coord else "")
+    if re.search(r"上年|上期|去年|期初|同比|增减|变动", header):
+        return False
+    if (year := re.search(r"20\d{2}", header)) and year[0] != period[:4]:
+        return False
+    if stock or period.endswith("Q1"):
+        return True
+    if re.search(r"单季|4月?[-—–至]6月|7月?[-—–至]9月|10月?[-—–至]12月", header):
+        return False
+    if period.endswith("Q3"):
+        if re.search(r"年初至|累计|前三季度|1月?[-—–至]9月", header):
+            return True
+        if "本报告期" in header or "第三季度" in header:
+            return False
+        if anchor.basis and anchor.basis.period_basis == "single_quarter":
+            return False
+    return True
+
+
+def _anchor_amount(anchor: ClickableEvidenceAnchor) -> Decimal | None:
+    match = re.search(r"[：:]\s*([-+]?[\d,]+(?:\.\d+)?)", anchor.exact_text)
+    return _scale_to_cny(_dec(match[1]), anchor.basis) if match else None
+
+
 def _metric_anchors_for(
     snapshots: Sequence[PeriodFinancialSnapshot],
     metric_names: Sequence[str],
     *,
-    limit: int = 2,
+    limit: int = 64,
 ) -> tuple[list[str], list[str]]:
     """Collect clickable labels & targets for headline metric anchors across snapshots."""
     labels: list[str] = []
     targets: list[str] = []
     seen: set[str] = set()
-    for snap in snapshots:
-        for anchor in snap.evidence_anchors:
-            if not anchor.label.startswith("看核心财务指标 · "):
+    # Preserve metric order. PDF excerpts may only have room for the first links.
+    for name in metric_names:
+        field = next((key for key, title in _METRIC_TITLES.items() if title == name), None)
+        for snap in snapshots:
+            value = getattr(snap, field, None) if field else None
+            if value is None:
                 continue
-            row_name = anchor.label.replace("看核心财务指标 · ", "", 1)
-            if row_name in metric_names and anchor.click_target not in seen:
+            for anchor in snap.evidence_anchors:
+                if anchor.label != f"看核心财务指标 · {name}" or anchor.anchor_kind != "table_cell":
+                    continue
+                if anchor.click_target in seen or not _current_column(anchor, snap.period):
+                    continue
+                if _anchor_amount(anchor) != value:
+                    continue
                 seen.add(anchor.click_target)
                 labels.append(format_clickable_anchor(anchor))
                 targets.append(anchor.click_target)
                 if len(targets) >= limit:
                     return labels, targets
+                break
     return labels, targets
 
 
@@ -187,6 +237,7 @@ class PeriodFinancialSnapshot(Record):
     document_id: str = ""
     source_sha256: str = ""
     revenue_cny: Decimal | None = None
+    cost_of_sales_cny: Decimal | None = None
     parent_profit_cny: Decimal | None = None
     parent_profit_ex_nonrecurring_cny: Decimal | None = None
     operating_cash_flow_cny: Decimal | None = None
@@ -197,6 +248,63 @@ class PeriodFinancialSnapshot(Record):
     segments: tuple[SegmentMetricPoint, ...] = ()
     management_quotes: tuple[ClickableEvidenceAnchor, ...] = ()
     evidence_anchors: tuple[ClickableEvidenceAnchor, ...] = ()
+
+
+class QuarterlyMetrics(Record):
+    """Standalone amounts from consecutive YTD statements in the same year."""
+
+    period: str
+    source_periods: tuple[str, ...]
+    revenue_cny: Decimal | None = None
+    parent_profit_cny: Decimal | None = None
+    operating_cash_flow_cny: Decimal | None = None
+    cost_of_sales_cny: Decimal | None = None
+    capex_cny: Decimal | None = None
+    parent_margin_pct: Decimal | None = None
+    gross_margin_pct: Decimal | None = None
+    evidence_labels: tuple[str, ...] = ()
+    evidence_targets: tuple[str, ...] = ()
+
+
+def build_quarterly_metrics(snapshots: Sequence[PeriodFinancialSnapshot]) -> tuple[QuarterlyMetrics, ...]:
+    """Q1 is already standalone. Subtract amounts, never cumulative percentages."""
+    by_period = {_period_sort_key(s.period): s for s in snapshots if _PERIOD_RE.fullmatch(s.period)}
+    rows: list[QuarterlyMetrics] = []
+    for (year, number), current in sorted(by_period.items()):
+        prior = by_period.get((year, number - 1))
+        if number > 1 and prior is None:
+            continue
+        sources = (prior, current) if prior else (current,)
+        amounts: dict[str, Decimal] = {}
+        for field in _QUARTER_FIELDS:
+            end = getattr(current, field)
+            start = getattr(prior, field) if prior else Decimal(0)
+            if end is None or start is None:
+                continue
+            if field == "capex_cny" and abs(end) < abs(start):
+                continue
+            amounts[field] = abs(end) - abs(start) if field == "capex_cny" else end - start
+        if not amounts:
+            continue
+        revenue = amounts.get("revenue_cny")
+        gross_margin = current.gross_margin_pct if number == 1 else None
+        parent_margin = None
+        if revenue is not None and revenue > 0:
+            if "cost_of_sales_cny" in amounts:
+                gross_margin = (revenue - amounts["cost_of_sales_cny"]) * 100 / revenue
+            if "parent_profit_cny" in amounts:
+                parent_margin = amounts["parent_profit_cny"] * 100 / revenue
+        labels, targets = _metric_anchors_for(sources, [_METRIC_TITLES[k] for k in amounts])
+        rows.append(QuarterlyMetrics(
+            period=f"{year}Q{number}",
+            source_periods=tuple(s.period for s in sources),
+            parent_margin_pct=parent_margin,
+            gross_margin_pct=gross_margin,
+            evidence_labels=tuple(labels),
+            evidence_targets=tuple(targets),
+            **amounts,
+        ))
+    return tuple(rows)
 
 
 class RevenueDriverProfile(Record):
@@ -243,6 +351,8 @@ class TwoYearFinancialReview(Record):
     window_start: str = ""
     window_end: str = ""
     periods_covered: tuple[str, ...] = ()
+    quarterly_metrics: tuple[QuarterlyMetrics, ...] = ()
+    period_metrics: tuple[PeriodFinancialSnapshot, ...] = ()
     evidence_depth_reached: Literal["facts_only", "facts_and_management", "facts_and_inference", "full_three_layers"]
     headline: str = Field(min_length=1)
     how_it_makes_money: RevenueDriverProfile
@@ -306,15 +416,13 @@ def _select_like_for_like_pair(
         m = _PERIOD_RE.fullmatch(snap.period)
         if m:
             by_kind[m.group(2)].append(snap)
-    for kind in ("FY", "H1", "Q3", "Q1"):
-        items = sorted(by_kind.get(kind, ()), key=lambda s: _period_sort_key(s.period))
-        if len(items) < 2:
-            continue
-        # Prefer earliest vs latest pair that actually shares populated metrics
-        for i in range(len(items) - 1):
-            for j in range(len(items) - 1, i, -1):
-                if _has_comparable_metrics(items[i], items[j]):
-                    return items[i], items[j]
+    # Comparisons labelled 同比 require consecutive years of the same duration.
+    for new in sorted(snapshots, key=lambda s: _period_sort_key(s.period), reverse=True):
+        match = _PERIOD_RE.fullmatch(new.period)
+        if match:
+            for old in by_kind[match[2]]:
+                if int(old.period[:4]) + 1 == int(new.period[:4]) and _has_comparable_metrics(old, new):
+                    return old, new
     return None
 
 
@@ -341,9 +449,7 @@ def _identify_revenue_drivers(
     preferred = _preferred_segments(chosen_snap.segments)
 
     total_rev = chosen_snap.revenue_cny
-    if total_rev is None or total_rev <= 0:
-        rev_sum = sum((s.revenue_cny for s in preferred if s.revenue_cny is not None and s.revenue_cny > 0), Decimal(0))
-        total_rev = rev_sum if rev_sum > 0 else None
+    # Partial segment tables cannot stand in for consolidated revenue.
 
     def _rank_key(seg: SegmentMetricPoint) -> Decimal:
         if seg.revenue_cny is not None:
@@ -380,7 +486,15 @@ def _identify_revenue_drivers(
         if seg.click_target:
             targets.append(seg.click_target)
 
-    summary = f"依据 {chosen_snap.period} 分业务披露，{company}的核心赚钱主线为：" + "；".join(parts) + "。"
+    summary = f"{chosen_snap.period} 分业务披露中，" + "，".join(parts) + "。"
+    estimates = [
+        (seg.revenue_cny - seg.cost_cny if seg.cost_cny is not None else seg.revenue_cny * seg.gross_margin_pct / 100, seg)
+        for seg in top if seg.revenue_cny is not None and (seg.cost_cny is not None or seg.gross_margin_pct is not None)
+    ]
+    if len(estimates) >= 2:
+        amount, lead = max(estimates, key=lambda item: item[0])
+        summary += f"按分部数据估算，所列业务中{lead.segment_name}毛利额最高，约 {_fmt_cny(amount)}。"
+
     return (
         RevenueDriverProfile(
             company=company,
@@ -392,6 +506,26 @@ def _identify_revenue_drivers(
         ),
         [],
     )
+
+
+def _company_quotes(snapshot: PeriodFinancialSnapshot) -> tuple[ClickableEvidenceAnchor, ...]:
+    """Only retain explanations tied to the issuer's operating performance."""
+    selected: list[ClickableEvidenceAnchor] = []
+    for q in snapshot.management_quotes:
+        if q.anchor_kind != "management_explanation" or q.original.kind != "disclosure":
+            continue
+        if q.original.report_period and q.original.report_period != snapshot.period:
+            continue
+        text = re.sub(r"\s+", "", q.exact_text)
+        if re.search(r"预计|预测|有望|市场规模|行业整体|据.{0,15}(?:测算|统计)|头部企业|全球市场|其他公司|同行公司", text):
+            continue
+        if not re.search(r"本公司|公司|本集团|报告期内|本期|主要系|主要原因|主要由于", text):
+            continue
+        if not re.search(r"收入|营收|利润|盈利|毛利|回款|现金流|成本|费用|应收|存货|产能|产量|销量|售价|订单|在建工程", text):
+            continue
+        if re.search(r"由于|主要系|原因|受益|影响|得益|带动|推动|导致|增加|增长|升|降|改善|减少|放量|收窄|扩大|变化", text):
+            selected.append(q)
+    return tuple(selected)
 
 
 def _match_quote_for_keywords(
@@ -406,6 +540,101 @@ def _match_quote_for_keywords(
     return best[1] if best is not None else None
 
 
+def _quarterly_inflections(
+    snapshots: Sequence[PeriodFinancialSnapshot],
+    rows: Sequence[QuarterlyMetrics],
+    uncertainties: list[str],
+) -> list[OperatingInflection]:
+    """Focus on comparable quarters. No interpolation across gaps."""
+    latest = snapshots[-1]
+    year, number = _period_sort_key(latest.period)
+    current = [row for row in rows if row.period.startswith(str(year))]
+    if not current or current[-1].period != f"{year}Q{number}":
+        if number > 1:
+            needed = ("Q1", "H1", "Q3")[number - 2]
+            uncertainties.append(f"拆出 {year}Q{number} 单季需补齐 {year}{needed} 与 {latest.period} 的同口径累计数。")
+        return []
+
+    items: list[OperatingInflection] = []
+    recent = current[-1]
+    previous = current[-2] if len(current) > 1 and int(current[-2].period[-1]) == number - 1 else None
+
+    def series(field: str, label: str) -> str:
+        fmt = _fmt_pct if field.endswith("_pct") else _fmt_cny
+        return label + " " + " → ".join(
+            f"Q{row.period[-1]} {fmt(value)}" for row in current if (value := getattr(row, field)) is not None
+        )
+
+    def add(dimension: Any, title: str, change: Decimal, fact: str, inference: str,
+            fields: Sequence[str], *, divergent: bool = False) -> None:
+        periods = {p for row in current for p in row.source_periods}
+        sources = [s for s in reversed(snapshots) if s.period in periods]
+        labels, targets = _metric_anchors_for(sources, [_METRIC_TITLES[k] for k in fields])
+        items.append(OperatingInflection(
+            dimension=dimension, title=title, period_span=f"{current[0].period} → {recent.period}",
+            direction="diverging" if divergent else "improving" if change > 0 else "pressured" if change < 0 else "stable",
+            disclosed_fact=fact, ai_inference=inference, evidence_labels=tuple(labels), evidence_targets=tuple(targets),
+        ))
+
+    if previous and previous.parent_margin_pct is not None and recent.parent_margin_pct is not None:
+        change = recent.parent_margin_pct - previous.parent_margin_pct
+        move = "上升" if change > 0 else "下降" if change < 0 else "持平"
+        move += f" {abs(change):.2f} 个百分点" if change else ""
+        sales = recent.revenue_cny - previous.revenue_cny
+        profit = recent.parent_profit_cny - previous.parent_profit_cny
+        sales_move = _fmt_pct(sales / previous.revenue_cny * 100, signed=True)
+        profit_move = (
+            _fmt_pct(profit / previous.parent_profit_cny * 100, signed=True)
+            if previous.parent_profit_cny > 0
+            else ("增加 " if profit >= 0 else "减少 ") + _fmt_cny(abs(profit))
+        )
+        inference = (
+            f"{recent.period} 单季收入环比 {sales_move}，归母净利润环比 {profit_move}，"
+            f"归母净利率由 {_fmt_pct(previous.parent_margin_pct)} 变为 {_fmt_pct(recent.parent_margin_pct)}，{move}。"
+        )
+        facts = [series("revenue_cny", "收入"), series("parent_profit_cny", "归母净利润"),
+                 series("parent_margin_pct", "归母净利率")]
+        add("profitability", f"{year} 年单季收入与归母净利润", change, "，".join(facts) + "。", inference,
+            ("parent_profit_cny", "revenue_cny"), divergent=profit * sales < 0)
+        if change:
+            uncertainties.append(
+                f"{recent.period} 归母净利率{move}，分产品售价、单位成本、期间费用率和非经常性损益各解释多少？"
+            )
+
+    if previous and recent.operating_cash_flow_cny is not None and previous.operating_cash_flow_cny is not None:
+        change = recent.operating_cash_flow_cny - previous.operating_cash_flow_cny
+        fact = series("operating_cash_flow_cny", "单季经营现金流净额") + "。"
+        move = "增加" if change > 0 else "减少" if change < 0 else "持平"
+        move += f" {_fmt_cny(abs(change))}" if change else ""
+        inference = f"{recent.period} 单季经营现金流净额 {_fmt_cny(recent.operating_cash_flow_cny)}，环比{move}。"
+        fields = ["operating_cash_flow_cny"]
+        if recent.parent_profit_cny is not None:
+            gap = recent.operating_cash_flow_cny - recent.parent_profit_cny
+            inference += f"与同期归母净利润的差额为 {_fmt_cny(gap)}。"
+            fields.append("parent_profit_cny")
+        if recent.capex_cny is not None:
+            inference += f"扣除购建长期资产现金支出后剩余 {_fmt_cny(recent.operating_cash_flow_cny - recent.capex_cny)}。"
+            fields.append("capex_cny")
+        else:
+            uncertainties.append(f"{recent.period} 单季资本开支待核，需补齐购建长期资产支付的现金。")
+        add("cash_flow", f"{year} 年单季经营现金流", change, fact, inference, fields)
+        if change:
+            uncertainties.append(f"{recent.period} 单季经营现金流净额环比{move}，销售收现、存货占用和应付账款变动各贡献多少？")
+    elif previous:
+        uncertainties.append(f"{recent.period} 与前一季度的单季经营现金流不可比，需补齐各期经营活动现金流量净额。")
+
+    if previous and previous.gross_margin_pct is not None and recent.gross_margin_pct is not None:
+        gross_delta = recent.gross_margin_pct - previous.gross_margin_pct
+        fact = series("gross_margin_pct", "单季毛利率") + "。"
+        inference = f"{recent.period} 单季毛利率 {_fmt_pct(recent.gross_margin_pct)}，环比变化 {gross_delta:+.2f} 个百分点。"
+        add("profitability", f"{year} 年单季毛利率", gross_delta, fact, inference, ("cost_of_sales_cny", "revenue_cny"))
+    elif number > 1:
+        missing = [s.period for s in snapshots if s.period.startswith(str(year)) and s.cost_of_sales_cny is None]
+        reason = f"{'、'.join(missing)} 缺少营业成本" if missing else "相邻季度的收入或成本口径不完整"
+        uncertainties.append(f"{reason}，无法判断单季毛利率走势。累计毛利率只反映年初至报告期末。")
+    return items
+
+
 def _build_deterministic_review(
     company: str,
     stock_code: str,
@@ -418,24 +647,37 @@ def _build_deterministic_review(
     ordered = sorted(snapshots, key=lambda s: _period_sort_key(s.period))
     outline = select_research_outline("financial_two_year_review")
     periods = tuple(s.period for s in ordered)
-    all_quotes = [q for s in reversed(ordered) for q in s.management_quotes]
-    all_anchors = [a for s in ordered for a in s.evidence_anchors]
-
     driver_profile, driver_uncertainties = _identify_revenue_drivers(company, stock_code, ordered)
     pair = _select_like_for_like_pair(ordered)
-    uncertainties: list[str] = [*driver_uncertainties]
-    inflections: list[OperatingInflection] = []
+    populated = [
+        s for s in ordered if s.segments or any(getattr(s, field) is not None for field in _METRIC_TITLES)
+    ]
+    # Store the source rows once, without unrelated quotes or secondary PDF annotations.
+    periods_to_export: list[PeriodFinancialSnapshot] = []
+    for snap in populated:
+        _, metric_targets = _metric_anchors_for((snap,), list(_METRIC_TITLES.values()))
+        periods_to_export.append(snap.model_copy(update={
+            "management_quotes": (),
+            "evidence_anchors": tuple(a for a in snap.evidence_anchors if a.click_target in metric_targets),
+        }))
+    quarter_rows = build_quarterly_metrics(populated)
+    uncertainties: list[str] = []
+    inflections = _quarterly_inflections(populated, quarter_rows, uncertainties) if len(populated) > 1 else []
+    quarter_headline = inflections[0].ai_inference if inflections else ""
+    uncertainties.extend(driver_uncertainties)
     facts: list[LayeredStatement] = []
     mgmt_items: list[LayeredStatement] = []
-    inferences: list[LayeredStatement] = []
-
+    inferences = [
+        LayeredStatement(
+            layer="ai_inference", topic=item.title, statement=item.ai_inference,
+            evidence_labels=item.evidence_labels, evidence_targets=item.evidence_targets,
+        ) for item in inflections
+    ]
+    all_quotes = [
+        q for s in reversed(ordered) if pair is None or s.period == pair[1].period for q in _company_quotes(s)
+    ]
     if pair is None:
-        populated = [
-            s for s in ordered
-            if s.revenue_cny is not None or s.parent_profit_cny is not None or s.operating_cash_flow_cny is not None or s.segments
-        ]
-        latest = populated[-1] if populated else (ordered[-1] if ordered else None)
-        no_mgmt_note = "当前已抽取材料未包含对应管理层归因原句，暂不补写管理层解释。"
+        latest = populated[-1] if populated else None
         for snap in populated:
             parts: list[str] = []
             if snap.revenue_cny is not None:
@@ -443,171 +685,77 @@ def _build_deterministic_review(
             if snap.parent_profit_cny is not None:
                 parts.append(f"归母净利润 {_fmt_cny(snap.parent_profit_cny)}")
             if snap.gross_margin_pct is not None:
-                parts.append(f"毛利率 {snap.gross_margin_pct:.2f}%")
+                parts.append(f"毛利率 {_fmt_pct(snap.gross_margin_pct)}")
             if snap.operating_cash_flow_cny is not None:
-                parts.append(f"经营现金流 {_fmt_cny(snap.operating_cash_flow_cny)}")
+                parts.append(f"经营现金流净额 {_fmt_cny(snap.operating_cash_flow_cny)}")
             if snap.capex_cny is not None:
-                parts.append(f"资本开支 {_fmt_cny(snap.capex_cny)}")
+                parts.append(f"资本开支 {_fmt_cny(abs(snap.capex_cny))}")
             if parts:
+                labels, targets = _metric_anchors_for((snap,), [
+                    _METRIC_TITLES[field] for field in _QUARTER_FIELDS
+                ])
+                basis = "全年" if snap.period.endswith("FY") else "年初至期末累计"
                 facts.append(LayeredStatement(
-                    layer="disclosed_fact",
-                    topic=f"{snap.period} 财报核心指标",
-                    statement=f"{snap.period}：" + "，".join(parts) + "。",
-                    evidence_labels=tuple(format_clickable_anchor(a) for a in snap.evidence_anchors[:2]),
-                    evidence_targets=tuple(a.click_target for a in snap.evidence_anchors[:2]),
+                    layer="disclosed_fact", topic=f"{snap.period} {basis}",
+                    statement=f"{snap.period} {basis}，" + "，".join(parts) + "。",
+                    evidence_labels=tuple(labels), evidence_targets=tuple(targets),
                 ))
 
-        if len(populated) >= 2:
-            by_period = {s.period: s for s in populated}
-            # 1) 同年度单季拆解（Q1 / Q2=H1-Q1 / Q3=Q3累计-H1）
-            years = sorted({int(m.group(1)) for s in populated if (m := re.match(r"^(20\d{2})(Q1|H1|Q3|FY)$", s.period))})
-            for yr in reversed(years):
-                q1 = by_period.get(f"{yr}Q1")
-                h1 = by_period.get(f"{yr}H1")
-                q3 = by_period.get(f"{yr}Q3")
-                q_parts: list[str] = []
-                q_anchors: list = []
-                if q1 and q1.revenue_cny is not None and q1.parent_profit_cny is not None:
-                    q_parts.append(f"{yr}Q1单季收入 {_fmt_cny(q1.revenue_cny)}、归母净利 {_fmt_cny(q1.parent_profit_cny)}")
-                    q_anchors.extend(q1.evidence_anchors[:1])
-                if q1 and h1 and q1.revenue_cny is not None and h1.revenue_cny is not None and q1.parent_profit_cny is not None and h1.parent_profit_cny is not None:
-                    q2_rev = h1.revenue_cny - q1.revenue_cny
-                    q2_prof = h1.parent_profit_cny - q1.parent_profit_cny
-                    q_parts.append(f"{yr}Q2单季收入 {_fmt_cny(q2_rev)}、归母净利 {_fmt_cny(q2_prof)}")
-                    q_anchors.extend(h1.evidence_anchors[:1])
-                if h1 and q3 and h1.revenue_cny is not None and q3.revenue_cny is not None and h1.parent_profit_cny is not None and q3.parent_profit_cny is not None:
-                    q3_rev = q3.revenue_cny - h1.revenue_cny
-                    q3_prof = q3.parent_profit_cny - h1.parent_profit_cny
-                    q_parts.append(f"{yr}Q3单季收入 {_fmt_cny(q3_rev)}、归母净利 {_fmt_cny(q3_prof)}")
-                    q_anchors.extend(q3.evidence_anchors[:1])
-                if len(q_parts) >= 2:
-                    gm_notes = [f"{s.period}毛利率{s.gross_margin_pct:.2f}%" for s in (q1, h1, q3) if s and s.gross_margin_pct is not None]
-                    gm_tail = f"；期间综合毛利率走势：{' → '.join(gm_notes)}" if len(gm_notes) >= 2 else ""
-                    fact_txt = f"按同年度累计报拆解单季经营节奏：{'；'.join(q_parts)}{gm_tail}。"
+        if latest and _PERIOD_RE.fullmatch(latest.period):
+            prev_year = int(latest.period[:4]) - 1
+            prior = next((s for s in populated if s.period == f"{prev_year}FY"), None)
+            if prior and not latest.period.endswith("FY"):
+                parts = []
+                fields = []
+                for field, title in (("revenue_cny", "收入"), ("parent_profit_cny", "归母净利润")):
+                    amount = getattr(latest, field)
+                    base = getattr(prior, field)
+                    if amount is not None and base is not None and base > 0:
+                        parts.append(f"{title}为上年全年的 {_fmt_pct(amount * 100 / base)}")
+                        fields.append(field)
+                if parts:
+                    labels, targets = _metric_anchors_for((latest, prior), [_METRIC_TITLES[k] for k in fields])
+                    fact = f"{latest.period} 累计" + "，".join(parts) + "。"
+                    text = fact + f"同比增速需另取 {prev_year}{latest.period[4:]} 同期数据。"
+                    title = f"{latest.period} 与 {prior.period} 全年对照"
                     inflections.append(OperatingInflection(
-                        dimension="profitability",
-                        title=f"{yr}年单季营收与盈利节奏拆解",
-                        period_span=f"{yr}Q1 → {yr}Q3" if q3 else f"{yr}Q1 → {yr}Q2",
-                        direction="diverging",
-                        disclosed_fact=fact_txt,
-                        management_explanation=no_mgmt_note,
-                        ai_inference=(
-                            "同年度单季拆解可直观呈现季度内盈利与毛利率的逐季波动（如前期高弹性后是否出现环比回落或成本压力），"
-                            "但单季拆解不替代跨年同期同比验证。"
-                        ),
-                        evidence_labels=tuple(format_clickable_anchor(a) for a in q_anchors[:3]),
-                        evidence_targets=tuple(a.click_target for a in q_anchors[:3]),
+                        dimension="business_mix", title=title, period_span=f"{prior.period} → {latest.period}",
+                        direction="insufficient_data", disclosed_fact=fact, ai_inference=text,
+                        evidence_labels=tuple(labels), evidence_targets=tuple(targets),
                     ))
-                    break
-
-            # 2) 次年累计期 vs 上一年全年进度对照（明确不作直接同比）
-            fy_snaps = [s for s in populated if s.period.endswith("FY")]
-            interim_snaps = [s for s in populated if not s.period.endswith("FY")]
-            if fy_snaps and interim_snaps:
-                prev_fy = fy_snaps[-1]
-                cur_int = interim_snaps[-1]
-                comp_parts: list[str] = []
-                if prev_fy.revenue_cny and cur_int.revenue_cny is not None and prev_fy.revenue_cny > 0:
-                    pct = (cur_int.revenue_cny / prev_fy.revenue_cny * Decimal(100)).quantize(Decimal("0.1"))
-                    comp_parts.append(f"营业收入 {_fmt_cny(cur_int.revenue_cny)}（已达 {prev_fy.period} 全年 {_fmt_cny(prev_fy.revenue_cny)} 的 {pct}%）")
-                if prev_fy.parent_profit_cny and cur_int.parent_profit_cny is not None and prev_fy.parent_profit_cny > 0:
-                    pct = (cur_int.parent_profit_cny / prev_fy.parent_profit_cny * Decimal(100)).quantize(Decimal("0.1"))
-                    comp_parts.append(f"归母净利润 {_fmt_cny(cur_int.parent_profit_cny)}（已达 {prev_fy.period} 全年 {_fmt_cny(prev_fy.parent_profit_cny)} 的 {pct}%）")
-                if prev_fy.operating_cash_flow_cny is not None and cur_int.operating_cash_flow_cny is not None:
-                    comp_parts.append(f"经营现金流 {_fmt_cny(cur_int.operating_cash_flow_cny)}（{prev_fy.period} 全年为 {_fmt_cny(prev_fy.operating_cash_flow_cny)}）")
-                if comp_parts:
-                    c_anchors = [*prev_fy.evidence_anchors[:1], *cur_int.evidence_anchors[:2]]
-                    inflections.append(OperatingInflection(
-                        dimension="business_mix",
-                        title=f"{cur_int.period} 累计进度 vs {prev_fy.period} 全年基准",
-                        period_span=f"{prev_fy.period} vs {cur_int.period}",
-                        direction="improving",
-                        disclosed_fact=f"{cur_int.period} 累计表现：{'；'.join(comp_parts)}（注：累计期与全年仅作完成进度对照，不作直接同比增速）。",
-                        management_explanation=no_mgmt_note,
-                        ai_inference=(
-                            "若前三个季度累计收入或利润已显著超过上年全年，说明本年度经营景气度或盈利中枢已较上年发生实质性抬升；"
-                            "后续需结合四季度单季表现确认全年兑现成色。"
-                        ),
-                        evidence_labels=tuple(format_clickable_anchor(a) for a in c_anchors),
-                        evidence_targets=tuple(a.click_target for a in c_anchors),
+                    inferences.append(LayeredStatement(
+                        layer="ai_inference", topic=title, statement=text,
+                        evidence_labels=tuple(labels), evidence_targets=tuple(targets),
                     ))
-
-            # 3) 现金流与资本开支最新态势
-            cf_snaps = [s for s in populated if s.operating_cash_flow_cny is not None]
-            if cf_snaps:
-                cf_latest = cf_snaps[-1]
-                cf_prev = cf_snaps[0] if len(cf_snaps) >= 2 else None
-                cf_txt = f"{cf_latest.period} 经营活动现金流净额 {_fmt_cny(cf_latest.operating_cash_flow_cny)}"
-                if cf_latest.capex_cny is not None:
-                    cf_txt += f"，资本开支 {_fmt_cny(cf_latest.capex_cny)}"
-                if cf_prev is not None and cf_prev.period != cf_latest.period:
-                    cf_txt += f"；对比 {cf_prev.period} 经营现金流 {_fmt_cny(cf_prev.operating_cash_flow_cny)}"
-                    if cf_prev.capex_cny is not None:
-                        cf_txt += f"、资本开支 {_fmt_cny(cf_prev.capex_cny)}"
-                cf_txt += "。"
-                inflections.append(OperatingInflection(
-                    dimension="cash_flow",
-                    title="现金流造血与资本开支节奏",
-                    period_span=f"{cf_prev.period} → {cf_latest.period}" if cf_prev and cf_prev.period != cf_latest.period else cf_latest.period,
-                    direction="improving" if (cf_latest.operating_cash_flow_cny or 0) > 0 else "pressured",
-                    disclosed_fact=cf_txt,
-                    management_explanation=no_mgmt_note,
-                    ai_inference="经营现金流与资本开支的剪刀差决定公司自由现金流安全边际与扩产持续性。",
-                    evidence_labels=tuple(format_clickable_anchor(a) for a in cf_latest.evidence_anchors[:2]),
-                    evidence_targets=tuple(a.click_target for a in cf_latest.evidence_anchors[:2]),
-                ))
-
-            period_list_txt = "、".join(s.period for s in populated)
-            headline = (
-                f"{company}已覆盖 {period_list_txt} 共 {len(populated)} 期已核验财报，"
-                f"已完成同年度单季拆解与全年进度对照；"
-                f"（因未包含跨年同类型报告期，暂不作直接跨年同比增速）。"
+            uncertainties.append(
+                f"缺少至少两个同类型报告期的可比数据，需核对 {prev_year}{latest.period[4:]} 与 {latest.period} 的合并口径。"
             )
-            uncertainties.append("当前财报清单未包含两个跨年同类型报告期（如连续两年年报），已通过单季拆解与全年进度对照呈现经营变化，暂不作跨年直接同比。")
-        else:
-            headline = (
-                f"{company}当前仅具备 {latest.period} 单期可核验财报数据，已列出本期披露事实，尚不足以构成两年跨期经营转折判断。"
-                if latest else f"{company}当前暂无已核验财报数据。"
-            )
-            uncertainties.append("缺少至少两个同类型报告期（如连续两年年报或连续两年半年报），暂不做跨期趋势推论。")
+        elif not latest:
+            uncertainties.append("缺少至少两个同类型报告期的合并报表数据。")
+
+        headline = quarter_headline or (inferences[0].statement if inferences else "")
+        if not headline:
+            headline = facts[-1].statement if facts else f"{company} 暂无可比的收入和归母净利润数据。"
 
         for q in all_quotes[:3]:
             mgmt_items.append(LayeredStatement(
-                layer="management_explanation",
-                topic="管理层披露说明",
-                statement=q.exact_text,
-                evidence_labels=(format_clickable_anchor(q),),
+                layer="management_explanation", topic=f"{q.original.report_period} 公司说明",
+                statement=q.exact_text, evidence_labels=(format_clickable_anchor(q),),
                 evidence_targets=(q.click_target,),
             ))
-        for inf in inflections:
-            inferences.append(LayeredStatement(
-                layer="ai_inference",
-                topic=inf.title,
-                statement=inf.ai_inference,
-                evidence_labels=inf.evidence_labels,
-                evidence_targets=inf.evidence_targets,
-            ))
-        depth: Literal["facts_only", "facts_and_management", "full_three_layers"] = (
-            "full_three_layers" if (inferences and mgmt_items)
-            else "facts_and_management" if mgmt_items
-            else "facts_only"
-        )
+        if not mgmt_items:
+            uncertainties.append("未绑定管理层对本公司经营变动的直接解释，需查阅报告期的管理层讨论与分析。")
         return TwoYearFinancialReview(
-            company=company,
-            stock_code=stock_code,
-            window_start=window_start,
-            window_end=window_end,
-            periods_covered=periods,
-            evidence_depth_reached=depth,
-            headline=headline,
-            how_it_makes_money=driver_profile,
-            what_changed=tuple(inflections),
-            disclosed_facts=tuple(facts),
-            management_explanations=tuple(mgmt_items),
-            ai_inferences=tuple(inferences),
-            uncertainties=tuple(dict.fromkeys(uncertainties)),
-            generation_mode="deterministic_grounded",
-            outline_prompt_version=outline.prompt_version,
+            company=company, stock_code=stock_code, window_start=window_start, window_end=window_end,
+            periods_covered=periods, quarterly_metrics=quarter_rows, period_metrics=tuple(periods_to_export),
+            evidence_depth_reached=(
+                "full_three_layers" if inferences and mgmt_items else "facts_and_management" if mgmt_items
+                else "facts_and_inference" if inferences else "facts_only"
+            ),
+            headline=headline, how_it_makes_money=driver_profile, what_changed=tuple(inflections),
+            disclosed_facts=tuple(facts), management_explanations=tuple(mgmt_items),
+            ai_inferences=tuple(inferences), uncertainties=tuple(dict.fromkeys(uncertainties)),
+            generation_mode="deterministic_grounded", outline_prompt_version=outline.prompt_version,
         )
 
     old, new = pair
@@ -650,15 +798,14 @@ def _build_deterministic_review(
         )
         q_rev = _match_quote_for_keywords(all_quotes, ("营业收入", "收入", "放量", "需求", *driver_profile.primary_engines[:2]))
         direction: Any = "accelerating" if rev_growth >= 15 else "improving" if rev_growth > 3 else "pressured" if rev_growth < -3 else "stable"
-        infer_text = (
-            f"收入变化主要由核心业务（{'、'.join(driver_profile.primary_engines[:2]) or '合并主业'}）驱动；"
-            + ("高景气业务占比抬升正在重塑收入结构。" if rev_growth >= 10 else "整体规模趋稳，后续重点观察结构升级能否接力。")
-        )
+        infer_text = f"{span} 合并收入变化 {_fmt_cny(new.revenue_cny - old.revenue_cny)}。"
+        if seg_delta_notes:
+            infer_text += f"可比业务中，{seg_delta_notes[0]}。需进一步核对产品销量和平均售价。"
+        else:
+            infer_text += "缺少同口径分业务收入，暂不能拆分销量与售价的影响。"
         ev_labels = [*rev_metric_labels, *driver_profile.evidence_labels[:2]]
         ev_targets = [*rev_metric_targets, *driver_profile.evidence_targets[:2]]
-        if q_rev:
-            ev_labels.append(format_clickable_anchor(q_rev))
-            ev_targets.append(q_rev.click_target)
+        # Management quotes have their own evidence layer.
         inflections.append(OperatingInflection(
             dimension="business_mix",
             title="业务主线与收入变化",
@@ -792,7 +939,7 @@ def _build_deterministic_review(
         elif profit_growth is not None and rev_growth is not None and abs(profit_growth - rev_growth) >= 8:
             p_dir = "diverging"
             p_infer = (
-                "利润增速明显快于收入增速，体现高毛利产品占比提升或费用率摊薄带来的经营杠杆释放。"
+                f"归母净利润增速高于收入增速 {profit_growth - rev_growth:.2f} 个百分点，需拆分毛利、费用和非经常性损益贡献。"
                 if profit_growth > rev_growth
                 else "利润增速落后于收入增速（增收不增利或利润率承压），需重点核查竞争降价、原材料成本或阶段性费用投入。"
             )
@@ -800,18 +947,22 @@ def _build_deterministic_review(
                 uncertainties.append("利润增速慢于收入增速，毛利率与费用率修复节奏尚待后续季报验证。")
         else:
             p_dir = "improving" if (profit_growth or 0) > 3 else "pressured" if (profit_growth or 0) < -3 else "stable"
-            p_infer = "盈利与收入基本同步变动，利润率中枢保持相对稳定。"
+            p_infer = f"{span} 归母净利润变化 {_fmt_cny(delta_cny)}。需对照扣非利润和经营现金流判断持续性。"
         if ex_growth is not None and profit_growth is not None:
             if ex_growth - profit_growth >= Decimal("5.0"):
-                p_infer += f" 扣非归母净利润增速（{_fmt_pct(ex_growth, signed=True)}）显著快于表观归母净利润（{_fmt_pct(profit_growth, signed=True)}），非经常性损益依赖度下降，核心主业盈利质量实质改善。"
+                p_infer += f" 扣非归母净利润增速（{_fmt_pct(ex_growth, signed=True)}）显著快于表观归母净利润（{_fmt_pct(profit_growth, signed=True)}），核心主业盈利质量实质改善与否还需结合主营毛利和回款验证。"
             elif profit_growth - ex_growth >= Decimal("8.0"):
                 p_infer += f" 扣非归母净利润增速（{_fmt_pct(ex_growth, signed=True)}）明显落后于表观归母净利润（{_fmt_pct(profit_growth, signed=True)}），需关注非经常性收益（政府补助或投资收益）对表观利润的阶段性拉动。"
                 uncertainties.append("扣非净利润增速明显低于表观归母净利润，非经常性损益的可持续性需结合附注复核。")
-        prof_m_labels, prof_m_targets = _metric_anchors_for(
-            (new, old), ("归属于上市公司股东的净利润", "扣非归母净利润", "营业成本"), limit=6
-        )
-        p_fact_labels = tuple(dict.fromkeys([*prof_m_labels, *driver_profile.evidence_labels[:1]]))
-        p_fact_targets = tuple(dict.fromkeys([*prof_m_targets, *driver_profile.evidence_targets[:1]]))
+        profit_metrics = ["归属于上市公司股东的净利润"]
+        if ex_note:
+            profit_metrics.append("扣非归母净利润")
+        if gm_note or rev_growth is not None:
+            profit_metrics.append("营业收入")
+        if gm_note:
+            profit_metrics.append("营业成本")
+        prof_m_labels, prof_m_targets = _metric_anchors_for((new, old), profit_metrics)
+        p_fact_labels, p_fact_targets = tuple(prof_m_labels), tuple(prof_m_targets)
         p_labels = [*p_fact_labels, *([format_clickable_anchor(q_gm)] if q_gm else [])]
         p_targets = [*p_fact_targets, *([q_gm.click_target] if q_gm else [])]
         inflections.append(OperatingInflection(
@@ -854,13 +1005,13 @@ def _build_deterministic_review(
         ocf_old = old.operating_cash_flow_cny
         ratio_note = ""
         c_dir: Any = "stable"
-        c_infer = "经营现金流已纳入核验，可结合应收账款与存货周转持续跟踪回款节奏。"
+        c_infer = "需核对销售收现、应付账款和存货变动，判断现金流变化的来源。"
         if new.parent_profit_cny and new.parent_profit_cny > 0:
             ocf_ratio = ocf_new / new.parent_profit_cny
             ratio_note = f"，经营现金流/归母净利润为 {ocf_ratio.quantize(Decimal('0.01'))} 倍"
             if ocf_ratio >= Decimal("1.0"):
                 c_dir = "improving"
-                c_infer = "净现比达到或超过 1.0 倍，账面利润具备扎实的现金回款支撑。"
+                c_infer = "经营现金流达到或超过归母净利润。需对照销售收现与采购付款，区分回款增加和付款时点变化。"
             elif ocf_ratio < Decimal("0.7"):
                 c_dir = "pressured"
                 c_infer = "净现比偏低，利润向现金流转化偏慢，需警惕大客户账期拉长或备货占用营运资金。"
@@ -871,7 +1022,10 @@ def _build_deterministic_review(
             + f"{ratio_note}。"
         )
         q_cf = _match_quote_for_keywords(all_quotes, ("现金流", "回款", "应收", "存货", "周转"))
-        cf_m_labels, cf_m_targets = _metric_anchors_for((new, old), ("经营活动产生的现金流量净额",), limit=2)
+        cf_metrics = ["经营活动产生的现金流量净额"]
+        if ratio_note:
+            cf_metrics.append("归属于上市公司股东的净利润")
+        cf_m_labels, cf_m_targets = _metric_anchors_for((new, old), cf_metrics)
         c_labels = tuple(dict.fromkeys([*cf_m_labels, *([format_clickable_anchor(q_cf)] if q_cf else [])]))
         c_targets = tuple(dict.fromkeys([*cf_m_targets, *([q_cf.click_target] if q_cf else [])]))
         inflections.append(OperatingInflection(
@@ -907,16 +1061,16 @@ def _build_deterministic_review(
         cap_old = abs(old.capex_cny) if old.capex_cny is not None else None
         fcf_note = ""
         cap_dir: Any = "stable"
-        cap_infer = "资本开支与经营现金流协同情况决定未来折旧压力与产能释放节奏。"
+        cap_infer = "缺少同期经营现金流，无法判断当期经营流入能否覆盖资本开支。"
         if new.operating_cash_flow_cny is not None:
             fcf = new.operating_cash_flow_cny - cap_new
             fcf_note = f"，扣除资本开支后经营现金流余量约 {_fmt_cny(fcf)}"
-            if fcf > 0:
+            if fcf >= 0:
                 cap_dir = "improving"
-                cap_infer = "经营现金流可覆盖当期资本开支，具备内生造血与扩产／分红平衡空间。"
+                cap_infer = "当期经营现金流覆盖购建长期资产支出，尚需核对债务偿还和分红支出。"
             else:
                 cap_dir = "pressured"
-                cap_infer = "资本投入高于当期经营现金流，公司处于重投入扩产期，需跟踪新产能爬坡与折旧摊销影响。"
+                cap_infer = "购建长期资产支出高于当期经营现金流，需核对现金储备和融资流入。"
                 uncertainties.append("资本开支高于经营现金流，新产能投产进度与投资回报期仍待后续验证。")
         fact_cap = (
             f"{new.period} 购建长期资产资本开支为 {_fmt_cny(cap_new)}"
@@ -924,7 +1078,10 @@ def _build_deterministic_review(
             + f"{fcf_note}。"
         )
         q_cap = _match_quote_for_keywords(all_quotes, ("产能", "工厂", "扩产", "资本开支", "固定资产", "研发", "在建工程"))
-        cap_m_labels, cap_m_targets = _metric_anchors_for((new, old), ("购建长期资产资本开支",), limit=2)
+        cap_metrics = ["购建长期资产资本开支"]
+        if fcf_note:
+            cap_metrics.append("经营活动产生的现金流量净额")
+        cap_m_labels, cap_m_targets = _metric_anchors_for((new, old), cap_metrics)
         cap_labels = tuple(dict.fromkeys([*cap_m_labels, *([format_clickable_anchor(q_cap)] if q_cap else [])]))
         cap_targets = tuple(dict.fromkeys([*cap_m_targets, *([q_cap.click_target] if q_cap else [])]))
         inflections.append(OperatingInflection(
@@ -994,7 +1151,8 @@ def _build_deterministic_review(
         depth_reached = "facts_and_inference"
     else:
         depth_reached = "facts_only"
-    del all_anchors
+    if quarter_headline:
+        headline = quarter_headline
 
     return TwoYearFinancialReview(
         company=company,
@@ -1002,6 +1160,8 @@ def _build_deterministic_review(
         window_start=window_start or (ordered[0].published_at if ordered and ordered[0].published_at else (periods[0] if periods else "")),
         window_end=window_end or (ordered[-1].published_at if ordered and ordered[-1].published_at else (periods[-1] if periods else "")),
         periods_covered=periods,
+        quarterly_metrics=quarter_rows,
+        period_metrics=tuple(periods_to_export),
         evidence_depth_reached=depth_reached,
         headline=headline,
         how_it_makes_money=driver_profile,
@@ -1030,12 +1190,7 @@ def period_snapshot_from_evidence_bundle(
     seg_points: list[SegmentMetricPoint] = list(extra_segments)
     auto_metrics: dict[str, Decimal] = {}
     headline_key_map = {
-        "营业收入": "revenue",
-        "营业成本": "cost_of_sales",
-        "归属于上市公司股东的净利润": "parent_profit",
-        "扣非归母净利润": "parent_profit_ex_nonrecurring",
-        "经营活动产生的现金流量净额": "operating_cash_flow",
-        "购建长期资产资本开支": "capex",
+        **{title: field.removesuffix("_cny") for field, title in _METRIC_TITLES.items()},
         "归属于上市公司股东的所有者权益": "parent_equity",
         "实收资本（或股本）": "total_shares",
     }
@@ -1044,12 +1199,13 @@ def period_snapshot_from_evidence_bundle(
         if anchor.anchor_kind == "table_cell" and anchor.label.startswith("看核心财务指标 · "):
             row_title = anchor.label.replace("看核心财务指标 · ", "", 1).strip()
             m_key = headline_key_map.get(row_title)
-            if m_key and m_key not in auto_metrics:
-                m_val = re.search(r"[：:]\s*([-+]?[\d,]+(?:\.\d+)?)", anchor.exact_text)
-                if m_val:
-                    scaled = _scale_to_cny(_dec(m_val.group(1)), anchor.basis)
-                    if scaled is not None:
-                        auto_metrics[m_key] = scaled
+            if not m_key or m_key in auto_metrics:
+                continue
+            if not _current_column(anchor, bundle.original.report_period, stock=m_key in {"parent_equity", "total_shares"}):
+                continue
+            scaled = _anchor_amount(anchor)
+            if scaled is not None:
+                auto_metrics[m_key] = scaled
         elif anchor.anchor_kind == "table_cell" and "看分业务毛利" in anchor.label and anchor.table_coord is not None:
             raw_label = (
                 anchor.label.replace("看分业务毛利 · ", "", 1)
@@ -1101,6 +1257,7 @@ def period_snapshot_from_evidence_bundle(
         document_id=bundle.original.document_id,
         source_sha256=bundle.original.source_sha256,
         revenue_cny=eff_rev,
+        cost_of_sales_cny=eff_cost,
         parent_profit_cny=parent_profit_cny if parent_profit_cny is not None else auto_metrics.get("parent_profit"),
         parent_profit_ex_nonrecurring_cny=(
             parent_profit_ex_nonrecurring_cny
@@ -1153,31 +1310,27 @@ def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[Per
         metrics: dict[str, Decimal] = {}
         dims = raw.get("dimensions") or (raw.get("analysis") or {}).get("dimensions") or {}
         raw_values = dims.get("values") or []
-        # Match target reporting period's end date first (avoid picking prior-year column!)
-        for prefer_exact_end in (True, False):
-            for val in raw_values:
-                if not isinstance(val, dict):
-                    continue
-                metric = str(val.get("metric") or "")
-                if val.get("scope") not in (None, "", "consolidated"):
-                    continue
-                val_end = str(val.get("end") or "")
-                if prefer_exact_end and end_prefix and not val_end.startswith(end_prefix):
-                    continue
-                if not prefer_exact_end and end_prefix and val_end and not val_end.startswith(end_prefix[:4]):
-                    continue
-                amt = _dec(val.get("amount_cny"))
-                if metric and amt is not None and metric not in metrics:
-                    metrics[metric] = amt
-        for obs in raw.get("observations") or []:
-            if not isinstance(obs, dict):
+        # A single quarter and YTD can have the same end date. Raw observations
+        # are unresolved candidates until the financial dimensions bind them.
+        for val in sorted(
+            (v for v in raw_values if isinstance(v, dict)),
+            key=lambda v: (bool(v.get("end")), bool(v.get("start"))), reverse=True,
+        ):
+            if val.get("scope") not in (None, "", "consolidated") or val.get("currency") not in (None, "", "CNY"):
                 continue
-            metric = str(obs.get("metric_candidate") or obs.get("metric") or "")
-            amt = _dec(obs.get("amount_cny"))
-            if metric and amt is not None and metric not in metrics:
-                metrics[metric] = amt
+            metric = str(val.get("metric") or "")
+            if val.get("end") and not str(val["end"]).startswith(end_prefix):
+                continue
+            if metric not in {"total_equity", "parent_equity", "total_shares"}:
+                if val.get("start") and not str(val["start"]).startswith(period[:4] + "-01-01"):
+                    continue
+                if not period.endswith("Q1") and val.get("period_basis") in {"single_quarter", "quarterly"}:
+                    continue
+            amt = _dec(val.get("amount_cny"))
+            if metric and amt is not None:
+                metrics.setdefault(metric, amt)
 
-        rev = metrics.get("revenue") or metrics.get("total_revenue")
+        rev = metrics.get("revenue", metrics.get("total_revenue"))
         cost = metrics.get("cost_of_sales")
         gm = None
         if rev and rev > 0 and cost is not None:
@@ -1211,11 +1364,13 @@ def period_snapshots_from_financial_result(snapshot: dict[str, Any]) -> list[Per
             document_id=str(raw.get("document_id") or ""),
             source_sha256=str(raw.get("source_sha256") or ""),
             revenue_cny=rev,
+            cost_of_sales_cny=cost,
             parent_profit_cny=metrics.get("parent_profit"),
             parent_profit_ex_nonrecurring_cny=metrics.get("parent_profit_ex_nonrecurring"),
             operating_cash_flow_cny=metrics.get("operating_cash_flow"),
             capex_cny=metrics.get("cash_capex"),
-            shareholders_equity_cny=metrics.get("parent_equity") or metrics.get("total_equity"),
+            shareholders_equity_cny=metrics.get("parent_equity", metrics.get("total_equity")),
+            total_shares=metrics.get("total_shares"),
             gross_margin_pct=gm,
             segments=tuple(segments),
         ))
@@ -1258,18 +1413,29 @@ class TwoYearFinancialReviewGenerator:
 
         # Build verified evidence catalog so AI can ONLY cite real click_targets
         valid_targets: dict[str, str] = {}
-        for snap in snapshots:
-            for anchor in (*snap.evidence_anchors, *snap.management_quotes):
+        for snap in base.period_metrics:
+            for anchor in snap.evidence_anchors:
                 valid_targets[anchor.click_target] = format_clickable_anchor(anchor)
             for seg in snap.segments:
                 if seg.click_target:
                     valid_targets[seg.click_target] = seg.evidence_label or seg.segment_name
 
-        has_mgmt_quotes = any(snap.management_quotes for snap in snapshots)
+        accepted_quotes = {t for item in base.management_explanations for t in item.evidence_targets}
+        for snap in snapshots:
+            for q in _company_quotes(snap):
+                if q.click_target in accepted_quotes:
+                    valid_targets[q.click_target] = format_clickable_anchor(q)
+        has_mgmt_quotes = bool(accepted_quotes)
         substrate_payload = {
             "company": company,
             "stock_code": stock_code,
             "periods": list(base.periods_covered),
+            "quarterly_metrics": [r.model_dump(mode="json") for r in base.quarterly_metrics],
+            "writing_rules": (
+                "所有金额和比率以输入为准。累计毛利率不可代替单季毛利率，空值表示缺数。"
+                "只在 ai_inferences 提出可证伪的定性假说。以问题形式给出核查方法和反例，"
+                "引证该指标的真实链接。不得自造数字、核验状态或推断管理层归因。"
+            ),
             "how_it_makes_money": base.how_it_makes_money.model_dump(mode="json"),
             "deterministic_inflections": [item.model_dump(mode="json") for item in base.what_changed],
             "disclosed_facts": [f.model_dump(mode="json") for f in base.disclosed_facts],
@@ -1281,12 +1447,12 @@ class TwoYearFinancialReviewGenerator:
                     "target": q.click_target,
                 }
                 for snap in snapshots
-                for q in snap.management_quotes
+                for q in _company_quotes(snap) if q.click_target in accepted_quotes
             ][:10],
             "valid_evidence_targets": valid_targets,
             "uncertainties": list(base.uncertainties),
             "evidence_ceiling_rule": (
-                "允许输出全部三层（披露事实/管理层解释/AI推论），cited_targets 只能引用 valid_evidence_targets 中的链接。"
+                "cited_targets 只能引用 valid_evidence_targets 中的链接，事实与管理层解释归档时保留原文。"
                 if has_mgmt_quotes
                 else "当前无已核验管理层原句，management_explanations 必须为空列表，严禁编造管理层解释。"
             ),
@@ -1306,53 +1472,28 @@ class TwoYearFinancialReviewGenerator:
         )
         ai_out = _AiTwoYearNarrative.model_validate(routed.result)
 
-        def _filter_targets(raw_targets: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-            clean_t = tuple(dict.fromkeys(t for t in raw_targets if t in valid_targets))
-            clean_l = tuple(valid_targets[t] for t in clean_t)
-            return clean_l, clean_t
+        # Keep all calculations, source rows, issuer quotes and evidence ceilings
+        # immutable. Only grounded, qualitative research questions may be appended.
+        def qualitative(text: str) -> bool:
+            return not re.search(r"\d|已核验|核实|连续|逐季|单季毛利率", re.sub(r"20\d{2}(?:年|FY|H1|Q[1-4])", "", text))
 
-        inflections_out = []
-        for item in ai_out.inflections:
-            labels, targets = _filter_targets(item.cited_targets)
-            inflections_out.append(OperatingInflection(
-                dimension=item.dimension,
-                title=item.title,
-                period_span=item.period_span,
-                direction=item.direction,
-                disclosed_fact=item.disclosed_fact,
-                management_explanation=(item.management_explanation if has_mgmt_quotes else "当前材料未包含管理层归因原句，暂不推断原因。"),
-                ai_inference=item.ai_inference,
-                evidence_labels=labels,
-                evidence_targets=targets,
+        questions: list[LayeredStatement] = []
+        for item in ai_out.ai_inferences:
+            targets = tuple(dict.fromkeys(t for t in item.cited_targets if t in valid_targets))
+            if not targets or not qualitative(item.topic + item.statement) or not item.statement.endswith(("？", "?")):
+                continue
+            if not any(set(targets).issubset(inf.evidence_targets) for inf in base.what_changed):
+                continue
+            questions.append(LayeredStatement(
+                layer="ai_inference", topic=item.topic, statement=item.statement,
+                evidence_labels=tuple(valid_targets[t] for t in targets), evidence_targets=targets,
             ))
-
-        def _convert_bullets(
-            items: Sequence[_AiLayeredBullet],
-            layer: Literal["disclosed_fact", "management_explanation", "ai_inference"],
-        ) -> tuple[LayeredStatement, ...]:
-            converted: list[LayeredStatement] = []
-            for item in items:
-                labels, targets = _filter_targets(item.cited_targets)
-                converted.append(LayeredStatement(
-                    layer=layer,
-                    topic=item.topic,
-                    statement=item.statement,
-                    evidence_labels=labels,
-                    evidence_targets=targets,
-                ))
-            return tuple(converted)
-
-        mgmt_final = _convert_bullets(ai_out.management_explanations, "management_explanation") if has_mgmt_quotes else ()
-        inf_final = _convert_bullets(ai_out.ai_inferences, "ai_inference") or base.ai_inferences
+        headline = base.headline
+        if not base.quarterly_metrics and qualitative(ai_out.headline) and valid_targets:
+            headline = f"{ai_out.headline} {base.headline}"
         return base.model_copy(update={
-            "headline": ai_out.headline,
-            "how_it_makes_money": base.how_it_makes_money.model_copy(update={"summary": ai_out.revenue_driver_summary}),
-            "what_changed": tuple(inflections_out) or base.what_changed,
-            "disclosed_facts": _convert_bullets(ai_out.disclosed_facts, "disclosed_fact") or base.disclosed_facts,
-            "management_explanations": mgmt_final,
-            "ai_inferences": inf_final,
-            "uncertainties": tuple(dict.fromkeys([*ai_out.uncertainties, *base.uncertainties])),
-            "evidence_depth_reached": "full_three_layers" if (mgmt_final and inf_final) else "facts_and_inference" if inf_final else "facts_only",
+            "headline": headline,
+            "ai_inferences": (*base.ai_inferences, *questions[:2]),
             "generation_mode": "ai_synthesized",
             "model_calls": routed.model_calls,
             "cached": routed.cached,
@@ -1407,6 +1548,8 @@ class TwoYearFinancialReviewGenerator:
         ]
         plan = plan_incremental_update(prev_docs, curr_docs, prior_judgments)
         if not plan.rebuild_final_prose:
+            if not previous_review.period_metrics and current_snapshots:
+                previous_review = self.generate(company, current_snapshots, stock_code=stock_code, use_ai=False)
             return previous_review.model_copy(update={
                 "cached": True,
                 "model_calls": 0,

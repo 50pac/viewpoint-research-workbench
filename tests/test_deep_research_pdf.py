@@ -109,7 +109,19 @@ def test_vector_valuation_charts_and_complete_deep_research_pdf():
         "broker_thesis_lookback": {
             "company": "华工科技",
             "headline": "机构对光联接放量方向判断基本兑现，盈利预测节奏略偏乐观。",
-            "verification_pairs": [],
+            "verification_pairs": [
+                {
+                    "pair_id": issuer, "dimension": "profitability_margin", "dimension_label": "盈利能力",
+                    "status": "pending_observation", "status_label": "待观察", "verdict_detail": "年度尚未结束",
+                    "left_claim": {
+                        "claim_id": issuer, "institution": issuer, "published_at": "2026-04-01",
+                        "document_id": issuer, "title": "华工科技 000988 年报点评",
+                        "target_period": "2026FY", "metric": "归母净利润", "measure": "amount_cny",
+                        "dimension": "profitability_margin", "predicted_value": "1800000000",
+                        "statement": "预计全年归母净利润18亿元", "quote_text": "华工科技预计2026年归母净利润18亿元",
+                    },
+                } for issuer in ("机构甲", "机构乙")
+            ],
             "consensus_estimates": [{"target_period": "2026FY", "metric": "归母净利润", "institution_count": 3, "summary": "中位数18.00亿元"}],
             "shared_risk_factors": ["下游云厂商资本开支不及预期"],
         },
@@ -176,7 +188,7 @@ def test_report_center_one_click_deep_pdf_includes_live_valuation_overlay():
     downloads = at.get("download_button")
     assert any("完整深度研究报告 PDF" in d.label for d in downloads)
     cache = at.session_state[_CACHE_KEY]
-    pdf_record = next(rec for k, rec in cache.items() if k.endswith("-full-generated-pdf"))
+    pdf_record = next(rec for k, rec in cache.items() if k.endswith("-oneclick-generated-pdf"))
     with pdfplumber.open(io.BytesIO(pdf_record["data"])) as doc:
         text = "\n".join(page.extract_text() or "" for page in doc.pages)
     assert "中际旭创" in text

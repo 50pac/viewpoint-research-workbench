@@ -456,6 +456,9 @@ def _visual_model(snapshot, profile):
     model = build_report_model(snapshot)
     model["report_profile"] = profile
     model["include_full_excerpts"] = profile == "full"
+    if profile == "deep":
+        from .buy_side_brief import build_buy_side_brief
+        model["buy_side_brief"] = build_buy_side_brief(model, snapshot)
     if profile == "reading":
         from .reading_brief import build_reading_brief
 
@@ -464,6 +467,9 @@ def _visual_model(snapshot, profile):
 
 
 def export_report_html(snapshot, *, print_button=True, profile="full"):
+    if profile == "deep":
+        from .buy_side_layout import render_preview
+        return render_preview(_visual_model(snapshot, profile), print_button)
     from .report_document_templates import render_html
     return render_html(_visual_model(snapshot, profile), print_button=print_button)
 

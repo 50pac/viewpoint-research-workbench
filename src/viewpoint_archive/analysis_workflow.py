@@ -1423,6 +1423,11 @@ def attach_modern_research_layers(
     bundle_risks: list[tuple[str, str]] = []
 
     report_id_set = set(spec.get("report_document_ids") or [])
+    aliases = (company_info.get("short_name") or "",) if isinstance(company_info, dict) else ()
+    cover_texts = {
+        key: str(doc.pages[0].text or "")[:250]
+        for key, doc in docs_map.items() if key in report_id_set and getattr(doc, "pages", ())
+    }
     if archive is not None and reading_dir is not None and reading_dir.is_dir():
         for doc_id in doc_ids:
             doc = docs_map.get(doc_id)
@@ -1475,10 +1480,22 @@ def attach_modern_research_layers(
                 psnap = period_snapshot_from_evidence_bundle(bundle)
                 if psnap.period and psnap.period != "未知期":
                     bundle_periods[psnap.period] = psnap
-            elif doc.meta.kind == "report" and doc_id in report_id_set and not _is_non_financial_supporting(doc):
+            elif doc.meta.kind == "report" and doc_id in report_id_set:
+                from .company_claim_scope import classify_claim_scope
+
+                if getattr(doc.meta, "date_conflict", False) or (cutoff and str(doc.meta.published_at)[:10] > cutoff):
+                    continue
                 inst = doc.meta.institution or ""
-                bundle_claims.extend(broker_claims_from_evidence_bundle(bundle, institution=inst))
-                bundle_risks.extend(extract_broker_risks_from_document(doc, institution=inst))
+                cover = cover_texts.get(doc_id, "")
+                bundle_claims.extend(broker_claims_from_evidence_bundle(
+                    bundle, institution=inst, cover_text=cover, aliases=aliases,
+                ))
+                for issuer, risk in extract_broker_risks_from_document(doc, institution=inst):
+                    scope, _ = classify_claim_scope(
+                        company_name, stock_code, title=doc.meta.title, cover_text=cover, quote_text=risk, aliases=aliases,
+                    )
+                    if scope == "target":
+                        bundle_risks.append((issuer, risk))
 
     if anchor_index:
         snapshot["evidence_anchors_index"] = anchor_index
@@ -1491,12 +1508,19 @@ def attach_modern_research_layers(
         prev = merged_by_period.get(per)
         if prev is None:
             merged_by_period[per] = bs
+        elif ((prev.document_id and bs.document_id and prev.document_id != bs.document_id)
+              or (prev.source_sha256 and bs.source_sha256 and prev.source_sha256 != bs.source_sha256)):
+            # A later correction must never be backdated to the first filing.
+            continue
         else:
             merged_by_period[per] = prev.model_copy(update={
                 "published_at": prev.published_at or bs.published_at,
                 "document_id": prev.document_id or bs.document_id,
                 "source_sha256": prev.source_sha256 or bs.source_sha256,
                 "revenue_cny": prev.revenue_cny if prev.revenue_cny is not None else bs.revenue_cny,
+                "cost_of_sales_cny": (
+                    prev.cost_of_sales_cny if prev.cost_of_sales_cny is not None else bs.cost_of_sales_cny
+                ),
                 "parent_profit_cny": prev.parent_profit_cny if prev.parent_profit_cny is not None else bs.parent_profit_cny,
                 "parent_profit_ex_nonrecurring_cny": (
                     prev.parent_profit_ex_nonrecurring_cny
@@ -1563,12 +1587,20 @@ def attach_modern_research_layers(
         snapshot["two_year_financial_review"] = review.model_dump(mode="json")
 
     if mode in {"research", "comprehensive"}:
-        snap_claims = broker_claims_from_snapshot(snapshot)
+        from .company_claim_scope import classify_claim_scope
+
+        snap_claims = [
+            c for c in broker_claims_from_snapshot(snapshot, cover_texts=cover_texts)
+            if not report_id_set or c.document_id in report_id_set
+        ]
         dedup_claims = {c.claim_id: c for c in snap_claims}
         for c in bundle_claims:
-            # Prefer structured snapshot claim if same (institution, period, metric) already present
+            # Merge the same forecast extracted twice, never collapse two reports
+            # from one institution on the same day before issuer screening.
             exists_same = any(
-                ex.institution == c.institution
+                ex.document_id == c.document_id
+                and ex.subject == c.subject
+                and ex.institution == c.institution
                 and ex.published_at == c.published_at
                 and ex.target_period == c.target_period
                 and ex.metric == c.metric
@@ -1582,7 +1614,19 @@ def attach_modern_research_layers(
             if isinstance(obs, dict) and obs.get("nature") == "risk" and obs.get("metric") == "风险事项":
                 inst = str(obs.get("institution") or "").strip()
                 stmt = str(obs.get("statement") or "").strip()
-                if inst and len(stmt) >= 5:
+                doc_id = str(obs.get("document_id") or "")
+                if ((report_id_set and doc_id not in report_id_set) or obs.get("date_conflict")
+                        or (cutoff and str(obs.get("published_at") or "")[:10] > cutoff)):
+                    continue
+                meta = getattr(docs_map.get(doc_id), "meta", None)
+                scope, _ = classify_claim_scope(
+                    company_name, stock_code,
+                    title=str(obs.get("title") or getattr(meta, "title", "")),
+                    cover_text=cover_texts.get(doc_id, ""), aliases=aliases,
+                    quote_text=str((obs.get("quote") or {}).get("text") or stmt),
+                    subject=str(obs.get("subject") or ""),
+                )
+                if scope == "target" and inst and len(stmt) >= 5:
                     all_risks.append((inst, stmt))
         if dedup_claims or all_risks:
             tracker = _review_generator(BrokerThesisTracker, cache=cache, provider=provider, spec=spec)
@@ -1643,7 +1687,9 @@ def attach_modern_research_layers(
             pit_financials_from_periods,
         )
 
-        pit_fin = pit_financials_from_periods(merged_periods, snapshot=snapshot)
+        from .buy_side_bridge import dated_for_valuation
+
+        pit_fin = pit_financials_from_periods(dated_for_valuation(merged_periods, archive, docs_map), snapshot=snapshot)
         raw_market = snapshot.get("valuation_market_points") or []
         market_points = [
             p if isinstance(p, DailyMarketPoint) else DailyMarketPoint.model_validate(p)
@@ -1700,7 +1746,8 @@ def attach_modern_research_layers(
                         if isinstance(f, dict)
                     ],
                     "what_changed": [
-                        {"title": w.get("title", ""), "summary": w.get("summary", "")}
+                        {"title": w.get("title", ""), "summary": w.get("disclosed_fact") or w.get("summary", ""),
+                         "period_span": w.get("period_span", ""), "direction": w.get("direction", "")}
                         for w in (op_review_raw.get("what_changed") or [])[:6]
                         if isinstance(w, dict)
                     ],

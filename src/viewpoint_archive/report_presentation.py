@@ -16,7 +16,8 @@ from .result_editorial import build_result_editorial, financial_binding_quality,
 _PRESENTATION_FILES = ("report_presentation.py", "report_exports.py", "report_pdf_template.py", "report_document_templates.py",
                        "result_editorial.py", "core_findings.py", "reading_brief.py", "evidence_display.py",
                        "chart_coverage.py", "financial_dimensions.py",
-                       "two_year_financial_review.py", "broker_thesis_tracker.py", "valuation_context.py")
+                       "two_year_financial_review.py", "broker_thesis_tracker.py", "valuation_context.py",
+                       "buy_side_brief.py", "buy_side_layout.py", "company_claim_scope.py", "buy_side_bridge.py")
 
 
 def presentation_fingerprint():
@@ -96,7 +97,9 @@ def _scope_text(row):
 
 def _project_two_year_review(snapshot, mode):
     saved = snapshot.get("two_year_financial_review")
-    if isinstance(saved, dict) and saved.get("headline"):
+    if isinstance(saved, dict) and saved.get("headline") and (
+        saved.get("period_metrics") or not (snapshot.get("financial_result") or {}).get("reports")
+    ):
         return saved
     if mode not in {"financial", "comprehensive"}:
         return None
@@ -123,12 +126,9 @@ def _project_two_year_review(snapshot, mode):
 
 def _project_broker_lookback(snapshot, mode):
     saved = snapshot.get("broker_thesis_lookback")
-    if isinstance(saved, dict) and (
-        saved.get("verification_pairs")
-        or saved.get("consensus_estimates")
-        or saved.get("shared_risk_factors")
-    ):
-        return saved
+    if isinstance(saved, dict) and saved:
+        from .broker_thesis_tracker import screen_archived_lookback
+        return screen_archived_lookback(snapshot)
     if mode not in {"research", "comprehensive"}:
         return None
     try:
@@ -139,7 +139,8 @@ def _project_broker_lookback(snapshot, mode):
             return None
         dumped = lookback.model_dump(mode="json")
         if (
-            dumped.get("verification_pairs")
+            (dumped.get("scope_audit") or {}).get("input_count")
+            or dumped.get("verification_pairs")
             or dumped.get("consensus_estimates")
             or dumped.get("shared_risk_factors")
         ):
@@ -151,15 +152,19 @@ def _project_broker_lookback(snapshot, mode):
 
 def _project_valuation_context(snapshot, mode):
     saved = snapshot.get("valuation_context")
-    if isinstance(saved, dict) and (
-        saved.get("multiple_stats")
-        or saved.get("return_decomposition")
-        or saved.get("peer_comparison")
-    ):
-        return saved
-    if mode not in {"financial", "comprehensive"}:
+    if not isinstance(saved, dict) or saved.get("calculation_version") != "pit-v2":
         return None
-    return None
+    spec = snapshot.get("analysis_spec") or {}
+    company = spec.get("company") or snapshot.get("company") or {}
+    code = str(company.get("code") or "") if isinstance(company, dict) else ""
+    if code and saved.get("stock_code") and code != saved["stock_code"]:
+        return None
+    cutoff = str(spec.get("cutoff") or snapshot.get("cutoff") or "")
+    latest = saved.get("latest_snapshot") or {}
+    if cutoff and any(str(p.get("trade_date") or "") > cutoff
+                      for p in [latest, *(saved.get("history_series") or [])]):
+        return None
+    return saved if latest or saved.get("multiple_stats") or saved.get("peer_comparison") else None
 
 
 def build_report_model(snapshot):

@@ -17,6 +17,7 @@ _PRESENTATION_FILES = ("report_presentation.py", "report_exports.py", "report_pd
                        "result_editorial.py", "core_findings.py", "reading_brief.py", "evidence_display.py",
                        "chart_coverage.py", "financial_dimensions.py",
                        "two_year_financial_review.py", "broker_thesis_tracker.py", "valuation_context.py",
+                       "industry_ir_insights.py",
                        "buy_side_brief.py", "buy_side_layout.py", "company_claim_scope.py", "buy_side_bridge.py")
 
 
@@ -374,6 +375,7 @@ def build_report_model(snapshot):
     two_year_review = _project_two_year_review(snapshot, mode_value)
     broker_lookback = _project_broker_lookback(snapshot, mode_value)
     valuation_context = _project_valuation_context(snapshot, mode_value)
+    industry_ir_insights = snapshot.get("industry_ir_insights") if isinstance(snapshot.get("industry_ir_insights"), dict) else None
     return {"template_version": REPORT_TEMPLATE_VERSION, "title": _result_title(snapshot),
             "mode": mode_value,
             "company": report_company(snapshot), "subtitle": subtitle,
@@ -384,6 +386,7 @@ def build_report_model(snapshot):
             "two_year_financial_review": two_year_review,
             "broker_thesis_lookback": broker_lookback,
             "valuation_context": valuation_context,
+            "industry_ir_insights": industry_ir_insights,
             "sections": list(sections.values()), "topics": topics,
             "topics_title": "重要主题与限定词" if snapshot.get("single_report_result") else "重要主题必检",
             "charts": {"rows": chart_table, "summary": (chart_coverage or {}).get("summary", {}),

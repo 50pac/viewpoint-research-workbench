@@ -760,6 +760,9 @@ def _executive_synthesis_flowables(model: dict, styles) -> list:
             pillars.append(("估值水位与同行对标", "\n".join(v_parts)))
     if isinstance(lookback, dict) and lookback.get("headline"):
         pillars.append(("机构观点验证与分歧", _text(lookback["headline"])))
+    ir_ind = model.get("industry_ir_insights")
+    if isinstance(ir_ind, dict) and ir_ind.get("headline"):
+        pillars.append(("行业景气与调研增量", _text(ir_ind["headline"])))
     if not pillars:
         return []
     out = [_p("深度研究总研判 · 执行摘要", styles, "h2")]
@@ -915,7 +918,255 @@ def _valuation_context_flowables(valuation, styles, *, compact=False, review=Non
     return out
 
 
+def _industry_ir_flowables(insights, styles):
+    """Render Chapter 4: Official IR Q&A highlights & strictly isolated industry price/supply-demand trends."""
+    if not isinstance(insights, dict):
+        return []
+    qas = insights.get("ir_qa_highlights") or []
+    trends = insights.get("industry_trends") or []
+    if not (qas or trends):
+        return []
+    out = []
+    if insights.get("headline"):
+        out.append(_note(insights["headline"], styles))
+    if qas:
+        out.append(_p("官方机构调研管理层核心问答（巨潮资讯原文提炼）", styles, "h2"))
+        qa_rows = [
+            [
+                f"{_text(item.get('topic'))}\n{_text(item.get('published_at'))}".strip(),
+                f"问：{_text(item.get('question'))}\n答：{_text(item.get('management_answer'))}",
+                _text(item.get("source_label")) or "巨潮机构调研记录",
+            ]
+            for item in qas[:10]
+        ]
+        out.append(_table(["主题与日期", "核心问答要点（管理层披露）", "原文出处"], qa_rows, [.17, .63, .20], styles, style="small", padding=4))
+    if trends:
+        out.append(_p("所属行业景气、价格与供需趋势（已严格隔离跨公司个股预测）", styles, "h2"))
+        ind_rows = [
+            [
+                _text(item.get("topic")),
+                _text(item.get("trend_summary")),
+                _text(item.get("company_implication")) or "行业景气背景，需结合公司财报核验",
+                _text(item.get("source_label")) or "行业研报",
+            ]
+            for item in trends[:8]
+        ]
+        out.append(_table(["景气维度", "行业价格与供需动态", "对本公司潜在影响", "来源"], ind_rows, [.14, .37, .31, .18], styles, style="small", padding=4))
+    limits = insights.get("limitations") or []
+    if limits:
+        out.append(_p("口径说明：" + " ".join(_text(x) for x in limits[:2]), styles, "tiny"))
+    return out
+
+
+def _tracking_and_risks_flowables(model, styles):
+    """Render Chapter 5: Next-quarter core tracking checklist & consolidated risks/boundaries."""
+    two_year = model.get("two_year_financial_review") or {}
+    valuation = model.get("valuation_context") or {}
+    lookback = model.get("broker_thesis_lookback") or {}
+    insights = model.get("industry_ir_insights") or {}
+
+    out = []
+    track_items: list[str] = []
+    seen_t: set[str] = set()
+    for item in [
+        *(insights.get("key_tracking_items") or []),
+        *(two_year.get("uncertainties") or []),
+    ]:
+        txt = _text(item)
+        if txt and txt not in seen_t and "回退" not in txt:
+            seen_t.add(txt)
+            track_items.append(txt)
+    if track_items:
+        out.append(_p("下一季度必查验证指标与跟踪清单", styles, "h2"))
+        out.append(_table(
+            ["序号", "核心跟踪与验证事项"],
+            [[f"{i:02d}", txt] for i, txt in enumerate(track_items[:10], 1)],
+            [.10, .90],
+            styles,
+            style="small",
+            padding=4,
+        ))
+
+    risk_rows: list[list[str]] = []
+    seen_r: set[str] = set()
+    for rf in (lookback.get("shared_risk_factors") or []):
+        txt = _text(rf.get("factor") if isinstance(rf, dict) else rf)
+        if txt and txt not in seen_r:
+            seen_r.add(txt)
+            risk_rows.append(["机构共识风险", txt])
+    for lim in (valuation.get("limitations") or []):
+        txt = _text(lim)
+        if txt and txt not in seen_r:
+            seen_r.add(txt)
+            risk_rows.append(["估值口径与边界", txt])
+    for lim in (insights.get("limitations") or []):
+        txt = _text(lim)
+        if txt and txt not in seen_r:
+            seen_r.add(txt)
+            risk_rows.append(["行业与调研边界", txt])
+    if risk_rows:
+        out.append(_p("关键风险提示与研究口径边界", styles, "h2"))
+        out.append(_table(["类别", "具体说明"], risk_rows[:12], [.22, .78], styles, style="small", padding=4))
+    return out
+
+
+def _research_report_story(model, styles):
+    """High-density buy-side deep research PDF (12-25 pages) with full TOC, Ch1-Ch5 & compact source appendix (no 470-note dump)."""
+    story = []
+
+    def section(title, key, intro="", *, new_page=True):
+        if new_page:
+            story.append(PageBreak())
+        else:
+            story.append(Spacer(1, 4 * mm))
+        heading = _p(title, styles, "h1" if new_page else "h2")
+        heading.section_key = key
+        story.append(heading)
+        if intro:
+            story.append(_p(intro, styles, "small"))
+
+    def subheading(title):
+        story.append(_p(title, styles, "h2"))
+
+    # --- Cover ---
+    story.extend([Spacer(1, 7 * mm), _p("DEEP CHECK · 深度研究报告", styles, "small"), Spacer(1, 3 * mm)])
+    heading = _p(model.get("company") or "投研分析", styles, "cover")
+    heading.section_key = "report-summary"
+    story.extend([heading, _p((model.get("title") or "深度研究报告") + " · 买方高密度深度研究报告", styles, "subtitle")])
+    meta_bits = []
+    for line in model.get("metadata", []):
+        txt = _text(line)
+        if "历史截止日" in txt or "任务创建时间" in txt:
+            meta_bits.append(re.sub(r"分析任务：[^·]+·\s*", "", txt))
+    if meta_bits:
+        story.append(_p("  |  ".join(meta_bits), styles, "small"))
+    story.append(Spacer(1, 4 * mm))
+    exec_synth = _executive_synthesis_flowables(model, styles)
+    story.extend(exec_synth)
+    if model.get("materials"):
+        story.extend(_materials(model["materials"], styles))
+
+    # --- TOC / Navigation ---
+    section("阅读导航与分析口径", "report-navigation")
+    toc = TableOfContents()
+    toc.levelStyles = [styles["toc"]]
+    story.extend([toc, Spacer(1, 7 * mm)])
+    subheading("本次分析")
+    for line in model.get("metadata", []):
+        txt = _text(line)
+        if re.match(r"^(?:目标公司|状态|结论分类)\s*[:：]", txt):
+            continue
+        if txt.startswith("本报告呈现选定资料的分析结论"):
+            continue
+        story.append(_p(line, styles, "small"))
+    subheading("如何阅读")
+    story.append(_p(
+        "本报告为高密度买方深度研究版，聚焦经营与财务复盘、两年历史估值与同行对标、个股机构观点验证、行业景气与管理层调研问答，以及下季核心跟踪清单；"
+        "全部 400+ 项机械附注与长原文底稿已剥离至工作台「全量审计底稿版」，不干扰主报告阅读。",
+        styles,
+        "small",
+    ))
+
+    # --- Chapters 1-5 ---
+    chapter_no = 0
+    two_year = model.get("two_year_financial_review")
+    if isinstance(two_year, dict) and two_year.get("headline"):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  两年经营复盘（财务与主营深度复盘）",
+            "report-two-year-review",
+            "严格区分披露事实、管理层解释与 AI 推论三层证据，涵盖单季差分、毛利变动分解、现金覆盖及分业务毛利贡献。",
+        )
+        story.extend(_two_year_review_flowables(two_year, styles, compact=False, sources=model.get("sources")))
+
+    valuation = model.get("valuation_context")
+    if isinstance(valuation, dict) and (
+        valuation.get("latest_snapshot")
+        or valuation.get("multiple_stats")
+        or valuation.get("return_decomposition")
+        or valuation.get("peer_comparison")
+    ):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  两年历史估值拆解、同行对标与压力测试",
+            "report-valuation-context",
+            "历史点位严格绑定交易日当日已公开财报（零未来信息），涵盖滚动 TTM 估值、Q4 退出窗口压力测试、历史曲线与 5 家同行溢折价归因。",
+        )
+        story.extend(_valuation_context_flowables(valuation, styles, compact=False, review=two_year))
+
+    lookback = model.get("broker_thesis_lookback")
+    if isinstance(lookback, dict) and (
+        lookback.get("scope_audit")
+        or lookback.get("verification_pairs")
+        or lookback.get("consensus_estimates")
+        or lookback.get("shared_risk_factors")
+    ):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  多机构观点追踪与后续公开披露验证",
+            "report-broker-lookback",
+            "严格遵守发行人范围核查与时点合规（披露日 > 研报日），补充隐含 Q4 业绩门槛测算与左右对照核验。",
+        )
+        story.extend(_broker_lookback_flowables(lookback, styles, compact=False, review=two_year, sources=model.get("sources")))
+
+    insights = model.get("industry_ir_insights")
+    if isinstance(insights, dict) and (insights.get("ir_qa_highlights") or insights.get("industry_trends")):
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  行业景气趋势与管理层调研核心问答",
+            "report-industry-ir",
+            "提炼官方巨潮机构调研纪要中的管理层一线表态，以及所属行业研报的价格与供需趋势（严格隔离其他上市公司盈利预测）。",
+        )
+        story.extend(_industry_ir_flowables(insights, styles))
+
+    track_risk_flowables = _tracking_and_risks_flowables(model, styles)
+    if track_risk_flowables:
+        chapter_no += 1
+        section(
+            f"第 {chapter_no} 章  核心逻辑、关键风险与下季跟踪清单",
+            "report-tracking-risks",
+            "集中列出下一份定期报告必查的核心验证变量、机构共识风险与数据口径边界。",
+        )
+        story.extend(track_risk_flowables)
+
+    # --- Compact Appendix: Source Catalogue ---
+    sources = model.get("sources") or []
+    section(
+        "附录  本次引用原件目录",
+        "report-sources",
+        "以下为本次深度研究引用的全部官方财报、个股研报、机构调研纪要与行业参考资料；全量附注与长原文可在工作台切换「全量审计底稿版」导出。",
+    )
+    if sources:
+        src_rows = [
+            [
+                _text(s.get("ref")),
+                _text(s.get("title")) or "未标注标题",
+                _text(s.get("institution")) or "—",
+                _text(s.get("published_at"))[:10] or "—",
+            ]
+            for s in sources
+        ]
+        story.append(_table(["编号", "原件标题", "发布机构", "公开日期"], src_rows, [.10, .48, .26, .16], styles, style="small", padding=4))
+    else:
+        story.append(_p("本记录未登记完整来源目录。", styles, "small"))
+
+    story.extend([
+        Spacer(1, 5 * mm),
+        _p(
+            "任务：" + _text(model.get("run_id"))
+            + "  |  结果版本：" + _text(model.get("version"))
+            + "  |  模板：" + _text(model.get("template_version"))
+            + "  |  模式：买方高密度深度研究版",
+            styles,
+            "tiny",
+        ),
+    ])
+    return story
+
+
 def _build_story(model, styles):
+    if model.get("report_profile") == "research":
+        return _research_report_story(model, styles)
     if model.get("report_profile") == "deep":
         return _deep_research_story(model, styles)
     if model.get("reading_brief"):
@@ -1030,6 +1281,14 @@ def _build_story(model, styles):
                 "严格遵守发行人范围核查与时点合规（披露日 > 研报日），补充隐含 Q4 业绩门槛测算，左右对照当时研报原话与后续公开披露验证。",
                 new_page=True)
         story.extend(_broker_lookback_flowables(lookback, styles, compact=False, review=two_year, sources=model.get("sources")))
+
+    insights = model.get("industry_ir_insights")
+    if isinstance(insights, dict) and (insights.get("ir_qa_highlights") or insights.get("industry_trends")):
+        chapter_no += 1
+        section(f"第 {chapter_no} 章  行业景气趋势与管理层调研核心问答", "report-industry-ir",
+                "提炼官方机构调研纪要中的管理层一线表态，以及所属行业研报的价格与供需趋势（已隔离跨公司个股预测）。",
+                new_page=True)
+        story.extend(_industry_ir_flowables(insights, styles))
 
     editorial = model.get("editorial") or {}
     groups = list(editorial.get("research_groups") or [])

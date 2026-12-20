@@ -100,7 +100,7 @@ def _normalize(supplied):
     if spec.get("material_end") and date.fromisoformat(str(spec["material_end"])) > min(cutoff, date.today()):
         raise ValueError("材料公开日期结束日不能晚于本次分析截止日或今天")
     starts = {}
-    for key, days in (("financial_start", 1096), ("report_start", 365)):
+    for key, days in (("financial_start", 1096), ("report_start", 730)):
         start = date.fromisoformat(str(spec.get("material_start") or spec.get(key) or end - timedelta(days=days)))
         if start > end:
             raise ValueError("资料检索开始日期晚于截止日期")

@@ -75,8 +75,9 @@ def report_filename(snapshot, extension, *, profile="full"):
     name = report_company(snapshot)
     name = re.sub(r'[\\/:*?"<>|\r\n]', "_", name)[:60]
     suffix = (
-        "_深度研究报告" if profile == "deep" and extension in {"pdf", "html", "docx"}
-        else ("_阅读版" if profile == "reading" and extension in {"pdf", "html", "docx"} else "")
+        "_买方深度研究报告" if profile == "research" and extension in {"pdf", "html", "docx"}
+        else ("_精炼简报版" if profile == "deep" and extension in {"pdf", "html", "docx"}
+              else ("_阅读版" if profile == "reading" and extension in {"pdf", "html", "docx"} else ""))
     )
     return f"{name}_{_result_title(snapshot)}_{snapshot.get('id', 'result')[:8]}_v{snapshot.get('result_version', 1)}{suffix}.{extension}"
 
@@ -451,7 +452,7 @@ def metadata_lines(snapshot):
 
 def _visual_model(snapshot, profile):
     from .report_presentation import build_report_model
-    if profile not in {"deep", "reading", "full"}:
+    if profile not in {"research", "deep", "reading", "full"}:
         raise ValueError("不支持的报告篇幅")
     model = build_report_model(snapshot)
     model["report_profile"] = profile
@@ -547,7 +548,7 @@ def export_report(snapshot, extension, *, profile="full"):
                  "json": lambda s: json.dumps(s, ensure_ascii=False, indent=2, default=str).encode("utf-8")}
     if extension not in exporters:
         raise ValueError("不支持的报告格式")
-    if profile not in {"deep", "reading", "full"}:
+    if profile not in {"research", "deep", "reading", "full"}:
         raise ValueError("不支持的报告篇幅")
     if extension in {"pdf", "html", "docx"} and profile != "full":
         return exporters[extension](snapshot, profile=profile)

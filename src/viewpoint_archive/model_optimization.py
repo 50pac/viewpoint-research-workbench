@@ -45,6 +45,7 @@ STRONG_TASKS = frozenset({
     "broker_review",
     "broker_thesis_tracker",
     "valuation_context",
+    "industry_ir_insights",
     "incremental_quarter_update",
     "comprehensive_write",
 })

@@ -1676,6 +1676,7 @@ def attach_modern_research_layers(
             snapshot["broker_thesis_lookback"] = lookback.model_dump(mode="json")
 
     if mode in {"financial", "comprehensive"} and merged_periods:
+        from .buy_side_bridge import dated_for_valuation
         from .valuation_context import (
             DailyMarketPoint,
             PeerValuationSnapshot,
@@ -1686,8 +1687,6 @@ def attach_modern_research_layers(
             fetch_eastmoney_peer_snapshots,
             pit_financials_from_periods,
         )
-
-        from .buy_side_bridge import dated_for_valuation
 
         pit_fin = pit_financials_from_periods(dated_for_valuation(merged_periods, archive, docs_map), snapshot=snapshot)
         raw_market = snapshot.get("valuation_market_points") or []
@@ -1787,6 +1786,57 @@ def attach_modern_research_layers(
                     output_dir=calls_dir,
                 )
             snapshot["valuation_context"] = valuation.model_dump(mode="json")
+
+    # Step 8: Synthesize official IR Q&A records & industry report price/supply-demand signals (strictly isolated)
+    supporting_docs = [
+        docs_map[doc_id]
+        for doc_id in (spec.get("supporting_document_ids") or [])
+        if doc_id in docs_map
+    ]
+    if supporting_docs:
+        from .industry_ir_insights import (
+            IndustryIrInsightsGenerator,
+            is_industry_report_document,
+            is_ir_document,
+        )
+
+        relevant_supporting = [
+            d for d in supporting_docs if is_ir_document(d) or is_industry_report_document(d)
+        ]
+        if relevant_supporting:
+            ir_gen = _review_generator(IndustryIrInsightsGenerator, cache=cache, provider=provider, spec=spec)
+            op_raw = snapshot.get("two_year_financial_review") or {}
+            op_ctx = {
+                "headline": op_raw.get("headline", ""),
+                "how_it_makes_money": (op_raw.get("how_it_makes_money") or {}).get("summary", ""),
+                "quarterly_metrics": (op_raw.get("quarterly_metrics") or [])[-4:],
+            }
+            try:
+                ir_report = ir_gen.generate(
+                    company_name,
+                    relevant_supporting,
+                    stock_code=stock_code,
+                    operational_summary=op_ctx,
+                    use_ai=effective_use_ai,
+                    reasoning_effort="low",
+                    output_dir=calls_dir,
+                )
+            except Exception as exc:
+                if not effective_use_ai:
+                    raise
+                ir_report = ir_gen.generate(
+                    company_name,
+                    relevant_supporting,
+                    stock_code=stock_code,
+                    operational_summary=op_ctx,
+                    use_ai=False,
+                    output_dir=calls_dir,
+                )
+                ir_report = ir_report.model_copy(
+                    update={"limitations": (*ir_report.limitations, f"AI 调研与行业提炼已回退为确定性基线：{exc}")}
+                )
+            if ir_report.ir_qa_highlights or ir_report.industry_trends:
+                snapshot["industry_ir_insights"] = ir_report.model_dump(mode="json")
 
 
 def _history_revision(archive, db):

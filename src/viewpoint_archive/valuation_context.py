@@ -29,7 +29,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from statistics import median
@@ -1128,6 +1128,24 @@ def _eastmoney_get_json(
     raise last_exc
 
 
+def _eastmoney_quote_trade_date(row: dict[str, Any]) -> str:
+    """从东方财富行情快照中提取真实交易所交易日（优先 f297，其次 f124 时间戳）。"""
+    raw_f297 = str(row.get("f297") or "").strip()
+    if re.fullmatch(r"\d{8}", raw_f297):
+        return f"{raw_f297[:4]}-{raw_f297[4:6]}-{raw_f297[6:8]}"
+    norm_f297 = _normalize_date(raw_f297)
+    if norm_f297:
+        return norm_f297
+    raw_ts = row.get("f124")
+    if isinstance(raw_ts, (int, float)) and raw_ts > 1_000_000_000:
+        try:
+            dt = datetime.fromtimestamp(float(raw_ts), timezone(timedelta(hours=8)))
+            return dt.date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            pass
+    return ""
+
+
 def _eastmoney_batch_quotes(
     secids: Sequence[str],
     *,
@@ -1143,8 +1161,9 @@ def _eastmoney_batch_quotes(
             "fltt": "2",
             "secids": ",".join(clean_secids),
             # f12=code, f14=name, f20=market_cap, f23=PB, f37=ROE(%), f38=total_shares,
-            # f41=RevYoY(%), f46=ProfitYoY(%), f49=GrossMargin(%), f115=PE(TTM)
-            "fields": "f2,f12,f14,f20,f23,f37,f38,f41,f46,f49,f115",
+            # f41=RevYoY(%), f46=ProfitYoY(%), f49=GrossMargin(%), f115=PE(TTM),
+            # f124=quote unix timestamp, f297=exchange trade date YYYYMMDD
+            "fields": "f2,f12,f14,f20,f23,f37,f38,f41,f46,f49,f115,f124,f297",
         },
         timeout=timeout,
     )
@@ -1271,7 +1290,7 @@ def fetch_eastmoney_peer_snapshots(
     rows_by_code: dict[str, dict[str, Any]] = {}
     missing_secids: list[str] = []
     for code, secid in secid_by_code.items():
-        cache_file = (Path(cache_dir) / f"peer_v3_{code}_{today_str}.json") if cache_dir else None
+        cache_file = (Path(cache_dir) / f"peer_v4_{code}_{today_str}.json") if cache_dir else None
         if cache_file is not None and cache_file.is_file():
             try:
                 loaded = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -1288,7 +1307,7 @@ def fetch_eastmoney_peer_snapshots(
             for code, row in fetched.items():
                 rows_by_code[code] = row
                 if cache_dir is not None:
-                    cf = Path(cache_dir) / f"peer_v3_{code}_{today_str}.json"
+                    cf = Path(cache_dir) / f"peer_v4_{code}_{today_str}.json"
                     cf.parent.mkdir(parents=True, exist_ok=True)
                     cf.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
         except Exception as exc:
@@ -1310,10 +1329,11 @@ def fetch_eastmoney_peer_snapshots(
         prof_g = _dec(data.get("f46"))
         gm = _dec(data.get("f49"))
         roe = _dec(data.get("f37"))
+        quote_date = _eastmoney_quote_trade_date(data) or today_str
         results.append(PeerValuationSnapshot(
             company=name,
             stock_code=code,
-            as_of_date=today_str,
+            as_of_date=quote_date,
             market_cap_cny=mc,
             pe_ttm=pe,
             pb=pb,

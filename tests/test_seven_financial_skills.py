@@ -157,3 +157,55 @@ def test_skills_ledger_honestly_marks_missing_skills_as_skipped():
     report = build_financial_skills_execution_report({"id": "empty", "sources": {}, "findings": []})
     assert report.executed_count == 0
     assert all(rec.status == "skipped" for rec in report.skill_ledger)
+
+
+def test_eastmoney_peer_snapshots_use_real_exchange_trade_date(monkeypatch):
+    """周末/休市/盘前拉取东财同行快照时必须使用真实交易日 f297/f124，避免同日 PIT 误剔除导致 comps-analysis 失活。"""
+    from decimal import Decimal as D
+
+    from viewpoint_archive import valuation_context as vc
+
+    fake_rows = {
+        "002709": {
+            "f12": "002709",
+            "f14": "天赐材料",
+            "f20": 45000000000,
+            "f23": 3.5,
+            "f37": 9.8,
+            "f41": 12.1,
+            "f46": 18.5,
+            "f49": 21.4,
+            "f115": 28.6,
+            "f297": 20261218,
+            "f124": 1797579276,
+        },
+        "002409": {
+            "f12": "002409",
+            "f14": "雅克科技",
+            "f20": 32000000000,
+            "f23": 4.1,
+            "f37": 13.2,
+            "f41": 24.0,
+            "f46": 29.0,
+            "f49": 31.2,
+            "f115": 35.4,
+            "f124": 1797579285,
+        },
+    }
+    monkeypatch.setattr(vc, "_eastmoney_batch_quotes", lambda secids, timeout=12.0: fake_rows)
+    snaps, warns = vc.fetch_eastmoney_peer_snapshots(["002709", "002409"])
+    assert not warns
+    assert len(snaps) == 2
+    assert all(p.as_of_date == "2026-12-18" for p in snaps)
+
+    target = vc.PeerValuationSnapshot(
+        company="多氟多",
+        stock_code="002407",
+        as_of_date="2026-12-18",
+        market_cap_cny=D("23800000000"),
+        pe_ttm=D("32.87"),
+        pb=D("2.75"),
+    )
+    comp = vc.build_peer_comparison(target, snaps)
+    assert len(comp.peers) == 2
+

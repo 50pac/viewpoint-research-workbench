@@ -942,17 +942,17 @@ def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
     effort = st.session_state.get("wb-reasoning-effort", "auto")
     extras.update(normalize_model_options({"model_provider": selected, "reasoning_effort": effort}))
     store.save(key, model_provider=selected, reasoning_effort=effort)
-    with st.expander("高级选项（历史估值联网、可比同行与 AI 撰写）", expanded=False, key=key + "-modern-options"):
+    with st.expander("高级选项（默认全开：7 大金融技能 · 历史估值联网、可比同行与 AI 综合）", expanded=False, key=key + "-modern-options"):
         if mode in {"financial", "comprehensive"}:
             fetch_val = st.checkbox(
-                "分析时自动联网获取两年未复权日行情（生成历史估值曲线与收益拆解）",
+                "分析时自动联网获取两年未复权日行情与同行业可比龙头（默认开启，激活估值对标与情景压力测试）",
                 value=bool(draft.get("fetch_valuation_market", True)),
                 key=key + "-fetch-valuation",
             )
             peer_raw = st.text_input(
-                "可选：可比同行 6 位 A 股代码（逗号分隔，最多 12 家）",
+                "可选：自定义可比同行 6 位 A 股代码（留空则自动拉取东财同行业前 5 家龙头）",
                 value=str(draft.get("valuation_peer_codes_text") or ""),
-                placeholder="例如：300308, 300502, 300394",
+                placeholder="留空自动识别同行业龙头；也可手动填写如：002709, 002409",
                 key=key + "-valuation-peers",
             )
             valid_peers, invalid_peers = _parse_peer_codes_input(peer_raw)
@@ -965,9 +965,9 @@ def _modern_layer_options(mode: str, store, key: str) -> tuple[dict, bool]:
             if valid_peers:
                 extras["valuation_peer_codes"] = valid_peers
                 if not fetch_val:
-                    st.caption("提示：已填写可比同行代码，勾选上方「自动联网获取两年未复权日行情」可在分析时自动拉取同行估值。")
+                    st.caption("提示：已填写可比同行代码，勾选上方「自动联网获取两年未复权日行情与同行业可比龙头」可在分析时自动拉取同行估值。")
         use_ai_modern = st.checkbox(
-            "启用两年经营复盘、机构观点回看与估值溢折价归因 AI 综合撰写（默认开启，命中 SQLite 缓存 0 新增调用）",
+            "启用 7 大金融技能 AI 深度综合（两年经营复盘、机构观点回看、估值溢折价归因、调研与行业洞见；默认开启）",
             value=bool(draft.get("use_ai_modern_layers", True)),
             key=key + "-use-ai-modern",
         )
@@ -1050,6 +1050,52 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
     recommendations = {kind: recommend_document_ids([row["value"] for identifier, row in by_id.items() if identifier in eligible_ids],
         comparison_type="range_analysis", count=14 if kind == "disclosure" else 2, kind=kind)
         for kind in ("disclosure", "report")}
+
+    # 推荐用于激活第 4/5 章（调研纪要 + 行业研报 + 催化日历）的补充资料：最多 3 份调研 + 5 份行业研报
+    def _pick_recommended_supporting(candidate_ids: list[str]) -> list[str]:
+        ir_ids: list[str] = []
+        ind_ids: list[str] = []
+        ordered = sorted(
+            candidate_ids,
+            key=lambda ident: str(by_id[ident].get("published_at") or ""),
+            reverse=True,
+        )
+        for ident in ordered:
+            title = str(by_id[ident].get("title") or "")
+            if any(k in title for k in ("投资者关系", "调研", "业绩说明会", "路演")):
+                if len(ir_ids) < 3:
+                    ir_ids.append(ident)
+            elif any(k in title for k in ("行业", "周报", "月报", "策略", "深度", "跟踪")):
+                if len(ind_ids) < 5:
+                    ind_ids.append(ident)
+        return (ir_ids + ind_ids)[:8]
+
+    pre_supporting_pool = [
+        identifier for identifier, row in by_id.items()
+        if identifier in eligible_ids
+        and ((not row["online"] and (mode == "research" or row["kind"] != "disclosure"))
+             or (row["online"] and row["kind"] == "supporting"))
+    ]
+    recommended_supporting_all = _pick_recommended_supporting(pre_supporting_pool)
+    if mode == "comprehensive" and (recommendations["disclosure"] or recommendations["report"] or recommended_supporting_all):
+        all_rec_summary = (
+            f"财报 {len(recommendations['disclosure'])} 份 + 研报 {len(recommendations['report'])} 份"
+            f" + 调研/行业补充 {len(recommended_supporting_all)} 份"
+        )
+        if st.button(
+            f"一键采用全套推荐资料（{all_rec_summary}，激活 7/7 金融技能）",
+            key=key + "-recommend-all-seven-skills",
+            type="secondary",
+        ):
+            if recommendations["disclosure"]:
+                st.session_state[financial_widget] = recommendations["disclosure"]
+            if recommendations["report"]:
+                st.session_state[key + "-report_ids"] = recommendations["report"]
+            if recommended_supporting_all:
+                picked_main = set(recommendations["disclosure"]) | set(recommendations["report"])
+                st.session_state[key + "-supporting"] = [
+                    ident for ident in recommended_supporting_all if ident not in picked_main
+                ]
     selected_before = set(st.session_state.get(financial_widget, draft.get("financial_ids", []))) | set(
         st.session_state.get(key + "-report_ids", draft.get("report_ids", []))) | set(
         st.session_state.get(key + "-supporting", draft.get("supporting_ids", [])))
@@ -1112,8 +1158,13 @@ def _select_documents(archive, company, mode, store, key, cutoff=None):
         and (not by_id[identifier]["online"] or by_id[identifier]["kind"] == "supporting")
     ]
     supporting += [identifier for identifier in st.session_state[extra_key] if identifier not in supporting]
+    recommended_supporting = _pick_recommended_supporting([i for i in supporting if i in eligible_ids])
+    if recommended_supporting:
+        st.caption(f"清单内推荐 {len(recommended_supporting)} 份调研纪要与行业研报（激活第 4 章调研/行业洞察与第 5 章催化日历）。")
+        if st.button("采用推荐调研纪要与行业研报（激活 7 技能）", key=key + "-recommend-supporting"):
+            st.session_state[extra_key] = recommended_supporting
     extra = _material_checklist("其他参考资料（含机构调研纪要与行业研报，可选，最多十二份）", supporting, widget=extra_key,
-        maximum=12, by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable)
+        maximum=12, by_id=by_id, eligible_ids=eligible_ids, unavailable=unavailable, recommended=recommended_supporting)
     store.save(key, financial_ids=financial_ids, report_ids=report_ids, supporting_ids=extra, cutoff=cutoff.isoformat())
     if mode == "comprehensive" and financial_ids and not report_ids:
         st.info("当前已选财报，但没有可用研报。可以补选研报继续综合分析，也可以保留财报改用财报分析。")

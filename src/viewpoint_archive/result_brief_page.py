@@ -756,6 +756,148 @@ def _show_valuation_inputs(snapshot, key, *, documents=None, archive=None):
                 st.warning("缺少有效行情和财报，请检查 CSV 日期是否在本次分析范围内。")
 
 
+def _get_skills_execution(snapshot, cache):
+    """获取或实时计算 7 大金融技能执行审计与三表/前瞻/催化产物。"""
+    if isinstance(cache, dict) and cache.get("financial_skills_execution") is not None:
+        return cache["financial_skills_execution"]
+    saved = snapshot.get("financial_skills_execution")
+    if isinstance(saved, dict) and saved.get("skill_ledger"):
+        result = saved
+    else:
+        from .financial_skills_engine import build_financial_skills_execution_report
+
+        result = build_financial_skills_execution_report(snapshot).model_dump(mode="json")
+    if isinstance(cache, dict):
+        cache["financial_skills_execution"] = result
+    return result
+
+
+def _show_financial_skills_ledger(skills_exec: dict, key: str) -> None:
+    """在工作台结果页顶部直观展示 7 大金融技能的真实执行状态。"""
+    ledger = skills_exec.get("skill_ledger") or []
+    if not ledger:
+        return
+    executed = int(skills_exec.get("executed_count") or 0)
+    total = int(skills_exec.get("total_skills") or len(ledger))
+    status_badge = {"executed": "已执行", "partial": "部分执行", "skipped": "未激活"}
+    mode_badge = {
+        "deterministic": "确定性代码",
+        "ai_synthesized": "AI 深度综合",
+        "hybrid": "代码计算 + AI 综合",
+        "none": "—",
+    }
+    label = f"7 大金融投研技能真实执行审计（已完整激活 {executed}/{total} 项）"
+    with st.expander(label, expanded=(executed == total), key=key + "-skills-ledger"):
+        rows = [
+            {
+                "金融技能": f"{r.get('skill_name', '')} ({r.get('skill_id', '')})",
+                "对应章节": r.get("chapter_ref", ""),
+                "状态": status_badge.get(r.get("status", ""), r.get("status", "")),
+                "执行模式": mode_badge.get(r.get("mode", ""), r.get("mode", "")),
+                "真实产出摘要": r.get("output_summary", ""),
+            }
+            for r in ledger
+            if isinstance(r, dict)
+        ]
+        st.dataframe(rows, hide_index=True, width="stretch")
+
+
+def _show_three_statement_audit_ui(skills_exec: dict, key: str) -> None:
+    """在经营复盘下方展示 3-statement-model 三表联动勾稽体检。"""
+    audit = skills_exec.get("three_statement_audit") or {}
+    checks = audit.get("period_checks") or []
+    if not checks:
+        return
+    with st.expander("三表联动勾稽与盈利质量体检（3-statement-model）", expanded=True, key=key + "-3stmt-audit"):
+        if audit.get("summary"):
+            st.caption(str(audit["summary"]))
+        rows = [
+            {
+                "期间": c.get("period", ""),
+                "营收": c.get("revenue_yi", "—"),
+                "毛利率(重算)": c.get("recomputed_gm_pct", "—"),
+                "勾稽校验": c.get("gm_tie_out", "—"),
+                "扣非占比": c.get("core_profit_share_pct", "—"),
+                "净现比(OCF/NI)": c.get("ocf_to_ni_ratio", "—"),
+                "收现比(OCF/Rev)": c.get("ocf_to_rev_pct", "—"),
+                "简化FCF": c.get("simple_fcf_yi", "—"),
+                "质量标记": c.get("quality_flag") or "正常",
+            }
+            for c in checks
+            if isinstance(c, dict)
+        ]
+        st.dataframe(rows, hide_index=True, width="stretch")
+
+
+def _show_industry_ir_and_outlook_ui(snapshot: dict, skills_exec: dict, key: str) -> None:
+    """展示第 4 章（机构调研与行业动态）和第 5 章（下季业绩前瞻与未来 1-2 季催化日历）。"""
+    insights = snapshot.get("industry_ir_insights") or {}
+    ir_items = insights.get("ir_qa_highlights") or []
+    ind_items = insights.get("industry_trends") or []
+    if ir_items or ind_items or insights.get("headline"):
+        st.subheader("机构调研纪要与行业景气动态")
+        if insights.get("headline"):
+            st.info(str(insights["headline"]))
+        if ir_items:
+            st.markdown("**管理层调研核心问答（巨潮官方记录）**")
+            for item in ir_items[:6]:
+                if not isinstance(item, dict):
+                    continue
+                topic = item.get("topic") or "经营跟踪"
+                q_txt = item.get("question") or ""
+                ans = item.get("management_answer") or ""
+                src = item.get("source_label") or item.get("published_at") or ""
+                st.write(f"- **[{topic}] {q_txt}** — {ans}" + (f"  `{src}`" if src else ""))
+        if ind_items:
+            st.markdown("**行业价格、供需与政策动态（严格隔离本公司预测）**")
+            for item in ind_items[:6]:
+                if not isinstance(item, dict):
+                    continue
+                topic = item.get("topic") or "行业动态"
+                txt = item.get("trend_summary") or ""
+                imp = item.get("company_implication") or ""
+                src = item.get("source_label") or ""
+                line = f"- **{topic}**：{txt}"
+                if imp:
+                    line += f"（传导含义：{imp}）"
+                if src:
+                    line += f"  `{src}`"
+                st.write(line)
+
+    preview = skills_exec.get("earnings_preview") or {}
+    catalysts = skills_exec.get("catalyst_calendar") or []
+    if preview or catalysts:
+        next_p = preview.get("next_period") or "下一季度"
+        st.subheader(f"{next_p} 业绩前瞻与未来 1-2 季催化日历")
+        if preview:
+            if preview.get("baseline_hurdle"):
+                st.info(f"基准门槛：{preview['baseline_hurdle']}")
+            if preview.get("broker_implied_hurdle"):
+                st.write(f"- **券商预测隐含门槛**：{preview['broker_implied_hurdle']}")
+            bulls = preview.get("bull_triggers") or []
+            bears = preview.get("bear_triggers") or []
+            if bulls:
+                st.write("- **看多超预期触发条件**：" + "；".join(str(x) for x in bulls))
+            if bears:
+                st.write("- **看空证伪触发条件**：" + "；".join(str(x) for x in bears))
+            metrics = preview.get("focus_metrics") or []
+            if metrics:
+                st.caption("核心跟踪指标：" + " ｜ ".join(str(m) for m in metrics[:5]))
+        if catalysts:
+            st.markdown("**未来 1-2 季核心催化事件日历（catalyst-calendar）**")
+            rows = [
+                {
+                    "预计窗口": c.get("time_window", ""),
+                    "催化事件": c.get("event_title", ""),
+                    "影响方向/关注点": c.get("impact_direction", ""),
+                    "核验依据": c.get("verification_basis", ""),
+                }
+                for c in catalysts
+                if isinstance(c, dict)
+            ]
+            st.dataframe(rows, hide_index=True, width="stretch")
+
+
 def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None, documents=None, archive=None):
     """Render the default brief; return True only when full review is requested.
 
@@ -781,6 +923,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
         st.warning(binding["notice"])
 
     # Unified Deep Research Executive Summary card (combining Operational + Valuation + Broker conclusions)
+    skills_exec = _get_skills_execution(snapshot, cache)
     summary_pillars: list[tuple[str, str]] = []
     two_year_raw = snapshot.get("two_year_financial_review")
     if isinstance(two_year_raw, dict) and two_year_raw.get("headline"):
@@ -799,6 +942,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
             st.markdown("**深度研究总研判 · 执行摘要**")
             for title_lbl, body_txt in summary_pillars:
                 st.write(f"- **{title_lbl}**：{body_txt}")
+    _show_financial_skills_ledger(skills_exec, key)
 
     counts = brief["finding_counts"]
     overview = brief.get("status_overview")
@@ -831,9 +975,11 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     # Numbered Deep Research Report Chapters
     if mode in {"financial", "comprehensive"}:
         _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
+        _show_three_statement_audit_ui(skills_exec, key)
         _show_valuation_context(snapshot, key, cache, documents=documents or {}, archive=archive)
     if mode in {"research", "comprehensive"}:
         _show_broker_review(snapshot, key, scoped_cache, documents or {}, archive=archive)
+    _show_industry_ir_and_outlook_ui(snapshot, skills_exec, key)
 
     core = [item for item in brief["core_findings"]
             if item.get("target_scope") in {"current_actual", "current_forecast"}]

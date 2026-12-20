@@ -1707,7 +1707,14 @@ def attach_modern_research_layers(
             if archive is not None and hasattr(archive, "root")
             else None
         )
-        fetch_market = bool(spec.get("fetch_valuation_market", False))
+        if "fetch_valuation_market" in spec:
+            fetch_market = bool(spec["fetch_valuation_market"])
+        else:
+            # 生产运行（Antigravity/Codex CLI）默认自动联网拉取两年行情与同行业可比龙头，
+            # 离线/测试桩 provider 保持默认 False 以避免测试触发外网请求。
+            fetch_market = isinstance(raw_provider, CLI_PROVIDERS) and not bool(
+                getattr(raw_provider, "offline_stub", False)
+            )
         end_d = date.fromisoformat(cutoff) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cutoff) else date.today()
         two_years_ago = end_d.replace(
             year=end_d.year - 2,
@@ -1788,11 +1795,17 @@ def attach_modern_research_layers(
             snapshot["valuation_context"] = valuation.model_dump(mode="json")
 
     # Step 8: Synthesize official IR Q&A records & industry report price/supply-demand signals (strictly isolated)
-    supporting_docs = [
-        docs_map[doc_id]
-        for doc_id in (spec.get("supporting_document_ids") or [])
-        if doc_id in docs_map
-    ]
+    # 扫描本次已选的全部资料（不限于 supporting_document_ids），避免调研纪要/行业研报放错栏位被漏掉
+    step8_doc_ids = list(
+        dict.fromkeys(
+            [
+                *(spec.get("supporting_document_ids") or []),
+                *(spec.get("report_document_ids") or []),
+                *(spec.get("financial_document_ids") or []),
+            ]
+        )
+    )
+    supporting_docs = [docs_map[doc_id] for doc_id in step8_doc_ids if doc_id in docs_map]
     if supporting_docs:
         from .industry_ir_insights import (
             IndustryIrInsightsGenerator,

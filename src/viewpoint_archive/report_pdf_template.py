@@ -341,7 +341,63 @@ def _source_aliases_map(sources):
     return aliases
 
 
-def _two_year_review_flowables(review, styles, *, compact=False, sources=None):
+def _three_statement_audit_flowables(skills_exec, styles):
+    """Render 3-statement-model tie-out & earnings quality table inside Chapter 1."""
+    if not isinstance(skills_exec, dict):
+        return []
+    audit = skills_exec.get("three_statement_audit")
+    if not isinstance(audit, dict) or not audit.get("period_checks"):
+        return []
+    out = [_p("三表联动勾稽与盈利质量体检（3-statement-model）", styles, "h2")]
+    if audit.get("summary"):
+        out.append(_p(_text(audit["summary"]), styles, "small"))
+    rows = [
+        [
+            _text(r.get("period")),
+            _text(r.get("revenue_yi")),
+            f"{_text(r.get('recomputed_gm_pct'))}\n({_text(r.get('gm_tie_out'))})",
+            _text(r.get("core_profit_share_pct")),
+            _text(r.get("ocf_to_ni_ratio")),
+            _text(r.get("ocf_to_rev_pct")),
+            _text(r.get("simple_fcf_yi")),
+            _text(r.get("quality_flag")),
+        ]
+        for r in audit["period_checks"]
+    ]
+    out.append(_table(
+        ["期间", "营收", "重算毛利", "扣非占比", "净现比", "收现比", "简化FCF", "三表体检结论"],
+        rows,
+        [.10, .11, .12, .10, .09, .09, .11, .28],
+        styles,
+        style="small",
+        padding=4,
+    ))
+    return out
+
+
+def _skills_ledger_flowables(skills_exec, styles):
+    """Render the transparent 7-skill real execution ledger on the TOC page."""
+    if not isinstance(skills_exec, dict) or not skills_exec.get("skill_ledger"):
+        return []
+    executed = int(skills_exec.get("executed_count") or 0)
+    total = int(skills_exec.get("total_skills") or len(skills_exec["skill_ledger"]))
+    status_map = {"executed": "已执行", "partial": "部分执行", "skipped": "未触发"}
+    mode_map = {"deterministic": "确定性引擎", "ai_synthesized": "AI 合成", "hybrid": "引擎+AI协同", "none": "—"}
+    out = [_p(f"7 大金融投研技能真实执行审计（已完整激活 {executed}/{total} 项）", styles, "h2")]
+    rows = [
+        [
+            f"{_text(r.get('skill_name'))}\n({_text(r.get('skill_id'))})",
+            _text(r.get("chapter_ref")),
+            f"{status_map.get(r.get('status'), _text(r.get('status')))}\n{mode_map.get(r.get('mode'), '')}".strip(),
+            _text(r.get("output_summary")),
+        ]
+        for r in skills_exec["skill_ledger"]
+    ]
+    out.append(_table(["金融投研技能", "对应章节", "执行状态", "真实产出统计"], rows, [.28, .12, .14, .46], styles, style="small", padding=4))
+    return out
+
+
+def _two_year_review_flowables(review, styles, *, compact=False, sources=None, skills_exec=None):
     if not isinstance(review, dict) or not review.get("headline"):
         return []
     out = []
@@ -370,6 +426,7 @@ def _two_year_review_flowables(review, styles, *, compact=False, sources=None):
             seg_page = {"blocks": []}
             _segments(seg_page, seg_row)
             out.extend(_render_buy_side_blocks(seg_page["blocks"], styles))
+        out.extend(_three_statement_audit_flowables(skills_exec, styles))
     limit = 4 if compact else 20
     for heading, field in (
         ("披露事实", "disclosed_facts"),
@@ -959,13 +1016,42 @@ def _industry_ir_flowables(insights, styles):
 
 
 def _tracking_and_risks_flowables(model, styles):
-    """Render Chapter 5: Next-quarter core tracking checklist & consolidated risks/boundaries."""
+    """Render Chapter 5: Earnings preview, catalyst calendar, next-quarter tracking checklist & risks."""
     two_year = model.get("two_year_financial_review") or {}
     valuation = model.get("valuation_context") or {}
     lookback = model.get("broker_thesis_lookback") or {}
     insights = model.get("industry_ir_insights") or {}
+    skills_exec = model.get("financial_skills_execution") or {}
 
     out = []
+    preview = skills_exec.get("earnings_preview") if isinstance(skills_exec, dict) else None
+    if isinstance(preview, dict) and preview.get("baseline_hurdle"):
+        out.append(_p(f"下一季度业绩前瞻框架 · {_text(preview.get('next_period'))}（earnings-preview）", styles, "h2"))
+        ep_rows = [["盈利守住门槛", _text(preview.get("baseline_hurdle"))]]
+        if preview.get("broker_implied_hurdle"):
+            ep_rows.append(["卖方隐含门槛", _text(preview.get("broker_implied_hurdle"))])
+        if preview.get("bull_triggers"):
+            ep_rows.append(["超预期触发条件", "；".join(_text(x) for x in preview["bull_triggers"])])
+        if preview.get("bear_triggers"):
+            ep_rows.append(["低于预期风险点", "；".join(_text(x) for x in preview["bear_triggers"])])
+        if preview.get("focus_metrics"):
+            ep_rows.append(["下季必盯财务科目", " / ".join(_text(x) for x in preview["focus_metrics"])])
+        out.append(_table(["前瞻维度", "核心研判与验证标准"], ep_rows, [.22, .78], styles, style="small", padding=4))
+
+    catalysts = (skills_exec.get("catalyst_calendar") or []) if isinstance(skills_exec, dict) else []
+    if catalysts:
+        out.append(_p("未来 1-2 季核心催化事件日历（catalyst-calendar）", styles, "h2"))
+        cat_rows = [
+            [
+                _text(c.get("time_window")),
+                _text(c.get("event_title")),
+                _text(c.get("impact_direction")),
+                _text(c.get("verification_basis")),
+            ]
+            for c in catalysts[:8]
+        ]
+        out.append(_table(["时间窗口", "催化事件", "潜在影响与验证要点", "依据出处"], cat_rows, [.17, .24, .37, .22], styles, style="small", padding=4))
+
     track_items: list[str] = []
     seen_t: set[str] = set()
     for item in [
@@ -1061,11 +1147,12 @@ def _research_report_story(model, styles):
         story.append(_p(line, styles, "small"))
     subheading("如何阅读")
     story.append(_p(
-        "本报告为高密度买方深度研究版，聚焦经营与财务复盘、两年历史估值与同行对标、个股机构观点验证、行业景气与管理层调研问答，以及下季核心跟踪清单；"
+        "本报告为高密度买方深度研究版，聚焦经营与财务复盘、两年历史估值与同行对标、个股机构观点验证、行业景气与管理层调研问答，以及下季业绩前瞻与催化日历；"
         "全部 400+ 项机械附注与长原文底稿已剥离至工作台「全量审计底稿版」，不干扰主报告阅读。",
         styles,
         "small",
     ))
+    story.extend(_skills_ledger_flowables(model.get("financial_skills_execution"), styles))
 
     # --- Chapters 1-5 ---
     chapter_no = 0
@@ -1075,9 +1162,12 @@ def _research_report_story(model, styles):
         section(
             f"第 {chapter_no} 章  两年经营复盘（财务与主营深度复盘）",
             "report-two-year-review",
-            "严格区分披露事实、管理层解释与 AI 推论三层证据，涵盖单季差分、毛利变动分解、现金覆盖及分业务毛利贡献。",
+            "严格区分披露事实、管理层解释与 AI 推论三层证据，涵盖单季差分、毛利变动分解、三表联动勾稽、现金覆盖及分业务毛利贡献。",
         )
-        story.extend(_two_year_review_flowables(two_year, styles, compact=False, sources=model.get("sources")))
+        story.extend(_two_year_review_flowables(
+            two_year, styles, compact=False, sources=model.get("sources"),
+            skills_exec=model.get("financial_skills_execution"),
+        ))
 
     valuation = model.get("valuation_context")
     if isinstance(valuation, dict) and (
@@ -1252,9 +1342,12 @@ def _build_story(model, styles):
     if isinstance(two_year, dict) and two_year.get("headline"):
         chapter_no += 1
         section(f"第 {chapter_no} 章  两年经营复盘（财务与主营深度复盘）", "report-two-year-review",
-                "严格区分披露事实、管理层解释与 AI 推论三层证据，补充单季差分、毛利分解、现金覆盖及分业务毛利贡献，每条结论附对应财报页码与表位。",
+                "严格区分披露事实、管理层解释与 AI 推论三层证据，补充单季差分、毛利分解、三表联动勾稽、现金覆盖及分业务毛利贡献，每条结论附对应财报页码与表位。",
                 new_page=True)
-        story.extend(_two_year_review_flowables(two_year, styles, compact=False, sources=model.get("sources")))
+        story.extend(_two_year_review_flowables(
+            two_year, styles, compact=False, sources=model.get("sources"),
+            skills_exec=model.get("financial_skills_execution"),
+        ))
 
     valuation = model.get("valuation_context")
     if isinstance(valuation, dict) and (

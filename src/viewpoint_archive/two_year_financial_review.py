@@ -1426,6 +1426,13 @@ class TwoYearFinancialReviewGenerator:
                 if q.click_target in accepted_quotes:
                     valid_targets[q.click_target] = format_clickable_anchor(q)
         has_mgmt_quotes = bool(accepted_quotes)
+        priority_keys = list(dict.fromkeys([
+            *(t for item in base.what_changed for t in item.evidence_targets),
+            *(t for f in base.disclosed_facts for t in f.evidence_targets),
+            *accepted_quotes,
+            *valid_targets.keys(),
+        ]))[:24]
+        prompt_targets = {k: valid_targets[k] for k in priority_keys if k in valid_targets}
         substrate_payload = {
             "company": company,
             "stock_code": stock_code,
@@ -1449,7 +1456,7 @@ class TwoYearFinancialReviewGenerator:
                 for snap in snapshots
                 for q in _company_quotes(snap) if q.click_target in accepted_quotes
             ][:10],
-            "valid_evidence_targets": valid_targets,
+            "valid_evidence_targets": prompt_targets,
             "uncertainties": list(base.uncertainties),
             "evidence_ceiling_rule": (
                 "cited_targets 只能引用 valid_evidence_targets 中的链接，事实与管理层解释归档时保留原文。"

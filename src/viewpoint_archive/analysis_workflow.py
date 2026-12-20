@@ -1838,6 +1838,12 @@ def attach_modern_research_layers(
             if ir_report.ir_qa_highlights or ir_report.industry_trends:
                 snapshot["industry_ir_insights"] = ir_report.model_dump(mode="json")
 
+    # Step 9: Run 3-statement audit, next-quarter earnings preview, catalyst calendar & 7-skill execution ledger
+    from .financial_skills_engine import build_financial_skills_execution_report
+
+    skills_report = build_financial_skills_execution_report(snapshot)
+    snapshot["financial_skills_execution"] = skills_report.model_dump(mode="json")
+
 
 def _history_revision(archive, db):
     # Snapshots and source identities are append-only. UI draft writes must not

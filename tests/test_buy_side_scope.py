@@ -89,7 +89,11 @@ class BuySideScopeTests(TestCase):
         self.assertEqual(result.scope_audit["distinct_quotes"], 2)
         self.assertEqual(result.scope_audit["assessed_count"], 0)
         self.assertEqual(result.scope_audit["pending_count"], 3)
-        self.assertEqual(result.verification_pairs[-1].quote_reference, "[E1]")
+        # The institution sort order may place another broker's quote first.
+        pairs = {p.left_claim.claim_id: (i, p) for i, p in enumerate(result.verification_pairs, 1)}
+        first, original = pairs["a"]
+        self.assertEqual(original.quote_reference, "")
+        self.assertEqual(pairs["later"][1].quote_reference, f"[E{first}]")
         self.assertEqual(result.peer_divergences[0].stance, "divergent")
         self.assertEqual(result.consensus_estimates[0].mean_value, Decimal(115))
 

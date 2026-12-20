@@ -304,7 +304,44 @@ _DEPTH_LABELS = {
 }
 
 
-def _two_year_review_flowables(review, styles, *, compact=False):
+def _render_buy_side_blocks(blocks, styles):
+    """Render structured blocks from buy_side_brief using the full report's native styling."""
+    out = []
+    for block in blocks or ():
+        kind = block.get("kind")
+        if kind == "chart":
+            continue
+        if kind == "table":
+            headers = block.get("headers") or []
+            rows = block.get("rows") or []
+            widths = block.get("widths") or []
+            if headers and rows and widths:
+                total = sum(widths) or 100
+                out.append(_table(headers, rows, [w / total for w in widths], styles, style="small", padding=4))
+                out.append(Spacer(1, 2 * mm))
+        elif kind == "h":
+            out.append(_p(_text(block.get("text")), styles, "h2"))
+        elif kind == "note":
+            out.append(_p(_text(block.get("text")), styles, "tiny"))
+        elif kind == "warn":
+            out.append(_note(_text(block.get("text")), styles, amber=True))
+        elif block.get("text"):
+            out.append(_p(_text(block.get("text")), styles, "small"))
+    return out
+
+
+def _source_aliases_map(sources):
+    aliases = {}
+    for s in sources or ():
+        ref = s.get("ref")
+        if not ref:
+            continue
+        for doc_id in s.get("aliases") or ():
+            aliases[doc_id] = ref
+    return aliases
+
+
+def _two_year_review_flowables(review, styles, *, compact=False, sources=None):
     if not isinstance(review, dict) or not review.get("headline"):
         return []
     out = []
@@ -315,6 +352,24 @@ def _two_year_review_flowables(review, styles, *, compact=False):
     how = review.get("how_it_makes_money") or {}
     if isinstance(how, dict) and how.get("summary"):
         out.append(_p("靠什么赚钱：" + _text(how["summary"]), styles))
+    if not compact:
+        from .buy_side_brief import _operations, _segments
+
+        aliases = _source_aliases_map(sources)
+        q = list(review.get("quarterly_metrics") or [])
+        period_rows = [
+            dict(r, _ref=aliases.get(r.get("document_id"), ""))
+            for r in (review.get("period_metrics") or [])
+        ]
+        if q or period_rows:
+            ops_page = {"blocks": []}
+            _operations(ops_page, q, period_rows, review)
+            out.extend(_render_buy_side_blocks(ops_page["blocks"], styles))
+        seg_row = next((r for r in reversed(period_rows) if r.get("segments")), None)
+        if seg_row is not None:
+            seg_page = {"blocks": []}
+            _segments(seg_page, seg_row)
+            out.extend(_render_buy_side_blocks(seg_page["blocks"], styles))
     limit = 4 if compact else 20
     for heading, field in (
         ("披露事实", "disclosed_facts"),
@@ -340,17 +395,34 @@ def _two_year_review_flowables(review, styles, *, compact=False):
     return out
 
 
-def _broker_lookback_flowables(lookback, styles, *, compact=False):
+def _broker_lookback_flowables(lookback, styles, *, compact=False, review=None, sources=None):
     if not isinstance(lookback, dict):
         return []
     pairs = lookback.get("verification_pairs") or []
     consensus = lookback.get("consensus_estimates") or []
     risks = lookback.get("shared_risk_factors") or []
-    if not (pairs or consensus or risks):
+    scope_audit = lookback.get("scope_audit") or {}
+    if not (pairs or consensus or risks or scope_audit):
         return []
     out = []
     if lookback.get("headline"):
         out.append(_note(lookback["headline"], styles))
+    if not compact and (scope_audit or pairs):
+        from .buy_side_brief import _broker
+
+        aliases = _source_aliases_map(sources)
+        period_rows = list((review or {}).get("period_metrics") or [])
+        broker_page = {"blocks": []}
+        _broker(broker_page, lookback, period_rows, aliases)
+        # Keep issuer scope screening summary and post-Q3 implied Q4 threshold table;
+        # the full side-by-side comparison table renders immediately below without duplication.
+        keep_blocks = []
+        for block in broker_page["blocks"]:
+            if block.get("kind") == "h" and block.get("text") == "个股研报原文与验证进度":
+                break
+            keep_blocks.append(block)
+        if keep_blocks:
+            out.extend(_render_buy_side_blocks(keep_blocks, styles))
     dims = lookback.get("dimension_summaries") or []
     if dims:
         dim_rows = [
@@ -705,13 +777,14 @@ def _executive_synthesis_flowables(model: dict, styles) -> list:
     return out
 
 
-def _valuation_context_flowables(valuation, styles, *, compact=False):
+def _valuation_context_flowables(valuation, styles, *, compact=False, review=None):
     if not isinstance(valuation, dict):
         return []
+    latest_snap = valuation.get("latest_snapshot")
     stats = valuation.get("multiple_stats") or []
     decomp = valuation.get("return_decomposition")
     peer_comp = valuation.get("peer_comparison")
-    if not (stats or decomp or peer_comp):
+    if not (latest_snap or stats or decomp or peer_comp):
         return []
     out = []
     if valuation.get("headline"):
@@ -719,6 +792,16 @@ def _valuation_context_flowables(valuation, styles, *, compact=False):
     win = " 至 ".join(filter(None, (_text(valuation.get("window_start")), _text(valuation.get("window_end")))))
     if win:
         out.append(_p(f"历史估值区间：{win}  |  时点合规：仅使用各交易日已公开财报，无未来信息", styles, "small"))
+    if not compact and isinstance(latest_snap, dict) and latest_snap:
+        from .buy_side_brief import _valuation
+
+        # Strip fields rendered below by the full report's richer tables/charts to avoid duplication.
+        val_core = dict(valuation)
+        val_core["multiple_stats"] = []
+        val_core["peer_comparison"] = None
+        val_page = {"blocks": []}
+        _valuation(val_page, val_core, list((review or {}).get("period_metrics") or []))
+        out.extend(_render_buy_side_blocks(val_page["blocks"], styles))
     chart_drawing = _valuation_history_chart_drawing(valuation)
     if chart_drawing is not None:
         out.extend([Spacer(1, 2 * mm), chart_drawing, Spacer(1, 3 * mm)])
@@ -918,33 +1001,35 @@ def _build_story(model, styles):
     if isinstance(two_year, dict) and two_year.get("headline"):
         chapter_no += 1
         section(f"第 {chapter_no} 章  两年经营复盘（财务与主营深度复盘）", "report-two-year-review",
-                "严格区分披露事实、管理层解释与 AI 推论三层证据，每条结论附对应财报页码与表位。",
-                new_page=True, reserve=75 * mm)
-        story.extend(_two_year_review_flowables(two_year, styles, compact=False))
+                "严格区分披露事实、管理层解释与 AI 推论三层证据，补充单季差分、毛利分解、现金覆盖及分业务毛利贡献，每条结论附对应财报页码与表位。",
+                new_page=True)
+        story.extend(_two_year_review_flowables(two_year, styles, compact=False, sources=model.get("sources")))
 
     valuation = model.get("valuation_context")
     if isinstance(valuation, dict) and (
-        valuation.get("multiple_stats")
+        valuation.get("latest_snapshot")
+        or valuation.get("multiple_stats")
         or valuation.get("return_decomposition")
         or valuation.get("peer_comparison")
     ):
         chapter_no += 1
         section(f"第 {chapter_no} 章  两年历史估值拆解与同行对标（含情景敏感性）", "report-valuation-context",
-                "任一历史估值点均严格绑定交易日当日已公开财报，不引入未来信息；结合经营复盘做同行溢折价归因，情景假设与敏感性矩阵仅供辅助参考。",
-                new_page=True, reserve=75 * mm)
-        story.extend(_valuation_context_flowables(valuation, styles, compact=False))
+                "任一历史估值点均严格绑定交易日当日已公开财报，不引入未来信息；包含滚动 TTM 口径核对、Q4 退出窗口压力测试、同行溢折价归因与情景敏感性矩阵。",
+                new_page=True)
+        story.extend(_valuation_context_flowables(valuation, styles, compact=False, review=two_year))
 
     lookback = model.get("broker_thesis_lookback")
     if isinstance(lookback, dict) and (
-        lookback.get("verification_pairs")
+        lookback.get("scope_audit")
+        or lookback.get("verification_pairs")
         or lookback.get("consensus_estimates")
         or lookback.get("shared_risk_factors")
     ):
         chapter_no += 1
         section(f"第 {chapter_no} 章  多机构观点追踪与后续公开披露验证", "report-broker-lookback",
-                "严格遵守时点合规（披露日 > 研报日），左右对照当时研报原话与后续公开披露验证；机构分歧不视作实际经营变化。",
-                new_page=True, reserve=75 * mm)
-        story.extend(_broker_lookback_flowables(lookback, styles, compact=False))
+                "严格遵守发行人范围核查与时点合规（披露日 > 研报日），补充隐含 Q4 业绩门槛测算，左右对照当时研报原话与后续公开披露验证。",
+                new_page=True)
+        story.extend(_broker_lookback_flowables(lookback, styles, compact=False, review=two_year, sources=model.get("sources")))
 
     editorial = model.get("editorial") or {}
     groups = list(editorial.get("research_groups") or [])

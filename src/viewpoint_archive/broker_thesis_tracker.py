@@ -23,7 +23,7 @@ import hashlib
 import json
 import re
 from calendar import monthrange
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -39,6 +39,7 @@ from .clickable_evidence import (
     format_clickable_anchor,
 )
 from .domain import Record
+from .company_claim_scope import MISSING_CONTEXT, classify_claim_scope, compact_quote
 from .model_optimization import (
     IncrementalUpdateEngine,
     ModelCallCacheStore,
@@ -205,6 +206,8 @@ class BrokerClaimItem(Record):
     date_conflict: bool = False
     comparison_basis: tuple[str, ...] = ("", "", "", "")
     comparison_blocked: bool = False
+    scope_status: Literal["", "target", "other", "uncertain", "review"] = ""
+    scope_reason: str = ""
 
 
 class SubsequentDisclosureEvidence(Record):
@@ -228,6 +231,7 @@ class JudgmentVerificationPair(Record):
     dimension: JudgmentDimension
     dimension_label: str = Field(min_length=1)
     left_claim: BrokerClaimItem
+    quote_reference: str = ""
     right_disclosure: SubsequentDisclosureEvidence | None = None
     status: FulfillmentStatus
     status_label: str = Field(min_length=1)
@@ -338,6 +342,7 @@ class BrokerThesisLookbackReport(Record):
     linked_review_periods: tuple[str, ...] = ()
     total_broker_reports: int = Field(default=0, ge=0)
     total_claims_tracked: int = Field(default=0, ge=0)
+    scope_audit: dict[str, Any] = Field(default_factory=dict)
     headline: str = Field(min_length=1)
     dimension_notes: tuple[str, ...] = ()
     divergence_note: str = ""
@@ -371,10 +376,44 @@ class _AiBrokerSynthesis(Record):
 # --- Adapters: Snapshot & Step-3 Evidence Bundle -> BrokerClaimItem ---
 
 
+def _issuer(snapshot: dict[str, Any]) -> tuple[str, str, str]:
+    saved = snapshot.get("broker_thesis_lookback") or {}
+    info = (snapshot.get("analysis_spec") or {}).get("company") or snapshot.get("company") or saved.get("company")
+    if isinstance(info, dict):
+        return (str(info.get("name") or info.get("short_name") or ""),
+                str(info.get("code") or saved.get("stock_code") or ""), str(info.get("short_name") or ""))
+    return str(info or ""), str(saved.get("stock_code") or ""), ""
+
+
+def classify_snapshot_observation(
+    snapshot: dict[str, Any], observation: dict[str, Any], *, cover_text: str = "",
+) -> tuple[str, str]:
+    """Classify the original text, never the model's paraphrase or query labels."""
+    company, stock_code, short_name = _issuer(snapshot)
+    quote = observation.get("quote") or {}
+    doc_id = observation.get("document_id") or quote.get("document_id")
+    reports = (snapshot.get("research_synthesis") or {}).get("reports") or []
+    report = next((r for r in reports if isinstance(r, dict) and doc_id and
+                   (r.get("document_id") or r.get("id")) == doc_id), {})
+    checks = (snapshot.get("research_source_identity_review") or {}).get("reports") or []
+    check = next((r for r in checks if isinstance(r, dict) and doc_id and r.get("document_id") == doc_id), {})
+    if any(q.get("page") == quote.get("page") or not quote.get("page") for q in check.get("anomalies") or []):
+        return "uncertain", "原文页眉和封面主体不一致"
+    sources = snapshot.get("sources") or {}
+    source = sources.get(doc_id) if isinstance(sources, dict) else None
+    title = report.get("title") or check.get("title") or (source or {}).get("title") or observation.get("title")
+    return classify_claim_scope(
+        company, stock_code, title=str(title or ""), aliases=(short_name,),
+        quote_text=str(quote.get("text") or ""), subject=str(observation.get("subject") or ""),
+        cover_text=cover_text,
+    )
+
+
 def broker_claims_from_snapshot(
     snapshot: dict[str, Any],
     *,
     include_ratings_and_risks: bool = False,
+    cover_texts: dict[str, str] | None = None,
 ) -> list[BrokerClaimItem]:
     """Extract verifiable BrokerClaimItem records from an archived research_synthesis snapshot."""
     synthesis = snapshot.get("research_synthesis") or {}
@@ -475,8 +514,21 @@ def broker_claims_from_snapshot(
         if cid in seen_ids:
             continue
         seen_ids[cid] = signature
+        scope, reason = classify_snapshot_observation(
+            snapshot, obs, cover_text=(cover_texts or {}).get(doc_id, ""),
+        )
+        # Older single-period imports sometimes have only a generic broker
+        # label. Keep the original as a pending note, never a peer vote or hit.
+        if (reason == MISSING_CONTEXT and not snapshot.get("research_source_identity_review")
+                and pred_val is not None and period and period[:4] in quote_text
+                and quote.get("text") and re.fullmatch(r".{2,8}证券研报", report_titles.get(doc_id, ""))):
+            scope = "review"
+        if reason == MISSING_CONTEXT and not any(_issuer(snapshot)):
+            scope = ""
         claims.append(BrokerClaimItem(
             claim_id=cid,
+            scope_status=scope,
+            scope_reason=reason,
             institution=institution,
             published_at=pub_str,
             document_id=doc_id,
@@ -520,6 +572,8 @@ def broker_claims_from_evidence_bundle(
     bundle: DocumentEvidenceBundle,
     *,
     institution: str = "",
+    cover_text: str = "",
+    aliases: Sequence[str] = (),
 ) -> list[BrokerClaimItem]:
     """Convert verified broker forecast table cells & forward quote anchors into BrokerClaimItems."""
     # A title prefix, e.g. the company name, is not proof of broker identity.
@@ -685,6 +739,17 @@ def broker_claims_from_evidence_bundle(
             click_target=anchor.click_target,
             date_conflict=bundle.original.date_conflict,
         ))
+    for i, claim in enumerate(claims):
+        scope, reason = classify_claim_scope(
+            bundle.original.company, bundle.original.stock_code, title=claim.title,
+            quote_text=claim.quote_text, subject=claim.subject, cover_text=cover_text, aliases=aliases,
+        )
+        # A verified forecast-table cell from a dedicated company review may
+        # have an abbreviated title, e.g. "国信25Q3点评".
+        if (reason == MISSING_CONTEXT and claim.measure == "amount_cny"
+                and re.search(r"(?:年报|季报|中报|Q[1-4])点评|首次覆盖", claim.title, re.I)):
+            scope, reason = "target", "个股点评预测表原格"
+        claims[i] = claim.model_copy(update={"scope_status": scope, "scope_reason": reason})
     return claims
 
 
@@ -784,14 +849,13 @@ def _is_disclosure_strictly_after_claim(
         return False, "研报缺少可核实公开日或存在日期冲突，不纳入事后验证。"
     disc_dt = _parse_date(disc.published_at)
     if disc_dt is not None:
+        period_end = _period_end_date(disc.period)
+        if period_end is not None and disc_dt < period_end:
+            return False, "公告日早于目标报告期末，不能将期间内的预告当作最终披露。"
         if disc_dt > claim_dt:
             return True, ""
         return False, f"财报公开日（{disc.published_at}）不晚于研报发布日（{claim.published_at}），不属于事后验证。"
-    # When local CLI PDF lacks an explicit published_at, only allow if period end is strictly after claim_dt
-    end_dt = _period_end_date(disc.period)
-    if end_dt is not None and end_dt > claim_dt:
-        return True, "披露原件未提供精确公告日，已按报告期末晚于研报日做合规校验。"
-    return False, "披露原件缺少公开日且报告期末不晚于研报发布日，暂不作事后验证。"
+    return False, "披露原件缺少可核实公告日，不能用报告期末替代披露日。"
 
 
 def _verify_single_claim(
@@ -804,6 +868,13 @@ def _verify_single_claim(
     dim_label = DIMENSION_LABELS[claim.dimension]
     notes: list[str] = []
     pair_id = _stable_id("pair", {"claim_id": claim.claim_id})
+
+    if claim.scope_status == "review":
+        return JudgmentVerificationPair(
+            pair_id=pair_id, dimension=claim.dimension, dimension_label=dim_label, left_claim=claim,
+            status="pending_observation", status_label=STATUS_LABELS["pending_observation"],
+            verdict_detail=f"{claim.scope_reason}，仅保留原文待核，不纳入机构比较或兑现统计。",
+        ), []
 
     claim_dt = _parse_date(claim.published_at)
     if claim.date_conflict or claim_dt is None or claim.comparison_blocked:
@@ -1184,7 +1255,7 @@ def _summarize_dimensions(pairs: Sequence[JudgmentVerificationPair]) -> tuple[Di
             direction_missed=counts["direction_missed"],
             pending_observation=counts["pending_observation"],
             not_comparable=counts["not_comparable"],
-            summary=f"{DIMENSION_LABELS[dim]}维度共核验 {len(items)} 条判断：{'，'.join(parts)}。",
+            summary=f"{DIMENSION_LABELS[dim]}跟踪 {len(items)} 条判断，{'，'.join(parts)}。",
         ))
     return tuple(summaries)
 
@@ -1203,7 +1274,7 @@ def _comparable_claims(
     series = defaultdict(list)
     for pair in pairs:
         c = pair.left_claim
-        if not c.target_period or c.nature not in {"forecast", "business_judgment"}:
+        if c.scope_status == "review" or not c.target_period or c.nature not in {"forecast", "business_judgment"}:
             continue
         if not c.institution.strip() or c.institution in {"未知", "未知机构", "券商研报", "未识别"}:
             continue
@@ -1619,6 +1690,51 @@ def _aggregate_shared_risks(risk_pairs: Sequence[tuple[str, str]]) -> tuple[str,
     return tuple(out)
 
 
+def _quote_key(claim: BrokerClaimItem) -> tuple[str, ...]:
+    return (claim.institution, claim.published_at, claim.source_sha256 or claim.document_id,
+            compact_quote(claim.quote_text).strip("。.;；"))
+
+
+def _screen_claims(
+    company: str, stock_code: str, claims: Sequence[BrokerClaimItem],
+) -> tuple[list[BrokerClaimItem], dict[str, Any]]:
+    """Quarantine uncertain attributions before verification, peer votes or AI."""
+    kept: list[BrokerClaimItem] = []
+    reasons: Counter[str] = Counter()
+    seen: set[tuple] = set()
+    counts: Counter[str] = Counter()
+    for claim in claims:
+        scope, reason = claim.scope_status, claim.scope_reason
+        if not scope:
+            scope, reason = classify_claim_scope(
+                company, stock_code, title=claim.title, subject=claim.subject, quote_text=claim.quote_text,
+            )
+            # The direct, typed API accepts already company-scoped claims.
+            # Imports and archived runs go through the stricter adapters above.
+            if reason == MISSING_CONTEXT and not claim.title and _PERIOD_RE.fullmatch(claim.target_period):
+                scope = "target"
+        if scope in {"uncertain", "other"}:
+            reasons[reason] += 1
+            counts[scope] += 1
+            continue
+        key = (_quote_key(claim), claim.target_period, claim.subject, claim.measure,
+               claim.predicted_value, claim.predicted_low, claim.predicted_high,
+               claim.metric if claim.measure != "qualitative" else claim.expected_direction, claim.comparison_basis,
+               claim.comparison_blocked, claim.date_conflict)
+        if key in seen:
+            counts["duplicate"] += 1
+            reasons["同一来源的重复引文"] += 1
+            continue
+        seen.add(key)
+        kept.append(claim)
+    return kept, {
+        "version": 1, "input_count": len(claims), "kept_count": len(kept),
+        "excluded_count": len(claims) - len(kept), "other_count": counts["other"],
+        "uncertain_count": counts["uncertain"], "duplicate_count": counts["duplicate"],
+        "reasons": dict(reasons),
+    }
+
+
 def build_deterministic_lookback(
     company: str,
     claims: Sequence[BrokerClaimItem],
@@ -1630,12 +1746,12 @@ def build_deterministic_lookback(
     broker_risks: Sequence[tuple[str, str]] = (),
 ) -> BrokerThesisLookbackReport:
     """Build a 100% deterministic, evidence-grounded Step-6 institutional lookback report (0 model calls)."""
-    outline = select_research_outline("broker_thesis_tracker")
     cutoff_dt = _parse_date(cutoff)
     filtered_claims = [
         c for c in claims
         if cutoff_dt is None or _parse_date(c.published_at) is None or _parse_date(c.published_at) <= cutoff_dt
     ]
+    filtered_claims, audit = _screen_claims(company, stock_code, filtered_claims)
     ordered_claims = sorted(filtered_claims, key=lambda c: (c.published_at, c.institution, c.target_period, c.metric))
     ordered_disclosures = sorted(disclosures, key=lambda s: _period_sort_key(s.period))
 
@@ -1646,6 +1762,23 @@ def build_deterministic_lookback(
         pairs.append(pair)
         limitations.extend(notes)
 
+    base_report = _assemble_lookback(
+        company, stock_code, cutoff, pairs, audit, limitations, broker_risks,
+        linked_periods=tuple(d.period for d in ordered_disclosures),
+    )
+    if new_events:
+        alerts = flag_judgments_for_new_disclosure(base_report, new_events=new_events, all_disclosures=ordered_disclosures)
+        base_report = base_report.model_copy(update={"revision_alerts": alerts})
+    return base_report
+
+
+def _assemble_lookback(
+    company: str, stock_code: str, cutoff: str, pairs: list[JudgmentVerificationPair],
+    audit: dict[str, Any], limitations: list[str], broker_risks: Sequence[tuple[str, str]],
+    *, linked_periods: tuple[str, ...],
+) -> BrokerThesisLookbackReport:
+    outline = select_research_outline("broker_thesis_tracker")
+    ordered_claims = [p.left_claim for p in pairs]
     _STATUS_SORT_RANK = {
         "direction_missed": 0,
         "direction_met_magnitude_missed": 1,
@@ -1676,6 +1809,26 @@ def build_deterministic_lookback(
         if not focus_ids.issubset({p.left_claim.claim_id for p in pairs[:6]}):
             pairs.sort(key=lambda p: p.left_claim.claim_id not in focus_ids)
 
+    # Preserve every distinct forecast year, but print each original quote once.
+    first_quote: dict[tuple[str, ...], int] = {}
+    for i, pair in enumerate(pairs, 1):
+        first = first_quote.setdefault(_quote_key(pair.left_claim), i)
+        reference = f"[E{first}]" if first != i else ""
+        if reference != pair.quote_reference:
+            pairs[i - 1] = pair.model_copy(update={"quote_reference": reference})
+
+    statuses = Counter(p.status for p in pairs)
+    audit["assessed_count"] = len(pairs) - statuses["pending_observation"] - statuses["not_comparable"]
+    audit["pending_count"] = statuses["pending_observation"]
+    audit["not_comparable_count"] = statuses["not_comparable"]
+    audit["distinct_quotes"] = len(first_quote)
+    if audit["excluded_count"]:
+        limitations.append(
+            f"筛查 {audit['input_count']} 条原始记录，剔除非目标 {audit['other_count']} 条、"
+            f"归属待核 {audit['uncertain_count']} 条、重复 {audit['duplicate_count']} 条。"
+        )
+    if audit["pending_count"]:
+        limitations.append(f"仍待观察 {audit['pending_count']} 条，未纳入兑现统计。")
     report_ids = {c.document_id or f"{c.institution}-{c.published_at}" for c in ordered_claims}
     if not ordered_claims:
         headline = f"{company}当前尚未纳入可核验的券商研报判断记录，待导入研报原件后开展机构判断回看。"
@@ -1694,7 +1847,8 @@ def build_deterministic_lookback(
         company=company,
         stock_code=stock_code,
         cutoff=cutoff,
-        linked_review_periods=tuple(d.period for d in ordered_disclosures),
+        linked_review_periods=linked_periods,
+        scope_audit=audit,
         total_broker_reports=len(report_ids),
         total_claims_tracked=len(ordered_claims),
         headline=headline,
@@ -1710,9 +1864,6 @@ def build_deterministic_lookback(
         outline_prompt_version=outline.prompt_version,
     )
 
-    if new_events:
-        ev_alerts = flag_judgments_for_new_disclosure(base_report, new_events=new_events, all_disclosures=ordered_disclosures)
-        base_report = base_report.model_copy(update={"revision_alerts": ev_alerts})
     return base_report
 
 
@@ -1907,6 +2058,7 @@ class BrokerThesisTracker:
         current = {c.claim_id: c for c in claims}
         if (
             previous != current or cutoff != prior_report.cutoff
+            or prior_report.scope_audit.get("version") != 1
             or company != prior_report.company or stock_code != prior_report.stock_code
             or _aggregate_shared_risks(broker_risks) != prior_report.shared_risk_factors
             or prior_report.outline_prompt_version != select_research_outline("broker_thesis_tracker").prompt_version
@@ -2012,13 +2164,7 @@ def build_lookback_from_snapshot(
     cutoff = str(snapshot.get("cutoff") or (snapshot.get("analysis_spec") or {}).get("cutoff") or "")
     claims = broker_claims_from_snapshot(snapshot, include_ratings_and_risks=include_ratings_and_risks)
     disclosures = period_snapshots_from_financial_result(snapshot)
-    risks: list[tuple[str, str]] = []
-    for obs in (snapshot.get("research_synthesis") or {}).get("observations") or []:
-        if isinstance(obs, dict) and obs.get("nature") == "risk" and obs.get("metric") == "风险事项":
-            inst = str(obs.get("institution") or "").strip()
-            stmt = str(obs.get("statement") or "").strip()
-            if inst and len(stmt) >= 5 and not _NOISE_STMT_RE.search(stmt):
-                risks.append((inst, stmt))
+    risks = _scoped_snapshot_risks(snapshot)
     return build_deterministic_lookback(
         company_name,
         claims,
@@ -2027,3 +2173,84 @@ def build_lookback_from_snapshot(
         cutoff=cutoff,
         broker_risks=risks,
     )
+
+
+def _scoped_snapshot_risks(snapshot: dict[str, Any]) -> list[tuple[str, str]]:
+    risks: list[tuple[str, str]] = []
+    for obs in (snapshot.get("research_synthesis") or {}).get("observations") or []:
+        if isinstance(obs, dict) and obs.get("nature") == "risk" and obs.get("metric") == "风险事项":
+            inst = str(obs.get("institution") or "").strip()
+            stmt = str(obs.get("statement") or "").strip()
+            if (inst and len(stmt) >= 5 and not _NOISE_STMT_RE.search(stmt)
+                    and classify_snapshot_observation(snapshot, obs)[0] == "target"):
+                risks.append((inst, stmt))
+    return risks
+
+
+def screen_archived_lookback(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Project an older run without editing its frozen evidence or reusing stale AI references."""
+    saved = snapshot.get("broker_thesis_lookback") or {}
+    if not isinstance(saved, dict) or not saved:
+        return {}
+    company, stock_code, _ = _issuer(snapshot)
+    cutoff = str(snapshot.get("cutoff") or (snapshot.get("analysis_spec") or {}).get("cutoff")
+                 or saved.get("cutoff") or "")
+    if not company and not stock_code:
+        return dict(saved)
+    if ((saved.get("scope_audit") or {}).get("version") == 1
+            and saved.get("company") == company and saved.get("stock_code") == stock_code
+            and saved.get("cutoff") == cutoff):
+        return dict(saved)
+    cutoff_dt = _parse_date(cutoff)
+    candidates: list[BrokerClaimItem] = []
+    original: dict[str, JudgmentVerificationPair] = {}
+    invalid = 0
+    for row in saved.get("verification_pairs") or ():
+        try:
+            pair = JudgmentVerificationPair.model_validate(row)
+        except ValueError:
+            invalid += 1
+            continue
+        c = pair.left_claim
+        day = _parse_date(c.published_at)
+        if cutoff_dt and day and day > cutoff_dt:
+            continue
+        page = re.search(r"[#&]page=(\d+)", c.click_target)
+        scope, reason = classify_snapshot_observation(snapshot, {
+            "document_id": c.document_id, "title": c.title, "subject": c.subject,
+            "quote": {"text": c.quote_text, "page": int(page.group(1)) if page else None},
+        })
+        candidates.append(c.model_copy(update={"scope_status": scope, "scope_reason": reason}))
+        original[c.claim_id] = pair
+    kept, audit = _screen_claims(company, stock_code, candidates)
+    if invalid:
+        for field in ("input_count", "uncertain_count", "excluded_count"):
+            audit[field] += invalid
+        audit["reasons"]["历史核验记录不完整"] = invalid
+    pairs = []
+    for c in kept:
+        pair = original[c.claim_id]
+        right = pair.right_disclosure
+        claim_day = _parse_date(c.published_at)
+        actual_day = _parse_date(right.published_at) if right else None
+        period_end = _period_end_date(right.period) if right else None
+        # A period label, an interim update, and an unlocated number cannot
+        # independently validate an accomplished forecast in an old archive.
+        if (c.date_conflict or not claim_day or c.comparison_blocked
+                or (right and (not actual_day or actual_day <= claim_day or (cutoff_dt and actual_day > cutoff_dt)))
+                or (actual_day and period_end and actual_day < period_end)
+                or (pair.status not in {"pending_observation", "not_comparable"}
+                    and (not right or not c.target_period or right.period != c.target_period
+                         or right.actual_value is None))):
+            pair, _ = _verify_single_claim(c, (), cutoff=cutoff_dt)
+        else:
+            pair = pair.model_copy(update={"left_claim": c})
+        pairs.append(pair)
+    # Historical risk summaries have no per-quote document ids. Reconstruct
+    # only those that can be traced to issuer-specific source observations.
+    risks = _scoped_snapshot_risks(snapshot)
+    projected = _assemble_lookback(
+        company or "目标公司", stock_code, cutoff, pairs, audit, [], risks,
+        linked_periods=tuple(saved.get("linked_review_periods") or ()),
+    )
+    return projected.model_dump(mode="json")

@@ -229,7 +229,7 @@ def _show_two_year_financial_review(snapshot, key, cache, *, documents=None, arc
         if isinstance(cache, dict):
             cache["two_year_financial_review"] = review
 
-    st.subheader("这家公司两年里发生了什么变化（两年经营复盘）")
+    st.subheader("经营复盘与财务变化")
     st.info(review.headline)
     depth_labels = {
         "full_three_layers": "披露事实＋管理层解释＋AI推论",
@@ -266,12 +266,46 @@ def _show_two_year_financial_review(snapshot, key, cache, *, documents=None, arc
     )
 
 
+def _screen_brief_snapshot(snapshot):
+    """Use the same issuer scope for the summary, comparison widgets and claims."""
+    from .broker_thesis_tracker import classify_snapshot_observation, screen_archived_lookback
+
+    projected = dict(snapshot)
+    if snapshot.get("broker_thesis_lookback"):
+        projected["broker_thesis_lookback"] = screen_archived_lookback(snapshot)
+    company = (snapshot.get("analysis_spec") or {}).get("company") or snapshot.get("company")
+    synthesis = snapshot.get("research_synthesis")
+    if not company or not isinstance(synthesis, dict):
+        return projected
+
+    def belongs(row):
+        return isinstance(row, dict) and classify_snapshot_observation(snapshot, row)[0] == "target"
+
+    filtered = dict(synthesis)
+    if "observations" in synthesis:
+        filtered["observations"] = [r for r in synthesis["observations"] or () if belongs(r)]
+    # Conclusions refer to the whole group. Dropping only the mismatched
+    # observations would leave the old consensus or range in the brief.
+    for field in ("consensus", "disagreements", "not_comparable", "unique_views"):
+        if field not in synthesis:
+            continue
+        filtered[field] = []
+        for group in synthesis[field] or ():
+            if not isinstance(group, dict):
+                continue
+            members = group.get("observations") or group.get("sources")
+            if members and all(belongs(row) for row in members):
+                filtered[field].append(group)
+    projected["research_synthesis"] = filtered
+    return projected
+
+
 def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
     from .broker_review import build_broker_review
     from .broker_thesis_tracker import BrokerThesisLookbackReport, build_lookback_from_snapshot
 
     st.subheader("机构当时怎么判断，后来哪部分得到验证")
-    lookback = cache.get("broker_thesis_lookback") if isinstance(cache, dict) else None
+    lookback = cache.get("brief-scoped-lookback") if isinstance(cache, dict) else None
     if lookback is None:
         saved = snapshot.get("broker_thesis_lookback")
         if isinstance(saved, dict):
@@ -282,7 +316,16 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
         if lookback is None:
             lookback = build_lookback_from_snapshot(snapshot)
         if isinstance(cache, dict):
-            cache["broker_thesis_lookback"] = lookback
+            cache["brief-scoped-lookback"] = lookback
+
+    audit = (snapshot.get("broker_thesis_lookback") or {}).get("scope_audit") or {}
+    if not audit and lookback is not None:
+        audit = lookback.scope_audit
+    if audit:
+        st.caption(
+            f"原始观点 {audit.get('input_count', 0)} 条 · 本公司去重后 {audit.get('kept_count', 0)} 条"
+            f" · 已核对 {audit.get('assessed_count', 0)} 条 · 待验证 {audit.get('pending_count', 0)} 条"
+        )
 
     if lookback is not None and (
         lookback.verification_pairs
@@ -314,7 +357,9 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
                     st.markdown(f"**[E{index}] 研报 · {claim.institution} · {claim.published_at or '日期未明'}**")
                     st.caption(f"{pair.dimension_label} · 目标期：{format_period(claim.target_period) if claim.target_period else '待明确'} · {claim.metric}")
                     st.write(claim.statement)
-                    if claim.quote_text and claim.quote_text != claim.statement:
+                    if pair.quote_reference:
+                        st.caption(f"原文同 {pair.quote_reference}")
+                    elif claim.quote_text and claim.quote_text != claim.statement:
                         st.text(claim.quote_text[:220])
                     if claim.evidence_label:
                         st.caption(claim.evidence_label)
@@ -363,12 +408,12 @@ def _show_broker_review(snapshot, key, cache, documents, *, archive=None):
             archive=archive,
         )
 
-    if isinstance(cache, dict) and "broker-review" in cache:
-        timeline, peers = cache["broker-review"]
+    if isinstance(cache, dict) and "brief-scoped-review" in cache:
+        timeline, peers = cache["brief-scoped-review"]
     else:
         timeline, peers = build_broker_review(snapshot, documents)
         if isinstance(cache, dict):
-            cache["broker-review"] = timeline, peers
+            cache["brief-scoped-review"] = timeline, peers
     for label, hint, groups in (
         ("同一机构怎么改观点", "选择含同一券商、同一研究指标和目标期间的两份以上研报。", timeline),
         ("同一报告期，多家机构怎么看", "选择至少两家券商、且原文指向同一报告期和议题的研报。", peers),
@@ -399,7 +444,7 @@ def _render_sensitivity_table(matrix):
     for r_idx, r_lbl in enumerate(matrix.row_labels):
         row = {matrix.row_axis_label: r_lbl}
         for c_idx, c_lbl in enumerate(matrix.col_labels):
-            val = matrix.values[r_idx][c_idx]
+            val = matrix.values[r_idx][c_idx] if r_idx < len(matrix.values) and c_idx < len(matrix.values[r_idx]) else None
             up = matrix.upside_pct[r_idx][c_idx] if r_idx < len(matrix.upside_pct) and c_idx < len(matrix.upside_pct[r_idx]) else None
             if val is None:
                 row[c_lbl] = "不适用"
@@ -415,48 +460,68 @@ def _render_sensitivity_table(matrix):
         st.caption(matrix.base_note)
 
 
-def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=None):
-    from pathlib import Path
+def _valuation_for_view(snapshot, live, cache):
+    """Ignore pre-PIT estimates in session state, rerun caches and stored results."""
+    from .valuation_context import ValuationContextReport
 
-    from .valuation_context import (
-        ValuationContextReport,
-        build_valuation_context_from_snapshot,
-        fetch_eastmoney_peer_snapshots,
-        parse_market_history_csv,
-    )
+    spec = snapshot.get("analysis_spec") or {}
+    company = spec.get("company") or snapshot.get("company") or {}
+    code = company.get("code") if isinstance(company, dict) else None
+    cutoff = str(spec.get("cutoff") or snapshot.get("cutoff") or "")
+    cached = cache.get("valuation_context") if isinstance(cache, dict) else None
+    for raw in (live, cached, snapshot.get("valuation_context")):
+        version = raw.get("calculation_version") if isinstance(raw, dict) else getattr(raw, "calculation_version", "")
+        if version != "pit-v2":
+            continue
+        try:
+            report = ValuationContextReport.model_validate(raw)
+        except (TypeError, ValueError):
+            continue
+        if code and report.stock_code and report.stock_code != str(code):
+            continue
+        if cutoff and (
+            (report.latest_snapshot and report.latest_snapshot.trade_date > cutoff)
+            or any(point.trade_date > cutoff for point in report.history_series)
+        ):
+            continue
+        return report
+    return None
+
+
+def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=None):
+    from .valuation_context import build_valuation_context_from_snapshot
 
     live_key = f"{key}-valuation-live"
-    valuation = st.session_state.get(live_key)
-    if valuation is None and isinstance(cache, dict):
-        valuation = cache.get("valuation_context")
+    live = st.session_state.get(live_key)
+    valuation = _valuation_for_view(snapshot, live, cache)
     if valuation is None:
-        saved = snapshot.get("valuation_context")
-        if isinstance(saved, dict):
-            try:
-                valuation = ValuationContextReport.model_validate(saved)
-            except Exception:
-                valuation = None
+        if live is not None or snapshot.get("valuation_context") or (cache or {}).get("valuation_context"):
+            st.subheader("历史估值与同行对照")
+            st.warning("已隐藏口径过期或无法核实的估值。请在下方重新获取行情或导入 CSV，原归档保持不变。")
+            _show_valuation_inputs(snapshot, key, documents=documents, archive=archive)
+            return
+        try:
+            valuation = build_valuation_context_from_snapshot(
+                snapshot, archive=archive, documents=documents, fetch_online_market=False
+            )
+        except (TypeError, ValueError, OSError):
+            valuation = None
         if valuation is None:
-            try:
-                valuation = build_valuation_context_from_snapshot(
-                    snapshot, archive=archive, documents=documents, fetch_online_market=False
-                )
-            except Exception:
-                valuation = None
-        if valuation is not None and isinstance(cache, dict):
+            return
+        if isinstance(cache, dict):
             cache["valuation_context"] = valuation
 
-    if valuation is None:
-        return
-
-    st.subheader("两年历史估值拆解与同行对标")
+    st.subheader("历史估值与同行对照")
     st.info(valuation.headline)
+    latest = valuation.latest_snapshot
+    if latest and latest.ttm_basis:
+        st.caption(f"{latest.trade_date} · 归母净利润口径 · {latest.ttm_basis}")
 
     if valuation.multiple_stats:
         cols = st.columns(min(4, len(valuation.multiple_stats)))
         for col, stat in zip(cols, valuation.multiple_stats[:4], strict=True):
             delta = (
-                f"近两年 {stat.current_percentile}% 分位 · {stat.band_label}"
+                f"样本内 {stat.current_percentile}% 分位 · {stat.band_label}"
                 if stat.current_percentile is not None
                 else stat.band_label
             )
@@ -466,6 +531,9 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
                 delta=delta,
                 delta_color="off",
             )
+
+            period = f"{stat.sample_start} 至 {stat.sample_end} · " if stat.sample_start and stat.sample_end else ""
+            col.caption(f"{period}{stat.sample_days} 个有效交易日")
 
     if valuation.history_series and valuation.multiple_stats:
         import altair as alt
@@ -482,15 +550,18 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
             key=f"{key}-val-metric",
         )
         rows = []
+        segment = 0
         for pt in valuation.history_series:
             val = getattr(pt, selected_metric, None)
             if val is None:
+                segment += 1
                 continue
             rows.append({
+                "区段": segment,
                 "交易日": pt.trade_date,
                 "数值": float(val),
                 "可见财报期": pt.visible_period or "待补充",
-                "口径": pt.ttm_basis or "收盘价",
+                "口径": pt.ttm_basis if selected_metric == "pe_ttm" else label_map[selected_metric],
                 "事件": pt.filing_event_label,
             })
         if rows:
@@ -500,6 +571,7 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
                 .mark_line(color="#087F79", strokeWidth=2)
                 .encode(
                     x=alt.X("交易日:T", title="交易日"),
+                    detail=alt.Detail("区段:N"),
                     y=alt.Y("数值:Q", title=label_map[selected_metric], scale=alt.Scale(zero=False)),
                     tooltip=["交易日:T", "数值:Q", "可见财报期:N", "口径:N", "事件:N"],
                 )
@@ -526,7 +598,7 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
 
     if valuation.return_decomposition is not None:
         dec = valuation.return_decomposition
-        st.markdown("**盈利变化与估值倍数变化拆解**")
+        st.markdown(f"**市值变动拆解 · {dec.start_date} 至 {dec.end_date}**")
         st.write(dec.summary)
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("区间总市值变动", f"{'+' if dec.market_cap_change_pct > 0 else ''}{dec.market_cap_change_pct}%")
@@ -535,15 +607,15 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
         c4.metric("交叉项", f"{'+' if dec.interaction_pct > 0 else ''}{dec.interaction_pct}%")
         if dec.log_fundamental_share_pct is not None and dec.log_multiple_share_pct is not None:
             st.caption(
-                f"对数归因占比（合计 100%）：{dec.fundamental_label}贡献 {dec.log_fundamental_share_pct}% · "
-                f"{dec.metric_label}倍数贡献 {dec.log_multiple_share_pct}%。"
+                f"对数分解仅反映算术关系。{dec.fundamental_label}占 {dec.log_fundamental_share_pct}% · "
+                f"{dec.metric_label}倍数占 {dec.log_multiple_share_pct}%。"
             )
 
     if valuation.peer_comparison is not None:
         import pandas as pd
 
         pc = valuation.peer_comparison
-        st.markdown("**可比同行估值对标与溢折价归因**")
+        st.markdown("**所选同行估值对照**")
         st.write(pc.summary)
         peer_rows = []
         for item in (pc.target, *pc.peers):
@@ -551,6 +623,7 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
             peer_rows.append({
                 "公司": f"★ {item.company}" if is_target else item.company,
                 "代码": item.stock_code or "-",
+                "观察日": item.as_of_date or "待核实",
                 "PE(TTM)": f"{item.pe_ttm}x" if item.pe_ttm is not None else "-",
                 "PB": f"{item.pb}x" if item.pb is not None else "-",
                 "PS(TTM)": f"{item.ps_ttm}x" if item.ps_ttm is not None else "-",
@@ -561,6 +634,7 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
         peer_rows.append({
             "公司": "同行中位数",
             "代码": "-",
+            "观察日": "-",
             "PE(TTM)": f"{pc.peer_median_pe_ttm}x" if pc.peer_median_pe_ttm is not None else "-",
             "PB": f"{pc.peer_median_pb}x" if pc.peer_median_pb is not None else "-",
             "PS(TTM)": f"{pc.peer_median_ps_ttm}x" if pc.peer_median_ps_ttm is not None else "-",
@@ -574,7 +648,7 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
 
     if valuation.scenario_cases or valuation.pe_sensitivity or valuation.dcf_sensitivity:
         with st.expander(
-            "展开情景假设与敏感性矩阵（按需参考，不替代经营事实复盘）",
+            "展开压力测试与敏感性矩阵（仅作假设演算）",
             expanded=False,
             key=f"{key}-val-sensitivity",
         ):
@@ -585,9 +659,9 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
                     {
                         "情景": sc.label,
                         "相对基准盈利变动": f"{'+' if sc.earnings_growth_pct > 0 else ''}{sc.earnings_growth_pct}%",
-                        "目标 PE": f"{sc.target_pe}x",
+                        "假设 PE": f"{sc.target_pe}x",
                         "隐含股价（元）": str(sc.implied_price) if sc.implied_price is not None else "-",
-                        "较当前隐含空间": (
+                        "相对现价变动": (
                             f"{'+' if sc.upside_downside_pct > 0 else ''}{sc.upside_downside_pct}%"
                             if sc.upside_downside_pct is not None
                             else "-"
@@ -602,7 +676,24 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
             if valuation.dcf_sensitivity is not None:
                 _render_sensitivity_table(valuation.dcf_sensitivity)
 
-    with st.expander("补充／刷新两年行情与可比同行数据（不改写历史快照）", expanded=False, key=f"{key}-val-inputs"):
+    if valuation.limitations:
+        st.caption("估值口径提示 · " + " / ".join(valuation.limitations[:3]))
+    if live is not None and valuation.latest_snapshot and _valuation_for_view({}, live, None) == valuation:
+        st.success("本次会话已重算估值。可通过上方一键导出写入报告。")
+    _show_valuation_inputs(snapshot, key, documents=documents, archive=archive)
+
+
+def _show_valuation_inputs(snapshot, key, *, documents=None, archive=None):
+    from pathlib import Path
+
+    from .valuation_context import (
+        build_valuation_context_from_snapshot,
+        fetch_eastmoney_peer_snapshots,
+        parse_market_history_csv,
+    )
+
+    live_key = f"{key}-valuation-live"
+    with st.expander("补充或刷新行情与同行数据（保留历史快照）", expanded=False, key=f"{key}-val-inputs"):
         peer_text = st.text_input(
             "可选：输入可比同行 6 位股票代码（逗号分隔）",
             placeholder="例如：300308,300502,300394",
@@ -619,7 +710,7 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
             else None
         )
         c_fetch, c_csv = st.columns(2)
-        if c_fetch.button("联网获取两年未复权行情与估值", key=f"{key}-val-fetch-online"):
+        if c_fetch.button("联网获取未复权行情并重算", key=f"{key}-val-fetch-online"):
             codes = [c.strip() for c in peer_text.replace("，", ",").split(",") if c.strip()]
             fetched_peers = []
             if codes:
@@ -632,11 +723,19 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
                 fetch_online_market=True,
                 cache_dir=val_cache_dir,
             )
-            if refreshed is not None:
+            if refreshed is not None and refreshed.latest_snapshot:
                 st.session_state[live_key] = refreshed
                 st.rerun()
+            else:
+                st.warning("未取得可用于估值的行情和财报，请检查日期范围、资料和网络连接。")
         if c_csv.button("按上传 CSV 计算历史估值", disabled=csv_file is None, key=f"{key}-val-apply-csv") and csv_file is not None:
-            pts = parse_market_history_csv(csv_file.getvalue(), source=csv_file.name)
+            try:
+                pts = parse_market_history_csv(csv_file.getvalue(), source=csv_file.name)
+            except (TypeError, ValueError):
+                pts = []
+            if not pts:
+                st.warning("CSV 没有可用行情，请检查日期、收盘价和市值或股本列。")
+                return
             codes = [c.strip() for c in peer_text.replace("，", ",").split(",") if c.strip()]
             fetched_peers = []
             if codes:
@@ -650,14 +749,11 @@ def _show_valuation_context(snapshot, key, cache, *, documents=None, archive=Non
                 fetch_online_market=False,
                 cache_dir=val_cache_dir,
             )
-            if refreshed is not None:
+            if refreshed is not None and refreshed.latest_snapshot:
                 st.session_state[live_key] = refreshed
                 st.rerun()
-
-    if st.session_state.get(live_key) is not None:
-        st.success("已加载实时估值与同行数据；点击上方「一键生成完整深度研究报告 PDF」即可同步写入完整报告。")
-    if valuation.limitations:
-        st.caption("估值口径提示：" + "；".join(valuation.limitations[:3]))
+            else:
+                st.warning("缺少有效行情和财报，请检查 CSV 日期是否在本次分析范围内。")
 
 
 def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None, documents=None, archive=None):
@@ -668,14 +764,16 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     ``cache`` belongs to one immutable finished checkpoint; the brief built
     from it is reused while the joined source metadata stays the same.
     """
-    cached = cache.get("brief") if cache is not None else None
+    cached = cache.get("brief-scoped-v1") if cache is not None else None
     if cached is not None and cached[0] == cache_token:
-        brief, binding = cached[1], cached[2]
+        brief, binding, snapshot, scoped_cache = cached[1:]
     else:
+        snapshot = _screen_brief_snapshot(snapshot)
         brief = build_result_editorial(snapshot)
         binding = financial_binding_quality(snapshot)
+        scoped_cache = {}
         if cache is not None:
-            cache["brief"] = (cache_token, brief, binding)
+            cache["brief-scoped-v1"] = (cache_token, brief, binding, snapshot, scoped_cache)
     key = key_prefix or str(snapshot.get("id") or "result")
     mode = (snapshot.get("analysis_spec") or {}).get("mode") or snapshot.get("mode")
     st.subheader("本次分析要点")
@@ -688,11 +786,11 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
     if isinstance(two_year_raw, dict) and two_year_raw.get("headline"):
         summary_pillars.append(("经营与财务主线", str(two_year_raw["headline"])))
     live_val = st.session_state.get(f"{key}-valuation-live")
-    val_raw = live_val.model_dump(mode="json") if hasattr(live_val, "model_dump") else snapshot.get("valuation_context")
-    if isinstance(val_raw, dict) and val_raw.get("headline"):
-        peer_sum = (val_raw.get("peer_comparison") or {}).get("summary") or ""
-        v_text = str(val_raw["headline"]) + (f" {peer_sum}" if peer_sum and peer_sum not in str(val_raw["headline"]) else "")
-        summary_pillars.append(("历史估值与同行对标", v_text))
+    valuation = _valuation_for_view(snapshot, live_val, cache)
+    if valuation is not None and valuation.headline:
+        peer_sum = valuation.peer_comparison.summary if valuation.peer_comparison else ""
+        v_text = valuation.headline + (f" {peer_sum}" if peer_sum and peer_sum not in valuation.headline else "")
+        summary_pillars.append(("历史估值与同行对照", v_text))
     lookback_raw = snapshot.get("broker_thesis_lookback")
     if isinstance(lookback_raw, dict) and lookback_raw.get("headline"):
         summary_pillars.append(("机构观点验证与分歧", str(lookback_raw["headline"])))
@@ -735,7 +833,7 @@ def render_result_brief(snapshot, *, key_prefix="", cache=None, cache_token=None
         _show_two_year_financial_review(snapshot, key, cache, documents=documents or {}, archive=archive)
         _show_valuation_context(snapshot, key, cache, documents=documents or {}, archive=archive)
     if mode in {"research", "comprehensive"}:
-        _show_broker_review(snapshot, key, cache, documents or {}, archive=archive)
+        _show_broker_review(snapshot, key, scoped_cache, documents or {}, archive=archive)
 
     core = [item for item in brief["core_findings"]
             if item.get("target_scope") in {"current_actual", "current_forecast"}]
